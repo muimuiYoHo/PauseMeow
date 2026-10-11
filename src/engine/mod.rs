@@ -287,6 +287,12 @@ pub struct Cfg {
     /// ⚠️ 与「混合」档的区别：混合两遍都开但**第 2 遍拿不到掩码**（全帧算 NCC）；
     ///    流水线两遍都开**而且掩码精确**。
     pub 流水线: bool,
+    /// **NCC 跑在哪个硬件上** —— `hud::计算硬件` 的下标。
+    ///
+    /// 2026-10-11 用户要求「预留 NCC 计算硬件选择」。CPU 档内部会按
+    /// `is_x86_feature_detected!("avx2")` 自动分派 SIMD/标量；
+    /// CUDA 档是**预留接口**（`就绪()` 恒 false，选了会退回 CPU 并写日志）。
+    pub ncc硬件: usize,
     /// **第 2 遍（NCC）工作池线程数**：`0/1` = 关（串行匹配），`>=2` = 开。
     ///
     /// ⚠️ NCC 是整条链里**最重且单线程**的一段（约占分析时间 36%），
@@ -316,10 +322,12 @@ impl Default for Cfg {
             分析硬件: hw::分析硬件::CPU,
             // 2026-10-11 起默认给满全部逻辑线程（实测分析时 CPU 只到 61%）
             cpu线程: hw::默认线程(),
-            // 工作池默认开（NCC 是最重且单线程的一段）—— 2026-10-11 实测 1.25~1.34×
+            // 工作池默认**关**：NCC SIMD 化后实测已无收益（池 0/2/4 总墙钟无差别），
+            // 见 `hw::默认池` 的注释。代码与 UI 都保留，可手动开。
             // 实测三轮判定逐位一致且提速 ~10%，默认开（见字段文档）
             跳过去块滤波: true,
             流水线: true,
+            ncc硬件: 0, // CPU（内部自动 AVX2 分派）；CUDA 档已预留但未启用
             工作池: hw::默认池(),
         }
     }
@@ -408,6 +416,16 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             ),
         );
 
+        // ── NCC 计算硬件（CPU 内部自动 AVX2 分派 / CUDA 预留未启用）──
+        let ncc档 = crate::engine::hud::计算硬件::表
+            .get(cfg.ncc硬件)
+            .copied()
+            .unwrap_or(crate::engine::hud::计算硬件::Cpu);
+        if !ncc档.就绪() {
+            // 选了未就绪的档必须**明写一行日志**，绝不静默换档
+            push_log(&sh, crate::ui_text::日志_NCC硬件(ncc档.短名(), false));
+        }
+
         // ── 可选：跳过 H.264 去块滤波（实测解码提速 ~9.5%）──
         //
         // 位置说明：**必须在 `-i` 之前**（它是输入侧解码选项，不是滤镜）。
@@ -463,7 +481,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         //    `scan_hud` 里"空掩码 = 逐帧全算"，多花的只是那点定点匹配；
                         //    换来的是两遍真正并行（否则只能串行等掩码）。
                         //    跳帧间隔 > 0 时这确实多算了 —— 日志里会说清楚。
-                        match hud::Detector::load() {
+                        match hud::Detector::载(ncc档) {
                             Ok(det) => {
                                 let t = Instant::now();
                                 decode::scan_hud(
@@ -666,7 +684,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 }
             }
             if cfg.工作池 < 2 || hud.is_empty() {
-              match hud::Detector::load() {
+              match hud::Detector::载(ncc档) {
                 Ok(det) => {
                     let t = Instant::now();
                     decode::scan_hud(

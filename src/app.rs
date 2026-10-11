@@ -130,6 +130,8 @@ pub struct App {
     工作池: usize,
     /// 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值 → 少量漏删，绝不误删）
     跳过去块滤波: bool,
+    /// NCC 计算硬件下标（0 = CPU〔内部自动 AVX2〕/ 1 = CUDA〔预留，未启用〕）
+    ncc硬件: usize,
     /// 两遍流水线（第 2 遍管道提前启动、按帧号待命，默认开）
     流水线: bool,
     /// `engine::export::编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
@@ -309,9 +311,10 @@ impl App {
             分析硬件: 0,
             // 用户口径：默认 = 逻辑线程 − 4
             cpu线程: engine::hw::默认线程(),
-            工作池: engine::hw::默认池(),
+            工作池: engine::hw::默认池(), // SIMD 后实测无收益，默认关（UI 可开）
             跳过去块滤波: true,
             流水线: true,
+            ncc硬件: 0,
             编码硬件: 0,
             编码格式: 0,
             container: 0,
@@ -397,6 +400,7 @@ impl App {
             cpu线程: self.cpu线程,
             跳过去块滤波: self.跳过去块滤波,
             流水线: self.流水线,
+            ncc硬件: self.ncc硬件,
             工作池: self.工作池,
         }
     }
@@ -1063,6 +1067,7 @@ impl App {
                     self.工作池 = engine::hw::默认池();
                     self.跳过去块滤波 = true;
                     self.流水线 = true;
+                    self.ncc硬件 = 0;
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
                 if self.参数组展开[0] {
@@ -1159,6 +1164,32 @@ impl App {
                             "两遍流水线",
                             if self.流水线 { "开" } else { "关" },
                         );
+                    }
+
+                    // ── NCC 计算硬件：CPU（AVX2 自动分派）/ CUDA（预留，未启用）──
+                    {
+                        let 名: Vec<String> = engine::hud::计算硬件::表
+                            .iter()
+                            .map(|c| c.显示名())
+                            .collect();
+                        let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
+                        let 说: Vec<String> = engine::hud::计算硬件::表
+                            .iter()
+                            .map(|c| c.说明())
+                            .collect();
+                        let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_NCC硬件行,
+                            &名,
+                            self.ncc硬件.min(engine::hud::计算硬件::表.len() - 1),
+                            &说,
+                            T::参数_NCC硬件_提示,
+                        ) {
+                            self.ncc硬件 = i;
+                            self.selftest
+                                .mark("NCC计算硬件", engine::hud::计算硬件::表[i].短名());
+                        }
                     }
 
                     // ── 跳过去块滤波：解码提速 9.5%，代价是约 0.6% 的帧判定翻转 ──
