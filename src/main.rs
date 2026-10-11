@@ -576,6 +576,10 @@ fn run_bench(path: &str) -> eframe::Result<()> {
                 .unwrap_or(engine::hw::分析硬件::CPU);
         }
     }
+    // `--skiplf` = 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值，见 README）
+    if args.iter().any(|a| a == "--skiplf") {
+        cfg.跳过去块滤波 = true;
+    }
     // `--pool N` = 第 2 遍工作池线程数（0 = 关）
     if let Some(i) = args.iter().position(|a| a == "--pool") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {

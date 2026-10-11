@@ -129,6 +129,8 @@ pub struct App {
     cpu线程: usize,
     /// 第 2 遍（NCC）工作池线程数（0 = 关，默认 hw::默认池()）
     工作池: usize,
+    /// 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值 → 少量漏删，绝不误删）
+    跳过去块滤波: bool,
     /// `engine::export::编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
     编码硬件: usize,
     /// `engine::export::编码格式表` 的下标（跟随源 / H.264 / H.265）—— 只管"压成什么"
@@ -307,6 +309,7 @@ impl App {
             // 用户口径：默认 = 逻辑线程 − 4
             cpu线程: engine::hw::默认线程(),
             工作池: engine::hw::默认池(),
+            跳过去块滤波: true,
             编码硬件: 0,
             编码格式: 0,
             container: 0,
@@ -390,6 +393,7 @@ impl App {
                 .copied()
                 .unwrap_or(engine::hw::分析硬件::CPU),
             cpu线程: self.cpu线程,
+            跳过去块滤波: self.跳过去块滤波,
             工作池: self.工作池,
         }
     }
@@ -1054,6 +1058,7 @@ impl App {
                     self.分析硬件 = 0;
                     self.cpu线程 = engine::hw::默认线程();
                     self.工作池 = engine::hw::默认池();
+                    self.跳过去块滤波 = true;
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
                 if self.参数组展开[0] {
@@ -1123,6 +1128,21 @@ impl App {
                             self.工作池 = (v.round() as usize).clamp(0, 上限);
                             self.selftest.mark("工作池线程", &self.工作池.to_string());
                         }
+                    }
+
+                    // ── 跳过去块滤波：解码提速 9.5%，代价是约 0.6% 的帧判定翻转 ──
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        T::参数_跳过去块滤波行,
+                        &[T::通用_开, T::通用_关],
+                        if self.跳过去块滤波 { 0 } else { 1 },
+                        T::说明_跳过去块滤波,
+                    ) {
+                        self.跳过去块滤波 = i == 0;
+                        self.selftest.mark(
+                            "跳过去块滤波",
+                            if self.跳过去块滤波 { "开" } else { "关" },
+                        );
                     }
                 }
 
