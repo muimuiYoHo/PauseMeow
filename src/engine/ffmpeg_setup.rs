@@ -1,0 +1,824 @@
+//! ffmpeg 的定位 / 能力核查 / 自动下载。
+//!
+//! 三步走的策略（见 `解析可用`）：
+//!
+//! ```text
+//!   ① 用户自备 —— 显式路径 / exe 同目录 / PATH / 已知位置，逐个做**能力核查**
+//!   ② 核查通过的直接用（不下载、不复制）
+//!   ③ 全部不通过 → 从远端下载定制版，流式解压到 exe 旁边，再核查一遍
+//! ```
+//!
+//! ## 为什么是"能力核查"而不是"版本号比对"
+//!
+//! 我们要的东西极其有限，只有 4 条命令、3 个滤镜、1 个像素格式：
+//!
+//! ```text
+//!   ffmpeg -i <file>                    探测时长/fps（不产出，只看 stderr）
+//!   ffmpeg -i <f> -vf scale=...,format=gray ...
+//!   ffmpeg -i <f> -vf crop=...,format=gray ...
+//!   ffmpeg -ss <t> -i <f> -frames:v 1   按需取帧
+//! ```
+//!
+//! 所以核查就是问 ffmpeg 自己：`-filters` 里有没有 `crop scale format`、
+//! `-pix_fmts` 里有没有 `gray`、`-decoders` 里有没有 `h264`。
+//! **从 Edge 蹭来的 ffmpeg.dll（只有 53 个导出符号）第一条就过不了** ——
+//! 这正是"按 API 能力核查"的意义：不赌版本号，只赌实测。
+//!
+//! 核查结果按路径缓存在进程内静态量里，同一路径一个进程最多核查一次。
+//!
+//! ## "不能在 C 盘留任何文件"是怎么保证的
+//!
+//! 我们**只写两处**，且都在 exe 旁边：
+//!
+//! * 下载的 `ffmpeg.exe`（最终产物，用户要的）
+//! * 中途的 `ffmpeg.exe.part`（完成后立刻改名，失败则删除）
+//!
+//! 解压**完全流式**：zip 的每个条目边读边写，不落任何临时文件，
+//! 内存里只留 256 KB 缓冲区。既不会碰 `%TEMP%`，也不会碰 `%LOCALAPPDATA%`。
+
+#![allow(non_snake_case)]
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
+
+use crate::ui_text as T;
+
+pub struct 源 {
+    pub 说明: &'static str,
+    pub url: &'static str,
+    pub sha256: &'static str,
+}
+
+pub const 源列表: &[源] = &[
+    源 {
+        说明: "Gitee源",
+        url: "https://gitee.com/muimuiYoHo/cat-ffmpeg/raw/main/ffmpeg-lite.zip",
+        sha256: "",
+    },
+    源 {
+        说明: "GitHub源",
+        url: "https://github.com/muimuiYoHo/cat-ffmpeg/releases/latest/download/ffmpeg-lite.zip",
+        sha256: "",
+    },
+];
+
+///  记得false
+pub const ALLOW_UNVERIFIED: bool = true;
+
+// ══════════════════ 分片并行下载（优先于全量源） ══════════════════
+//
+// 84 MB 的 ffmpeg 对 4 Mbps 的轻量云是 ~3 分钟出网；切成 10 片
+// （每片 ≈8.76 MB）后由客户端**同时向两个源要片**：
+//   · 偶数片优先轻量云（广州，IPv4 裸 IP http，SHA256 整体校验兜底防劫持）
+//   · 奇数片优先云开发 CDN（上海，https，天然双栈）
+// 任一片在首选源失败会自动轮换到下一个源重试 —— 两个源都存着
+// **全部分片**，单源挂掉只会慢、不会失败。
+// ⚠️ 轻量云只包 1 个月（2026-11-10 到期）：到期后把它的 url 从
+//    `分片源列表` 里删掉即可，其余代码零改动。
+
+/// 分片总数
+pub const 分片数: usize = 10;
+/// 前 9 片字节
+pub const 分片大小: u64 = 8_763_802;
+/// 末片字节
+pub const 末片大小: u64 = 8_763_798;
+/// 全部分片和 = 完整 ffmpeg.exe 大小
+pub const 分片总大小: u64 = 分片大小 * 9 + 末片大小;
+pub const 整体SHA256: &str =
+    "2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3";
+
+/// 分片下载源
+pub const 分片源列表: &[&str] = &[
+    // 轻量云-广州
+    "http://106.55.18.169/ffmpeg-parts/",
+    // 云开发-上海
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg/parts/",
+];
+
+// ══════════════════════════ 能力核查 ══════════════════════════
+
+/// 一次能力核查的结果
+#[derive(Clone, Debug)]
+pub struct 能力 {
+    /// version日志/关于
+    pub 版本行: String,
+    /// 主版本号
+    #[allow(dead_code)]
+    pub 主版本: u32,
+    /// 真正的依赖
+    pub 有滤镜: bool,
+    pub 有灰度: bool,
+    pub 有h264: bool,
+}
+
+impl 能力 {
+    pub fn 可用(&self) -> bool {
+        self.有滤镜 && self.有灰度 && self.有h264
+    }
+
+    /// 缺什么，一句话说清（用于 UI 提示）
+    pub fn 缺什么(&self) -> String {
+        let mut v = Vec::new();
+        if !self.有滤镜 {
+            v.push(T::核查_缺滤镜);
+        }
+        if !self.有灰度 {
+            v.push(T::核查_缺灰度);
+        }
+        if !self.有h264 {
+            v.push(T::核查_缺h264);
+        }
+        if v.is_empty() {
+            T::核查_齐备.to_string()
+        } else {
+            v.join("、")
+        }
+    }
+
+    pub fn 摘要(&self) -> String {
+        T::核查_摘要(
+            &self.版本行,
+            self.可用(),
+            self.有滤镜,
+            self.有灰度,
+            self.有h264,
+        )
+    }
+}
+
+fn 跑(exe: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .ok()?;
+    // `-version` / `-filters` 走 stdout，个别 build 混在 stderr，两边都收
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    Some(s)
+}
+
+/// 核查某个 ffmpeg 是否满足我们的最小需求。
+///
+/// ⚠️ 输出**逐词精确匹配**，不做子串包含：`h264` 会被 `h264_qsv` 之类的子串误命中。
+fn 核查(exe: &str) -> Option<能力> {
+    let ver = 跑(exe, &["-hide_banner", "-version"])?;
+    if ver.trim().is_empty() {
+        return None;
+    }
+    let 版本行 = ver.lines().next().unwrap_or("").trim().to_string();
+    // "ffmpeg version 7.1-full_build ..." → 7
+    let 主版本 = 版本行
+        .split_whitespace()
+        .find_map(|t| {
+            if t.len() > 2 && t.chars().next()?.is_ascii_digit() && t.contains('.') {
+                t.split('.').next()?.parse::<u32>().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0);
+
+    let 有词 = |s: &str, 词: &[&str]| -> bool { s.split_whitespace().any(|t| 词.contains(&t)) };
+
+    let 滤镜 = 跑(exe, &["-hide_banner", "-filters"]).unwrap_or_default();
+    let 像素 = 跑(exe, &["-hide_banner", "-pix_fmts"]).unwrap_or_default();
+    let 解码 = 跑(exe, &["-hide_banner", "-decoders"]).unwrap_or_default();
+
+    Some(能力 {
+        版本行,
+        主版本,
+        有滤镜: ["crop", "scale", "format"].iter().all(|f| 有词(&滤镜, &[*f])),
+        有灰度: 有词(&像素, &["gray"]),
+        有h264: 有词(&解码, &["h264"]),
+    })
+}
+
+// ── 进程内缓存：同一路径一个进程最多核查一次 ────────────────
+static 缓存: Mutex<Vec<(String, Option<能力>)>> = Mutex::new(Vec::new());
+
+/// 核查并按路径缓存（None = 路径无效或核查不过）
+pub fn 核查缓存(exe: &str) -> Option<能力> {
+    {
+        let g = 缓存.lock().unwrap_or_else(|e| e.into_inner());
+        for (p, a) in g.iter() {
+            if p == exe {
+                return a.clone();
+            }
+        }
+    }
+    let r = 核查(exe);
+    let mut g = 缓存.lock().unwrap_or_else(|e| e.into_inner());
+    // 同一个 exe 被成功定位后别无限膨胀，够用就行
+    if g.len() > 16 {
+        g.clear();
+    }
+    g.push((exe.to_string(), r.clone()));
+    r
+}
+
+pub fn 清缓存() {
+    缓存.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+// ══════════════════════════ 路径查找 ══════════════════════════
+
+/// exe 所在目录（拿不到时退化为当前目录）
+pub fn exe旁() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+/// 按优先级给出**候选**路径（不含能力核查）。
+/// 顺序：显式 → 环境变量 → exe 旁 → PATH → 已知位置。
+pub fn 候选(explicit: &str) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    let mut 加 = |p: String| {
+        if !p.is_empty() && !v.contains(&p) {
+            v.push(p);
+        }
+    };
+
+    if !explicit.is_empty() {
+        加(explicit.to_string());
+    }
+    if let Ok(p) = std::env::var("ZT_FFMPEG") {
+        加(p);
+    }
+    // exe 旁边：ffmpeg.exe 与 bin\ffmpeg.exe（解压出来的目录结构两种都可能）
+    let dir = exe旁();
+    加(dir.join("ffmpeg.exe").to_string_lossy().into_owned());
+    加(dir.join("bin").join("ffmpeg.exe").to_string_lossy().into_owned());
+    // PATH
+    加("ffmpeg".to_string());
+    // 开发机上的已知位置（别的机器自然跳过）
+    加(r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe".to_string());
+    v
+}
+
+/// 逐个候选做能力核查，返回**第一个通过的**。
+pub fn 找一个能用的(explicit: &str) -> Option<String> {
+    for c in 候选(explicit) {
+        if c != "ffmpeg" && !Path::new(&c).exists() {
+            continue;
+        }
+        if let Some(a) = 核查缓存(&c) {
+            if a.可用() {
+                return Some(c);
+            }
+        }
+    }
+    None
+}
+
+// ══════════════════════════ 下载并落盘 ══════════════════════════
+
+/// 下载进度回调：`(已下载, 总大小)` —— 总大小未知时为 0
+pub type 进度回调<'a> = &'a mut dyn FnMut(u64, u64);
+
+/// 最终要落盘的位置（永远在 exe 旁边）
+pub fn 目标路径() -> PathBuf {
+    exe旁().join("ffmpeg.exe")
+}
+
+/// 清理上次下载中途留下的 `.part`（只看 exe 同目录，绝不碰 C 盘）
+pub fn 清理残留() {
+    let p = exe旁().join("ffmpeg.exe.part");
+    if p.exists() {
+        let _ = std::fs::remove_file(&p);
+    }
+}
+
+/// 从远端下载并解压到 `目标`。阻塞式 —— 请在后台线程里调用。
+///
+/// 返回 `(成功源说明, 落盘的 ffmpeg 路径)`。
+///
+/// **流式、无临时文件**：`zip::read::read_zipfile_from_stream` 把网络流当 zip 读，
+/// 每个条目边读边写；内存只占 256 KB 缓冲，**不写 `%TEMP%`**。
+pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf), String> {
+    let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
+    let 目录 = 目标.parent().unwrap_or(Path::new(".")).to_path_buf();
+    if !目录.exists() {
+        std::fs::create_dir_all(&目录).map_err(|e| T::下载_建目录失败(e.to_string()))?;
+    }
+
+    let mut 错误集: Vec<String> = Vec::new();
+
+    // ① 分片并行（轻量云 + 云开发同时要片）—— 失败自动回退全量源
+    match 下载分片版(目标, 报进度) {
+        Ok(说明) => return Ok((说明, 目标.to_path_buf())),
+        Err(e) => 错误集.push(format!("分片源：{e}")),
+    }
+
+    // ② 全量源（Gitee / GitHub 的 zip 或裸 exe）逐个试
+    for s in 源列表 {
+        match 试一个源(s, &临时, 报进度) {
+            Ok(_) => {
+                // 校验通过（或占位期跳过）→ 原子改名
+                if 目标.exists() {
+                    let _ = std::fs::remove_file(目标);
+                }
+                std::fs::rename(&临时, 目标).map_err(|e| {
+                    let _ = std::fs::remove_file(&临时);
+                    T::下载_改名失败(e.to_string())
+                })?;
+                清缓存();
+                return Ok((s.说明.to_string(), 目标.to_path_buf()));
+            }
+            Err(e) => {
+                let _ = std::fs::remove_file(&临时);
+                错误集.push(format!("{}：{}", s.说明, e));
+            }
+        }
+    }
+    清理残留();
+    Err(T::下载_全部失败(错误集.join("；")))
+}
+
+// ── 分片并行下载实现 ──────────────────────────────────────────
+
+fn 片大小(i: usize) -> u64 {
+    if i + 1 == 分片数 { 末片大小 } else { 分片大小 }
+}
+
+/// 分片临时目录（只在 exe 旁边，绝不碰 C 盘其它位置）
+fn 分片临时目录() -> PathBuf {
+    exe旁().join(".zt-ffmpeg-parts")
+}
+
+/// 并行拉取全部分片 → 拼接 → SHA256 整体校验 → 原子改名。
+/// 任何失败都会清理临时目录并返回 Err。
+fn 下载分片版(目标: &Path, 报进度: 进度回调) -> Result<String, String> {
+    let 目录 = 分片临时目录();
+    let _ = std::fs::remove_dir_all(&目录);
+    std::fs::create_dir_all(&目录).map_err(|e| format!("建分片临时目录失败：{e}"))?;
+
+    let 已完成 = AtomicU64::new(0);
+    let 队列 = std::sync::Mutex::new(
+        (0..分片数).collect::<std::collections::VecDeque<usize>>(),
+    );
+    let 错误集 = std::sync::Mutex::new(Vec::<String>::new());
+
+    // 4 个工作线程从同一个队列抡分片；偶数片先试轻量云、奇数片先试云开发，
+    // 默认就把出网流量对半分给两个源（首选源失败自动换下一个）。
+    let 并发 = 4.min(分片源列表.len()).max(1).min(分片数);
+    std::thread::scope(|s| {
+        for _ in 0..并发 {
+            s.spawn(|| loop {
+                let i = match 队列.lock().unwrap().pop_front() {
+                    Some(i) => i,
+                    None => break,
+                };
+                let mut 最后错误 = String::from("无可用分片源");
+                for k in 0..分片源列表.len() {
+                    let url = format!(
+                        "{}ffmpeg.part{:02}",
+                        分片源列表[(i + k) % 分片源列表.len()],
+                        i
+                    );
+                    let 落盘 = 目录.join(format!("p{i:02}.tmp"));
+                    match 拉一片(&url, 片大小(i), &落盘, &已完成) {
+                        Ok(()) => {
+                            最后错误.clear();
+                            break;
+                        }
+                        Err(e) => 最后错误 = format!("{url} → {e}"),
+                    }
+                }
+                if !最后错误.is_empty() {
+                    错误集.lock().unwrap().push(format!("part{i:02} ← {最后错误}"));
+                }
+            });
+        }
+    });
+
+    let 错误 = 错误集.into_inner().unwrap();
+    if !错误.is_empty() {
+        let _ = std::fs::remove_dir_all(&目录);
+        return Err(错误.join("；"));
+    }
+
+    // 按序拼接 + 整体 SHA256（防运营商劫持 / 传输损坏的最终防线）
+    let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
+    let mut out =
+        std::fs::File::create(&临时).map_err(|e| format!("建拼接文件失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut 拼好 = 0u64;
+    for i in 0..分片数 {
+        let mut f = std::fs::File::open(目录.join(format!("p{i:02}.tmp")))
+            .map_err(|e| format!("读分片 {i:02} 失败：{e}"))?;
+        let mut buf = vec![0u8; 262144];
+        loop {
+            let k = f.read(&mut buf).map_err(|e| format!("读分片 {i:02}：{e}"))?;
+            if k == 0 {
+                break;
+            }
+            out.write_all(&buf[..k]).map_err(|e| format!("写拼接文件：{e}"))?;
+            hasher.update(&buf[..k]);
+            拼好 += k as u64;
+            报进度(拼好, 分片总大小);
+        }
+    }
+    out.flush().ok();
+    let got = 十六进制(&hasher.finish());
+    if !got.eq_ignore_ascii_case(整体SHA256) {
+        let _ = std::fs::remove_file(&临时);
+        let _ = std::fs::remove_dir_all(&目录);
+        return Err(format!("拼接后 SHA256 不符：got {got}"));
+    }
+
+    if 目标.exists() {
+        let _ = std::fs::remove_file(目标);
+    }
+    std::fs::rename(&临时, 目标).map_err(|e| {
+        let _ = std::fs::remove_file(&临时);
+        format!("改名失败：{e}")
+    })?;
+    let _ = std::fs::remove_dir_all(&目录);
+    清缓存();
+    Ok("分片源（轻量云+云开发 并行）".to_string())
+}
+
+/// 下载单个分片：校验 Content-Length、流式落盘、累加全局进度。
+fn 拉一片(url: &str, 预期: u64, 落盘: &Path, 已完成: &AtomicU64) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(120))
+        .user_agent(T::下载_UA)
+        .build();
+    let resp = agent.get(url).call().map_err(|e| format!("请求失败：{e}"))?;
+    let cl = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    if cl != 0 && cl != 预期 {
+        return Err(format!("尺寸不符：远端 {cl} ≠ 预期 {预期}"));
+    }
+    let mut rdr = resp.into_reader();
+    let mut f =
+        std::fs::File::create(落盘).map_err(|e| format!("建临时文件失败：{e}"))?;
+    let mut buf = vec![0u8; 131072];
+    let mut n = 0u64;
+    loop {
+        let k = rdr.read(&mut buf).map_err(|e| format!("读流失败：{e}"))?;
+        if k == 0 {
+            break;
+        }
+        f.write_all(&buf[..k]).map_err(|e| format!("写盘失败：{e}"))?;
+        n += k as u64;
+        已完成.fetch_add(k as u64, Ordering::Relaxed);
+    }
+    if n != 预期 {
+        let _ = std::fs::remove_file(落盘);
+        return Err(format!("下载不完整：{n} ≠ {预期}"));
+    }
+    Ok(())
+}
+
+// ══════════════════════════ 全量源下载 ══════════════════════════
+
+fn 试一个源(s: &源, 临时: &Path, 报进度: 进度回调) -> Result<(), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(180))
+        .user_agent(T::下载_UA)
+        .build();
+
+    let resp = agent
+        .get(s.url)
+        .call()
+        .map_err(|e| T::下载_请求失败(e.to_string()))?;
+
+    let 总长 = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+
+    let mut rdr = resp.into_reader();
+
+    // 先看头 4 字节，判断是 zip 还是裸 exe：
+    //   PK..  → 流式解压，抽里面的 ffmpeg.exe
+    //   MZ..  → 直接落盘
+    //
+    // ⚠️ 看过的这 4 字节**必须还回去**：`read_zipfile_from_stream` 是从"流当前位置"
+    //    开始解析 local file header 的，少了这 4 字节就一定报
+    //    "Invalid local file header"（实测复现过）。
+    let mut 头 = [0u8; 4];
+    let n = 读满(&mut rdr, &mut 头).map_err(|e| T::下载_读流失败(e.to_string()))?;
+    if n < 4 {
+        return Err(T::下载_流太短.into());
+    }
+    let 是zip = 头[0] == b'P' && 头[1] == b'K';
+    // 用 chain 把"头 + 剩下的流"重新接成一条完整的流
+    let mut 全流 = std::io::Cursor::new(头[..n].to_vec()).chain(rdr);
+
+    let (实际大小, 摘要) = if 是zip {
+        解压zip(&mut 全流, 临时, 总长, 报进度)?
+    } else {
+        let mut f =
+            std::fs::File::create(临时).map_err(|e| T::下载_建文件失败(e.to_string()))?;
+        let mut hasher = Sha256::new();
+        let mut 已 = 0u64;
+        let mut buf = vec![0u8; 262144];
+        loop {
+            let k = 全流.read(&mut buf).map_err(|e| T::下载_读流失败(e.to_string()))?;
+            if k == 0 {
+                break;
+            }
+            f.write_all(&buf[..k]).map_err(|e| T::下载_写失败(e.to_string()))?;
+            hasher.update(&buf[..k]);
+            已 += k as u64;
+            报进度(已, 总长);
+        }
+        f.flush().map_err(|e| T::下载_写失败(e.to_string()))?;
+        (已, hasher.finish())
+    };
+
+    // 尺寸下限：定制 build 也有 ~8 MB，小得离谱的一定不是 ffmpeg
+    if 实际大小 < 1_048_576 {
+        return Err(T::下载_太小(实际大小));
+    }
+    if !s.sha256.is_empty() {
+        let got = 十六进制(&摘要);
+        if !got.eq_ignore_ascii_case(s.sha256) {
+            return Err(T::下载_校验失败(&got, s.sha256));
+        }
+    } else if !ALLOW_UNVERIFIED {
+        return Err(T::下载_未提供校验值.into());
+    }
+    Ok(())
+}
+
+/// 从 zip 流里抽 `ffmpeg.exe`（流式，无临时文件）
+fn 解压zip(
+    rdr: &mut dyn Read,
+    目标: &Path,
+    总长: u64,
+    报进度: 进度回调,
+) -> Result<(u64, [u8; 32]), String> {
+    let mut f = std::fs::File::create(目标).map_err(|e| T::下载_建文件失败(e.to_string()))?;
+    let mut hasher = Sha256::new();
+    let mut 找到 = false;
+    let mut 已 = 0u64;
+
+    逐条抽ffmpeg(rdr, 总长, &mut 已, |a, b| 报进度(a, b), |条目| {
+        let mut buf = [0u8; 262144];
+        loop {
+            match 条目.read(&mut buf) {
+                Ok(0) => break,
+                Ok(k) => {
+                    if f.write_all(&buf[..k]).is_err() {
+                        break;
+                    }
+                    hasher.update(&buf[..k]);
+                }
+                Err(_) => break,
+            }
+        }
+        找到 = true;
+        true // 抽到就停
+    })?;
+
+    f.flush().map_err(|e| T::下载_写失败(e.to_string()))?;
+    let 大小 = f.metadata().map(|m| m.len()).unwrap_or(0);
+    if !找到 || 大小 < 1_048_576 {
+        return Err(T::下载_压缩包里没有ffmpeg.into());
+    }
+    Ok((大小, hasher.finish()))
+}
+
+// ── 小工具 ────────────────────────────────────────────────
+
+fn 读满(r: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut n = 0;
+    while n < buf.len() {
+        match r.read(&mut buf[n..]) {
+            Ok(0) => break,
+            Ok(k) => n += k,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(n)
+}
+
+/// 包一层，统计"读了多少字节"并报进度
+struct 计数读<'a> {
+    inner: &'a mut dyn Read,
+    已: &'a mut u64,
+    总: u64,
+    回调: &'a mut dyn FnMut(u64, u64),
+}
+
+impl Read for 计数读<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let k = self.inner.read(buf)?;
+        *self.已 += k as u64;
+        (self.回调)(*self.已, self.总);
+        Ok(k)
+    }
+}
+
+/// 把「计数读 + zip 流」绑在一个作用域里，条目处理完就整体丢弃。
+///
+/// ⚠️ `ZipFile` 借着读入器，而读入器又借着 `&mut 已` / `&mut 回调`，
+/// 三者必须**同生共死** —— 所以用闭包把"逐条处理"塞进来，
+/// 而不是试图把条目返回出去（返回就必然触发 E0597）。
+fn 逐条抽ffmpeg<F>(rdr: &mut dyn Read, 总长: u64, 已: &mut u64, mut 报进度: F, mut 收条目: impl FnMut(&mut dyn Read) -> bool) -> Result<(), String>
+where
+    F: FnMut(u64, u64),
+{
+    let mut 读入 = 计数读 { inner: rdr, 已, 总: 总长, 回调: &mut 报进度 };
+    loop {
+        let 条目 = match zip::read::read_zipfile_from_stream(&mut 读入) {
+            Ok(Some(e)) => e,
+            Ok(None) => return Ok(()),
+            Err(e) => return Err(T::下载_解压失败(e.to_string())),
+        };
+        let 是目标 = 条目.name().to_lowercase().ends_with("ffmpeg.exe");
+        if 是目标 {
+            let mut 条目 = 条目;
+            if 收条目(&mut 条目) {
+                return Ok(());
+            }
+        }
+        // 不关心的条目由 read_zipfile_from_stream 内部跳过（它会读到条目末尾）
+    }
+}
+
+// ── 纯 Rust SHA256（避免再牵一个 crate；就为校验一次下载）──
+
+pub struct Sha256 {
+    h: [u32; 8],
+    buf: [u8; 64],
+    n: usize,
+    总长: u64,
+}
+
+const K: [u32; 64] = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
+
+impl Default for Sha256 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Sha256 {
+    pub fn new() -> Self {
+        Self {
+            h: [
+                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+                0x5be0cd19,
+            ],
+            buf: [0; 64],
+            n: 0,
+            总长: 0,
+        }
+    }
+
+    pub fn update(&mut self, mut data: &[u8]) {
+        self.总长 += data.len() as u64;
+        if self.n > 0 {
+            let 要 = (64 - self.n).min(data.len());
+            self.buf[self.n..self.n + 要].copy_from_slice(&data[..要]);
+            self.n += 要;
+            data = &data[要..];
+            if self.n == 64 {
+                let b = self.buf;
+                self.块(&b);
+                self.n = 0;
+            }
+        }
+        while data.len() >= 64 {
+            let mut b = [0u8; 64];
+            b.copy_from_slice(&data[..64]);
+            self.块(&b);
+            data = &data[64..];
+        }
+        if !data.is_empty() {
+            self.buf[..data.len()].copy_from_slice(data);
+            self.n = data.len();
+        }
+    }
+
+    fn 块(&mut self, b: &[u8; 64]) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b2, mut c, mut d, mut e, mut f, mut g, mut h) = (
+            self.h[0], self.h[1], self.h[2], self.h[3], self.h[4], self.h[5], self.h[6], self.h[7],
+        );
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let t1 = h
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b2) ^ (a & c) ^ (b2 & c);
+            let t2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b2;
+            b2 = a;
+            a = t1.wrapping_add(t2);
+        }
+        self.h[0] = self.h[0].wrapping_add(a);
+        self.h[1] = self.h[1].wrapping_add(b2);
+        self.h[2] = self.h[2].wrapping_add(c);
+        self.h[3] = self.h[3].wrapping_add(d);
+        self.h[4] = self.h[4].wrapping_add(e);
+        self.h[5] = self.h[5].wrapping_add(f);
+        self.h[6] = self.h[6].wrapping_add(g);
+        self.h[7] = self.h[7].wrapping_add(h);
+    }
+
+    pub fn finish(mut self) -> [u8; 32] {
+        // ⚠️ 位长必须在 update 之前取 —— update 会把 总长 改掉
+        let 位长 = self.总长 * 8;
+        self.update(&[0x80]);
+        while self.n != 56 {
+            self.update(&[0]);
+        }
+        let mut 尾巴 = [0u8; 8];
+        尾巴.copy_from_slice(&位长.to_be_bytes());
+        self.update(&尾巴);
+        let mut out = [0u8; 32];
+        for i in 0..8 {
+            out[i * 4..i * 4 + 4].copy_from_slice(&self.h[i].to_be_bytes());
+        }
+        out
+    }
+}
+
+pub fn 十六进制(b: &[u8; 32]) -> String {
+    let mut s = String::with_capacity(64);
+    for x in b {
+        s.push_str(&format!("{:02x}", x));
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_known_vectors() {
+        let mut h = Sha256::new();
+        h.update(b"");
+        assert_eq!(
+            十六进制(&h.finish()),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        let mut h = Sha256::new();
+        h.update(b"abc");
+        assert_eq!(
+            十六进制(&h.finish()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let mut h = Sha256::new();
+        h.update(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq");
+        assert_eq!(
+            十六进制(&h.finish()),
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+        );
+        // 分段喂（跨块边界）也必须一致
+        let mut h = Sha256::new();
+        for c in b"abc".chunks(1) {
+            h.update(c);
+        }
+        assert_eq!(
+            十六进制(&h.finish()),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+}

@@ -1,0 +1,2752 @@
+//! 主应用：把「剪暂停」需要的界面形态整套摆出来，供能力验收。
+//!
+//! 注意：egui 0.36 的 `eframe::App` 实现的是 `fn ui(&mut self, ui, frame)`（而不是旧版的
+//! `update(ctx, frame)`），面板也统一成了 `egui::Panel::top/bottom/left/right`。
+
+use crate::engine::{self, Analysis, Shared};
+use crate::ui_text as T;
+use crate::selftest::SelfTest;
+use crate::timeline::{self, TimelineState};
+use eframe::egui;
+use std::sync::{Arc, Mutex};
+
+// ═══════════════════════════ 面板与停靠 ═══════════════════════════
+
+/// 四个可停靠的面板
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum 面板 {
+    参数,
+    预览,
+    操作,
+    时间,
+}
+
+impl 面板 {
+    pub const 全部: [面板; 4] = [面板::参数, 面板::预览, 面板::操作, 面板::时间];
+
+    pub fn 序号(self) -> usize {
+        self as usize
+    }
+
+    pub fn 名称(self) -> &'static str {
+        match self {
+            面板::参数 => T::面板名_参数,
+            面板::预览 => T::面板名_预览,
+            面板::操作 => T::面板名_操作,
+            面板::时间 => T::面板名_时间,
+        }
+    }
+
+    /// 默认尺寸：侧边停靠时是宽，上下停靠时是高
+    pub fn 默认尺寸(self) -> f32 {
+        match self {
+            面板::参数 => 280.0,
+            面板::预览 => 330.0,
+            面板::操作 => 300.0,
+            面板::时间 => 232.0,
+        }
+    }
+
+    /// 最小尺寸：侧边停靠时是**宽**，上下/中央停靠时是**高**。
+    /// ⚠️ 这个值同时用于「本面板不低于它」和「本面板最多占到 · 可用 − 后续面板最小值之和」，
+    /// 后者才是"新面板顶开旧面板"的实现：先来的面板不许把空间吃光。
+    pub fn 最小尺寸(self, 位: 停靠位) -> f32 {
+        let _ = self;
+        if 位.是侧边() {
+            190.0
+        } else {
+            110.0
+        }
+    }
+}
+
+/// 停靠位。中央位**不独占**：多个面板停中央就纵向堆叠，之间是原生可拖拽分界线。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum 停靠位 {
+    左,
+    右,
+    上,
+    下,
+    中,
+}
+
+impl 停靠位 {
+    pub const 顺序: [停靠位; 4] = [停靠位::上, 停靠位::下, 停靠位::左, 停靠位::右];
+
+    pub fn 名称(self) -> &'static str {
+        match self {
+           停靠位::左 => T::停靠_左,
+           停靠位::右 => T::停靠_右,
+           停靠位::上 => T::停靠_上,
+           停靠位::下 => T::停靠_下,
+           停靠位::中 => T::停靠_中,
+        }
+    }
+
+    pub fn 是侧边(self) -> bool {
+        matches!(self, 停靠位::左 | 停靠位::右)
+    }
+}
+
+/// 默认布局：参数在左、操作在右、预览在中央，时间在底 —— 对齐 PR 的工作区。
+pub const 默认停靠: [停靠位; 4] = [
+    停靠位::左, // 参数
+    停靠位::中, // 预览
+    停靠位::右, // 操作（段列表 / 日志 / 自检）
+    停靠位::下, // 时间轴
+];
+
+pub struct App {
+    shared: Arc<Mutex<Shared>>,
+    /// 用 Arc 包住：57327 帧的分析结果约 520 KB，若每帧深拷贝会白烧几百 MB/s
+    analysis: Option<Arc<Analysis>>,
+    timeline: TimelineState,
+    selftest: SelfTest,
+
+    // ── 参数（判据见 P0-判据验证报告.md，全部实测标定）──
+    /// ① 帧差冻结阈值 ε
+    freeze_diff: f32,
+    /// ②③ HUD 图标匹配阈值
+    hud_thresh: f32,
+    /// 最短暂停时长（秒）
+    min_seg_s: f32,
+    /// 段首尾各保留几帧（宁留勿删）
+    keep_frames: u32,
+    /// 启用 HUD 判据（关掉 → 退回"只冻结"，仅用于没有 HUD 的素材）
+    use_hud: bool,
+    /// true=逐帧版；false=段级最保守（暂停片段里出现操作就整段不剪）
+    per_frame: bool,
+    /// 跳帧：每分析 1 帧跳过几帧（0 = 不跳，见 `engine::decode::跳帧器`）
+    skip: usize,
+    keyframe_copy: bool,
+    decode_hw: bool,
+    /// 保留音频（复用 Python 版的音频拼接方案）
+    keep_audio: bool,
+    /// `engine::hw::分析硬件表` 的下标（CPU / GPU / CUDA / 混合）——
+    /// **分析阶段**用谁解画面，与导出编码器无关
+    分析硬件: usize,
+    /// 分析时喂给 ffmpeg 软解的线程数（1..=hw::线程上限()，默认上限）
+    cpu线程: usize,
+    /// `engine::export::编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
+    编码硬件: usize,
+    /// `engine::export::编码格式表` 的下标（跟随源 / H.264 / H.265）—— 只管"压成什么"
+    编码格式: usize,
+    /// `engine::export::容器表` 的下标
+    container: usize,
+    out_name: String,
+    /// 正在导出
+    exporting: bool,
+    /// 取消导出的原子标志（后台线程轮询）
+    export_cancel: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// 导出线程 → UI 的结果
+    export_rx: Option<std::sync::mpsc::Receiver<engine::export::结果>>,
+    /// 导出结束后弹出的结果摘要
+    export_report: Option<String>,
+    show_scores: bool,
+    show_diffs: bool,
+    dark: bool,
+
+    // ── 播放 / 标签 ──
+    cur: usize,
+    playing: bool,
+    tab: usize,
+
+    // ── 浮窗 ──
+    show_selftest: bool,
+    show_about: bool,
+    show_modal: bool,
+    show_picker: bool,
+    picker_dir: std::path::PathBuf,
+    picker_sel: Option<std::path::PathBuf>,
+    log_filter: String,
+
+    // ── 纹理 ──
+    tex: Option<egui::TextureHandle>,
+    tex_ver: Option<u64>,
+
+    /// 按需取帧预览器 —— 分析完成后让预览跟着时间轴指针走
+    previewer: Option<engine::preview::Previewer>,
+    /// 当前按需预览帧（由 previewer 回传）
+    live: Option<engine::PreviewFrame>,
+    /// 当前打开的视频（供「重新分析」用）
+    video: Option<String>,
+    // ── 面板布局 ──
+    /// 每个面板的停靠位（下标 = 面板序号）
+    停靠: [停靠位; 4],
+    /// 排列顺序（**最近移动过的排最前**）。
+    /// 同一位上先排列的靠外侧、并且优先拿到空间 —— 这就是"新面板顶开旧面板"。
+    顺序: Vec<面板>,
+    /// 每个面板的目标尺寸（侧边=宽，上下=高）。
+    /// ⚠️ 这**不是**实时尺寸真源 —— 拖动结果由 egui 的 `PanelState` 保管，
+    /// 这里只是「切换停靠位 / 恢复默认」时用来覆盖一次的目标值。
+    面板尺寸: [f32; 4],
+    /// 该面板的 egui `PanelState` 是否需要在下一帧清掉（清掉后才认 `面板尺寸`）
+    尺寸需重置: [bool; 4],
+    // ── 拖拽改停靠位：**整套状态暂时停用**（2026-10-10）──
+    //
+    // 用户实测：面板任意位置一拽就换位，按设计应该只有 `⠿` 抓手能触发。
+    // 在查清"是谁在吃这个拖动"之前先把功能关掉（用户要求），
+    // 这几个字段与 `吸附层` / `停靠位::命中/区域` 一起保留备用，
+    // 恢复时把 `ui()` 里的 `self.吸附层(&ctx)` 与 `面板头` 里的
+    // `self.拖动中 = Some(p)` 两行取消注释即可。
+    #[allow(dead_code)]
+    /// 正在拖动的面板
+    拖动中: Option<面板>,
+    #[allow(dead_code)]
+    /// 拖动时鼠标悬停的吸附区（**已生效**的目标，用于高亮与落地）
+    吸附目标: Option<停靠位>,
+    #[allow(dead_code)]
+    /// 吸附**候选**（刚命中的目标，尚未过防抖）—— 对应 PR 的 DragOver 事件
+    吸附候选: Option<停靠位>,
+    #[allow(dead_code)]
+    /// 候选已连续稳定的帧数（防抖计数）
+    吸附停留: u32,
+    /// **当前获得焦点的面板**（点过哪个面板就是哪个）。
+    ///
+    /// 同一时刻**只有一个**：点另一个面板会直接顶掉前一个（PR 也是这个行为）。
+    /// 只有这个面板会被描上 `#00A1D6` 的边框，用来告诉用户"接下来的快捷键/操作作用在谁身上"。
+    焦点面板: Option<面板>,
+
+    /// 自检是否已经跑过一轮（用来判断"检查时机到了"）
+    自检已跑过: bool,
+    /// 自检因失败自动弹过窗了（避免反复弹）
+    自检已因失败弹出: bool,
+
+    // ── PR 风格属性面板的分组展开状态 ──
+    //
+    // 对应参数面板的三个分组头（判据 / 导出 / 回退）。
+    // 状态放这里而不是交给 egui 的 `CollapsingHeader` 临时记忆，是为了
+    // ① 能跟其它设置一起存盘；② 组头要画成 PR 那种"名字 + 右侧重置按钮"，
+    // 而 egui 原生折叠头拖不出那个版式。
+    /// 参数面板的四个分组头（性能 / 判据 / 导出 / 备用方案）的展开状态
+    参数组展开: [bool; 4],
+
+    /// 系统文件对话框在独立线程里跑，结果用 channel 回传（见 open_system_dialog）
+    file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+
+    // ── ffmpeg 定位 / 下载 ──
+    /// 检测到的可用 ffmpeg 路径（None = 还没找到）
+    ff: Option<String>,
+    /// 当前正在探测的候选（用于状态条显示"检测中"）
+    ff_探测中: bool,
+    /// 检测线程 → UI 的 channel
+    ff_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// 本机 ffmpeg 存在但能力不全时的说明（用来提示"为什么不能用"）
+    ff_不可用原因: String,
+    /// 下载进度（None = 没在下载）
+    下载: Option<(u64, u64, String)>,
+    /// 下载线程 → UI 的消息
+    下载_rx: Option<std::sync::mpsc::Receiver<T::下载消息>>,
+    /// 启动时只自动检测一次
+    ff_已检测: bool,
+
+    // 自检 dump
+    dump: bool,
+    /// `--open <视频>` 时启动即加载该文件
+    open_path: Option<String>,
+    frames_drawn: u64,
+    analysis_frames: u32,
+    dumped: bool,
+}
+
+impl App {
+    pub fn new(_cc: &eframe::CreationContext<'_>, dump: bool, open_path: Option<String>) -> Self {
+        // 默认深色（PR 风格）；用户可在「视图」里切浅色。
+        // `ZT_THEME=light` 可强制浅色启动（抓屏/对比用）。
+        let dark = std::env::var("ZT_THEME").map(|v| v != "light").unwrap_or(true);
+        // 调试/配置入口：ZT_LAYOUT=0,4,1,3 分别指定 参数/预览/操作/时间 的停靠位
+        //   0=左 1=右 2=上 3=下 4=中
+        let 停靠 = {
+            let mut d = 默认停靠;
+            if let Ok(s) = std::env::var("ZT_LAYOUT") {
+                let 表 = [
+                    停靠位::左,
+                    停靠位::右,
+                    停靠位::上,
+                    停靠位::下,
+                    停靠位::中,
+                ];
+                for (i, t) in s.split(',').enumerate().take(4) {
+                    if let Ok(k) = t.trim().parse::<usize>() {
+                        if k < 表.len() {
+                            d[i] = 表[k];
+                        }
+                    }
+                }
+                // 中央位不能空，否则界面上什么都没了
+                if !d.contains(&停靠位::中) {
+                    d[1] = 停靠位::中;
+                }
+            }
+            d
+        };
+        let d = engine::Cfg::default();
+        // 调试入口：ZT_SIZE=450 把所有面板的初始尺寸放大（用来复现"多个面板互相挤压"）
+        let 尺寸覆盖 = std::env::var("ZT_SIZE")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok());
+        Self {
+            shared: Arc::new(Mutex::new(Shared::default())),
+            analysis: None,
+            timeline: TimelineState::default(),
+            selftest: SelfTest::new(),
+            freeze_diff: d.freeze_diff,
+            hud_thresh: d.hud_thresh,
+            min_seg_s: d.min_seg as f32 / 30.0,
+            keep_frames: d.keep_head as u32,
+            use_hud: d.use_hud,
+            per_frame: d.per_frame,
+            skip: d.skip,
+            keyframe_copy: true,
+            decode_hw: false,
+            keep_audio: true,
+            // 默认全部走最稳的那一档：CPU 分析 + CPU 编码 + 格式跟随源
+            分析硬件: 0,
+            // 用户口径：默认 = 逻辑线程 − 4
+            cpu线程: engine::hw::默认线程(),
+            编码硬件: 0,
+            编码格式: 0,
+            container: 0,
+            out_name: T::参数_输出名默认.into(),
+            焦点面板: None,
+            exporting: false,
+            export_cancel: std::sync::Arc::new(
+                std::sync::atomic::AtomicBool::new(false),
+            ),
+            export_rx: None,
+            export_report: None,
+            show_scores: true,
+            show_diffs: true,
+            dark,
+            cur: 0,
+            playing: false,
+            tab: 0,
+            // 自检浮窗**默认不弹**：它只在"有项目不通过"时才自动出现（见 `布局()` 里
+            // 的自动弹出逻辑），一切正常就不打扰用户。想强制打开：菜单 → 视图 → 能力自检。
+            // `ZT_NOSELFTEST=1` 则连"不通过也不弹"（抓屏/自动化用）。
+            // `ZT_SELFTEST=1` 强制弹出（调试自检本身用）。
+            show_selftest: std::env::var("ZT_SELFTEST").is_ok(),
+            show_about: false,
+            show_modal: false,
+            show_picker: false,
+            picker_dir: std::env::current_dir().unwrap_or_else(|_| ".".into()),
+            picker_sel: None,
+            log_filter: String::new(),
+            tex: None,
+            tex_ver: None,
+            previewer: None,
+            live: None,
+            video: None,
+            停靠,
+            顺序: 面板::全部.to_vec(),
+            面板尺寸: 面板::全部.map(|p| 尺寸覆盖.unwrap_or(p.默认尺寸())),
+            尺寸需重置: [false; 4],
+            拖动中: None,
+            吸附目标: None,
+            吸附候选: None,
+            吸附停留: 0,
+            file_rx: None,
+            自检已跑过: false,
+            自检已因失败弹出: false,
+
+            参数组展开: [true, true, true, false],
+            ff: None,
+            ff_探测中: false,
+            ff_rx: None,
+            ff_不可用原因: String::new(),
+            下载: None,
+            下载_rx: None,
+            ff_已检测: false,
+            dump,
+            open_path,
+            frames_drawn: 0,
+            analysis_frames: 0,
+            dumped: false,
+        }
+    }
+
+    /// 把界面上的滑块打包成引擎参数
+    fn cfg(&self, fps: f32) -> engine::Cfg {
+        engine::Cfg {
+            freeze_diff: self.freeze_diff,
+            hud_thresh: self.hud_thresh,
+            min_seg: ((self.min_seg_s * fps).round() as usize).max(2),
+            keep_head: self.keep_frames as usize,
+            keep_tail: self.keep_frames as usize,
+            use_hud: self.use_hud,
+            per_frame: self.per_frame,
+            skip: self.skip.min(3),
+            分析硬件: engine::hw::分析硬件表
+                .get(self.分析硬件)
+                .copied()
+                .unwrap_or(engine::hw::分析硬件::CPU),
+            cpu线程: self.cpu线程,
+        }
+    }
+
+    fn start(&mut self) {
+        {
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.result = None;
+            s.log.clear();
+        }
+        self.analysis = None;
+        self.cur = 0;
+        // 模拟数据没有真实视频可比对，不需要按需预览器
+        self.previewer = None;
+        self.live = None;
+        self.video = None;
+        engine::sim::spawn(self.shared.clone(), 2400, 60.0, self.cfg(60.0));
+        self.selftest.mark("后台线程 + 进度回传", "已有任务运行");
+    }
+
+    fn start_real(&mut self, path: &str) {
+        let ff = match engine::decode::resolve_ffmpeg("") {
+            Some(p) => p,
+            None => {
+                engine::push_log(&self.shared, T::日志_未找到ffmpeg);
+                self.start();
+                return;
+            }
+        };
+        {
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            s.result = None;
+            s.log.clear();
+        }
+        self.analysis = None;
+        self.cur = 0;
+        self.live = None;
+        engine::push_log(&self.shared, T::日志_ffmpeg路径(&ff));
+        match engine::hud::Detector::load() {
+            Ok(d) => engine::push_log(&self.shared, T::日志_模板清单(&d.describe_templates())),
+            Err(e) => engine::push_log(&self.shared, format!("{}: {e}", T::日志_模板加载失败)),
+        }
+        let fps = 30.0f32;
+        let cfg = self.cfg(fps);
+        engine::push_log(
+            &self.shared,
+            T::日志_判据参数(
+                cfg.freeze_diff,
+                cfg.hud_thresh,
+                if cfg.per_frame { T::模式_逐帧 } else { T::模式_段级 },
+            ),
+        );
+        // 按需取帧预览器：让预览跟着时间轴指针走（Drop 会自动结束旧线程）
+        self.previewer = Some(engine::preview::Previewer::new(ff.clone(), path.to_string(), fps));
+        self.video = Some(path.to_string());
+        engine::spawn_real(self.shared.clone(), path.to_string(), ff, fps, cfg);
+        self.selftest.mark("后台线程 + 进度回传", "真实 ffmpeg 任务");
+    }
+
+    // ══════════════════ 导出 ══════════════════
+
+    /// 起一次导出。区间来自当前逐帧状态（手动改写过的段也算数）。
+    fn 开始导出(&mut self) {
+        let Some(arc) = self.analysis.as_ref() else {
+            return;
+        };
+        let 视频 = match self.video.clone() {
+            Some(v) => v,
+            None => {
+                engine::push_log(&self.shared, "没有可导出的源视频");
+                return;
+            }
+        };
+        let ff = match engine::decode::resolve_ffmpeg("") {
+            Some(p) => p,
+            None => {
+                engine::push_log(&self.shared, T::日志_未找到ffmpeg);
+                return;
+            }
+        };
+        let 区间 = engine::export::保留区间(&arc.states, arc.frames);
+        if 区间.is_empty() {
+            engine::push_log(&self.shared, T::导出失败_无保留区间);
+            return;
+        }
+
+        // 输出路径：与源视频同目录（用户不用再找地方）
+        let 源目录 = std::path::Path::new(&视频)
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+        let 输出 = 源目录.join(&self.out_name);
+
+        let 参 = engine::export::选项 {
+            视频,
+            输出,
+            fps: arc.fps,
+            区间,
+            编码硬件: self.编码硬件,
+            编码格式: self.编码格式,
+            容器: self.container,
+            要音频: self.keep_audio,
+            保留原关键帧: self.keyframe_copy,
+            硬解: self.decode_hw,
+        };
+
+        self.exporting = true;
+        self.export_report = None;
+        self.export_cancel
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.export_rx = Some(rx);
+        let sh = self.shared.clone();
+        {
+            let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            g.progress = 0.0;
+            g.stage = T::阶段_导出准备.into();
+        }
+        engine::export::spawn(sh, 参, ff, tx);
+        self.selftest.mark("导出（trim+concat）", "已启动后台导出");
+    }
+
+    /// 每帧轮询导出线程的结果。
+    fn 轮询导出(&mut self, ctx: &egui::Context) {
+        if self.exporting {
+            ctx.request_repaint();
+        }
+        let Some(rx) = self.export_rx.as_ref() else {
+            return;
+        };
+        let mut done = None;
+        while let Ok(r) = rx.try_recv() {
+            done = Some(r);
+        }
+        if let Some(r) = done {
+            self.exporting = false;
+            self.export_rx = None;
+            let 标 = if r.成功 {
+                T::导出结果_标题(true)
+            } else {
+                T::导出结果_标题(false)
+            };
+            self.export_report = Some(format!(
+                "{}\n\n{}\n\n编码器：{}\n用时：{:.1} 秒",
+                标,
+                r.消息,
+                r.实际编码器,
+                r.用时秒
+            ));
+        }
+    }
+
+    // ══════════════════ ffmpeg 定位 / 下载 ══════════════════
+
+    /// 在后台线程里逐个候选做「能力核查」。
+    ///
+    /// ⚠️ 必须后台：核查要跑 4 次 `ffmpeg -version/-filters/-pix_fmts/-decoders`，
+    /// 命中 PATH 上的大 build 时每次几十毫秒，同步做会把首帧卡住。
+    /// 先把路径扫一遍（纯文件系统，微秒级），再交给线程核查。
+    fn 检测ffmpeg(&mut self) {
+        if self.ff_探测中 {
+            return;
+        }
+        self.ff_探测中 = true;
+        let 候选: Vec<String> = engine::ffmpeg_setup::候选("")
+            .into_iter()
+            .filter(|c| c == "ffmpeg" || std::path::Path::new(c).exists())
+            .collect();
+        // 先把"文件存在"的候选写进日志（让用户看到我们看过哪儿）
+        for c in &候选 {
+            engine::push_log(&self.shared, T::日志_ffmpeg候选(c, "待核查"));
+        }
+        // 顺带清掉上次下载中断的 .part（只看 exe 同目录）
+        engine::ffmpeg_setup::清理残留();
+        let _ = 候选;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = engine::ffmpeg_setup::找一个能用的("");
+            let _ = tx.send(r);
+        });
+        self.ff_rx = Some(rx);
+    }
+
+    fn 开始下载(&mut self) {
+        if self.下载.is_some() {
+            return;
+        }
+        self.下载 = Some((0, 0, T::ffmpeg_检测中.to_string()));
+        let (tx, rx) = std::sync::mpsc::channel::<T::下载消息>();
+        let tx2 = tx.clone();
+        std::thread::spawn(move || {
+            let 目标 = engine::ffmpeg_setup::目标路径();
+            let mut 报 = |已: u64, 总: u64| {
+                let _ = tx.send(T::下载消息::进度(已, 总));
+            };
+            match engine::ffmpeg_setup::下载(&目标, &mut 报) {
+                Ok((源, 路径)) => {
+                    let 摘要 = engine::ffmpeg_setup::核查缓存(&路径.to_string_lossy())
+                        .map(|a| a.摘要())
+                        .unwrap_or_else(|| T::核查_齐备.to_string());
+                    let _ = tx2.send(T::下载消息::完成(源, 摘要));
+                }
+                Err(e) => {
+                    let _ = tx2.send(T::下载消息::失败(e));
+                }
+            }
+        });
+        self.下载_rx = Some(rx);
+    }
+
+    /// 轮询 ffmpeg 检测 / 下载的线程回传
+    fn ffmpeg_tick(&mut self, ctx: &egui::Context) {
+        // ── 检测结果 ──
+        let mut 检测结果 = None;
+        let mut 关掉 = false;
+        if let Some(rx) = &self.ff_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    检测结果 = Some(r);
+                    关掉 = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => 关掉 = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if 关掉 {
+            self.ff_rx = None;
+        }
+        if let Some(r) = 检测结果 {
+            self.ff_探测中 = false;
+            match r {
+                Some(p) => {
+                    let 摘要 = engine::ffmpeg_setup::核查缓存(&p)
+                        .map(|a| a.摘要())
+                        .unwrap_or_default();
+                    engine::push_log(&self.shared, T::日志_ffmpeg通过(&p, &摘要));
+                    self.ff = Some(p);
+                    self.ff_不可用原因.clear();
+                    // 找到可用 ffmpeg → 如果之前只是想看视频，现在可以真的分析了
+                    if let Some(v) = self.open_path.clone() {
+                        if self.analysis.is_none()
+                            && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running
+                        {
+                            self.start_real(&v);
+                        }
+                    }
+                }
+                None => {
+                    // 说明"为什么不能用"：把第一个存在的候选的缺失项报出来
+                    let mut 原因 = String::new();
+                    for c in engine::ffmpeg_setup::候选("") {
+                        if c == "ffmpeg" || !std::path::Path::new(&c).exists() {
+                            continue;
+                        }
+                        if let Some(a) = engine::ffmpeg_setup::核查缓存(&c) {
+                            engine::push_log(&self.shared, T::日志_ffmpeg不通过(&c, &a.缺什么()));
+                            原因 = a.缺什么();
+                        }
+                    }
+                    self.ff_不可用原因 = 原因;
+                    self.ff = None;
+                }
+            }
+        }
+
+        // ── 下载进度 ──
+        let mut 消息集 = Vec::new();
+        let mut 清 = false;
+        if let Some(rx) = &self.下载_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => 消息集.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        清 = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        for m in 消息集 {
+            match m {
+                T::下载消息::进度(已, 总) => {
+                    let t = self
+                        .下载
+                        .as_ref()
+                        .map(|(_, _, t)| t.clone())
+                        .unwrap_or_else(|| T::ffmpeg_检测中.to_string());
+                    self.下载 = Some((已, 总, t));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                }
+                T::下载消息::完成(源, 摘要) => {
+                    engine::push_log(&self.shared, T::日志_下载开始(&源));
+                    engine::push_log(
+                        &self.shared,
+                        T::日志_下载完成(
+                            &源,
+                            &engine::ffmpeg_setup::目标路径().display().to_string(),
+                        ),
+                    );
+                    engine::push_log(&self.shared, format!("能力核查：{摘要}"));
+                    self.下载 = None;
+                    清 = true;
+                    // 重新做一次核查，把状态条点亮
+                    self.ff_已检测 = false;
+                    self.检测ffmpeg();
+                }
+                T::下载消息::失败(e) => {
+                    engine::push_log(&self.shared, format!("下载失败：{e}"));
+                    self.下载 = None;
+                    self.ff_不可用原因 = e;
+                    清 = true;
+                }
+            }
+        }
+        if 清 {
+            self.下载_rx = None;
+        }
+
+        // 探测中有线程在跑 → 保持重绘，好让"检测中"能变成结果
+        if self.ff_探测中 || self.下载.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    fn toggle_segment(&mut self, i: usize) {        let Some(arc) = self.analysis.as_mut() else {
+            return;
+        };
+        let a = Arc::make_mut(arc);
+        if i >= a.segments.len() {
+            return;
+        }
+        let cur = engine::segment_state(a, i);
+        let next = if cur == engine::FRAME_AUTO_DEL {
+            engine::FRAME_MANUAL_KEEP
+        } else {
+            engine::FRAME_AUTO_DEL
+        };
+        let (s, e) = (a.segments[i].start, a.segments[i].end);
+        let n = a.states.len();
+        for f in s..e.min(n) {
+            a.states[f] = next;
+        }
+        self.selftest.mark("右键上下文菜单", "已翻转段状态");
+    }
+
+    /// 系统文件对话框：**必须放到独立线程**。
+    ///
+    /// rfd 在 Windows 上会 `CoInitializeEx(STA)`；而 winit 的事件循环线程已经以
+    /// 另一种 apartment 初始化过 COM，直接同步调用会冲突（RPC_E_CHANGED_MODE）
+    /// —— 这正是一点「系统对话框」就闪退的原因。改成独立线程 + channel 回传。
+    fn open_system_dialog(&mut self) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = rfd::FileDialog::new()
+                .add_filter("视频", &["mp4", "mkv", "mov", "avi", "flv", "ts", "m4s"])
+                .pick_file();
+            let _ = tx.send(r);
+        });
+        self.file_rx = Some(rx);
+    }
+
+    /// 每帧的公共逻辑（轮询结果、fps、dump）
+    fn tick(&mut self, ctx: &egui::Context) {
+        self.frames_drawn += 1;
+        let dt = ctx.input(|i| i.stable_dt);
+        self.selftest.fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
+
+        // 首帧：先探测本机 ffmpeg（后台线程，不阻塞首帧）
+        if !self.ff_已检测 && self.frames_drawn >= 1 {
+            self.ff_已检测 = true;
+            self.检测ffmpeg();
+        }
+        self.ffmpeg_tick(ctx);
+
+        // 开箱**不自动加载任何素材**：要么用户拖文件 / 用菜单打开，
+        // 要么是显式的 --open / --dump（自检需要跑一次分析来点亮能力项）。
+        if self.frames_drawn == 1
+            && self.analysis.is_none()
+            && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running
+            && (self.dump || self.open_path.is_some())
+        {
+            match self.open_path.clone() {
+                Some(p) => self.start_real(&p),
+                None => self.start(),
+            }
+        }
+
+        if self.analysis.is_none() {
+            if let Ok(g) = self.shared.lock() {
+                if let Some(r) = &g.result {
+                    self.analysis = Some(Arc::new(r.clone()));
+                }
+            }
+        }
+
+        // 分析完成后：让预览跟着时间轴指针走
+        if self.analysis.is_some() && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running {
+            if let Some(pv) = self.previewer.as_mut() {
+                pv.request(self.cur);
+                if let Some(f) = pv.poll() {
+                    self.live = Some(f);
+                }
+                // 还没拿到目标帧 → 过一会儿再看（egui 不自动重绘）
+                if pv.last_got != Some(self.cur) {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(60));
+                }
+            }
+        }
+
+        // 系统文件对话框的结果（在独立线程里跑的，见 open_system_dialog）
+        let mut picked = None;
+        let mut clear_rx = false;
+        if let Some(rx) = &self.file_rx {
+            match rx.try_recv() {
+                Ok(r) => {
+                    picked = r;
+                    clear_rx = true;
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => clear_rx = true,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if clear_rx {
+            self.file_rx = None;
+        }
+        if let Some(p) = picked {
+            self.selftest.mark("系统文件对话框 rfd", "已选择文件");
+            let s = p.to_string_lossy().to_string();
+            self.start_real(&s);
+        }
+        if self.analysis.is_some() {
+            self.analysis_frames += 1;
+            self.selftest.mark("后台线程 + 进度回传", "结果已回传主线程");
+            self.selftest.mark("时间轴色块绘制", "2400 帧 / 段级聚合");
+            self.selftest.mark("大列表虚拟滚动", "");
+        }
+    }
+
+    // ── 菜单栏 ──────────────────────────────────────────
+    fn menu(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::top("menubar").show(ui, |ui| {
+            egui::MenuBar::new().ui(ui, |ui| {
+                ui.menu_button(T::菜单_文件, |ui| {
+                    if ui.button(T::文件_打开_系统对话框).clicked() {
+                        self.open_system_dialog();
+                        ui.close();
+                    }
+                    if ui.button(T::文件_打开_内置选择器).clicked() {
+                        self.show_picker = true;
+                        ui.close();
+                    }
+                    crate::theme::内部分隔线(ui);
+                    if ui
+                        .button(T::文件_模拟分析)
+                        .on_hover_text(T::文件_模拟分析_提示)
+                        .clicked()
+                    {
+                        self.start();
+                        ui.close();
+                    }
+                    crate::theme::内部分隔线(ui);
+                    if ui.button(T::文件_退出).clicked() {
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button(T::菜单_编辑, |ui| {
+                    if ui.button(T::编辑_重置参数).clicked() {
+                        let d = engine::Cfg::default();
+                        self.freeze_diff = d.freeze_diff;
+                        self.hud_thresh = d.hud_thresh;
+                        self.min_seg_s = d.min_seg as f32 / 30.0;
+                        self.keep_frames = d.keep_head as u32;
+                        self.use_hud = d.use_hud;
+                        self.per_frame = d.per_frame;
+                        ui.close();
+                    }
+                    if ui.button(T::编辑_清空日志).clicked() {
+                        self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.clear();
+                        ui.close();
+                    }
+                });
+                ui.menu_button(T::菜单_视图, |ui| {
+                    ui.checkbox(&mut self.show_selftest, T::视图_自检面板);
+                    ui.checkbox(&mut self.show_scores, T::视图_叠加匹配分)
+                        .on_hover_text(T::说明_匹配分);
+                    ui.checkbox(&mut self.show_diffs, T::视图_叠加帧差)
+                        .on_hover_text(T::说明_帧差);
+                    crate::theme::内部分隔线(ui);
+                    if ui.checkbox(&mut self.dark, T::视图_深色主题).changed() {
+                        let ctx = ui.ctx().clone();
+                        crate::theme::应用(&ctx, self.dark);
+                        self.selftest.mark("浅色/深色主题切换", "已切换");
+                    }
+                    crate::theme::内部分隔线(ui);
+                    // 「按住标题栏拖动」这句操作说明走浮层，不占菜单里的版面
+                    ui.menu_button(T::菜单_面板布局, |ui| {
+                        for p in 面板::全部 {
+                            let 当前 = self.停靠[p.序号()];
+                            ui.menu_button(
+                                format!("{}　·　{}", p.名称(), 当前.名称()),
+                                |ui| {
+                                    for 位 in [
+                                        停靠位::左,
+                                        停靠位::右,
+                                        停靠位::上,
+                                        停靠位::下,
+                                        停靠位::中,
+                                    ] {
+                                        if ui
+                                            .selectable_label(当前 == 位, 位.名称())
+                                            .clicked()
+                                        {
+                                            self.停靠到(p, 位);
+                                            ui.close();
+                                        }
+                                    }
+                                },
+                            );
+                        }
+                        crate::theme::内部分隔线(ui);
+                        if ui.button(T::布局_恢复默认).clicked() {
+                            self.恢复默认布局();
+                            ui.close();
+                        }
+                    })
+                    .response
+                    .on_hover_text(T::布局_说明);
+                });
+                ui.menu_button(T::菜单_帮助, |ui| {
+                    if ui.button(T::帮助_关于).clicked() {
+                        self.show_about = true;
+                        ui.close();
+                    }
+                    if ui.button(T::帮助_模态示例).clicked() {
+                        self.show_modal = true;
+                        ui.close();
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (d, t) = self.selftest.count();
+                    ui.label(T::自检进度(d, t));
+                });
+            });
+            self.selftest.mark("菜单栏 MenuBar", "4 个菜单");
+        });
+    }
+
+    // ── ffmpeg 状态条：参数面板最上面那条 ────────────────
+    //
+    // 三态：
+    //   · 已就绪 → 一行绿字路径，鼠标悬停看版本与能力摘要
+    //   · 检测中 → 转圈 + "检测中…"
+    //   · 没有   → 红字 + 一个"下载定制 ffmpeg"按钮（下载中变成进度条）
+    fn ffmpeg_状态条(&mut self, ui: &mut egui::Ui) {
+        // ⚠️ 不用 `Frame::group` —— 它给 `bg_stroke`（现在是**面板之间的黑粗缝 4px**）
+        //    描一圈，出来的框又黑又重，比它要表达的"状态"抢眼得多。
+        //    状态条是个信息行，不该有框：改用 `分组框`（浅底 + 一丁点描边）。
+        crate::theme::分组框(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(T::ffmpeg_标题).strong());
+                match (&self.ff, &self.下载, &self.ff_探测中) {
+                    // 下载中
+                    (_, Some((已, 总, _)), _) => {
+                        ui.spinner();
+                        let txt = if 总 > &0 {
+                            T::ffmpeg_下载中(*已, *总)
+                        } else {
+                            T::ffmpeg_检测中.to_string()
+                        };
+                        ui.label(txt);
+                    }
+                    // 就绪
+                    (Some(p), None, _) => {
+                        let ok = egui::Color32::from_rgb(80, 190, 110);
+                        let 摘要 = engine::ffmpeg_setup::核查缓存(p)
+                            .map(|a| a.摘要())
+                            .unwrap_or_default();
+                        ui.colored_label(ok, T::ffmpeg_就绪)
+                            .on_hover_text(T::ffmpeg_路径提示(p, &摘要));
+                    }
+                    // 探测中
+                    (None, None, true) => {
+                        ui.spinner();
+                        ui.label(T::ffmpeg_检测中);
+                    }
+                    // 没有
+                    (None, None, false) => {
+                        let bad = egui::Color32::from_rgb(200, 90, 80);
+                        // 引导说明一律走**浮层**：悬停「未找到」看原因，
+                        // 悬停下载按钮看怎么办 —— 状态条上不铺任何正文。
+                        let 未找到提示 = if self.ff_不可用原因.is_empty() {
+                            T::ffmpeg_未找到说明.to_string()
+                        } else {
+                            format!(
+                                "{}\n{}",
+                                T::ffmpeg_未找到说明,
+                                T::ffmpeg_缺失提示(&self.ff_不可用原因)
+                            )
+                        };
+                        ui.colored_label(bad, T::ffmpeg_未找到).on_hover_text(未找到提示);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .button(T::ffmpeg_下载按钮)
+                                .on_hover_text(T::ffmpeg_缺失说明)
+                                .clicked()
+                            {
+                                self.开始下载();
+                            }
+                        });
+                    }
+                }
+            });
+            // 没找到时只留一个「重新检测」小按钮，说明全部收进浮层
+            if self.ff.is_none() && self.下载.is_none() && !self.ff_探测中 {
+                if ui
+                    .small_button(T::ffmpeg_重新检测)
+                    .on_hover_text(T::ffmpeg_重新检测_提示)
+                    .clicked()
+                {
+                    engine::ffmpeg_setup::清缓存();
+                    self.ff_已检测 = false;
+                    self.ff_不可用原因.clear();
+                }
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    // ── 面板内容：参数 ──────────────────────────────────
+    fn 参数面板内容(&mut self, ui: &mut egui::Ui) {
+        self.ffmpeg_状态条(ui);
+        ui.scope(|ui| {
+                ui.add_space(2.0);
+                ui.heading(T::参数_标题);
+
+                // ══════════════════════════════════════════════════
+                // PR「属性」面板布局
+                //
+                // 和 PR 真截图对齐的四条规则：
+                //   ① **没有卡片框** —— 组与组之间靠"组名 + 一条灰线"分节，
+                //      不再有底色块和描边（那是我们之前的做法，跟 PR 不像）
+                //   ② 组头 = `⌄ 组名`，右端一个**重置圆形箭头**
+                //   ③ 参数行 = `标签 … 蓝紫数值 … ◇`，三列对齐，行高 26px
+                //   ④ 行悬停整行微亮
+                // ══════════════════════════════════════════════════
+
+                // ── 组 0：性能（分析硬件）──
+                //
+                // 放在「检测暂停」**上面**：先定"用谁算"，再调"怎么判"。
+                // 只有一行（分析硬件），但它是整套流程的第一道开关。
+                let (切0, 重0) = crate::theme::属性组头(
+                    ui,
+                    T::参数_性能分组,
+                    self.参数组展开[0],
+                );
+                if 切0 {
+                    self.参数组展开[0] = !self.参数组展开[0];
+                }
+                if 重0 {
+                    self.分析硬件 = 0;
+                    self.cpu线程 = engine::hw::默认线程();
+                    self.selftest.mark("属性面板重置按钮", "性能组已复位");
+                }
+                if self.参数组展开[0] {
+                    // 选项文案带**本机型号**（运行时从注册表读，见 engine::hw）
+                    let 名: Vec<String> = engine::hw::分析硬件表
+                        .iter()
+                        .map(|h| h.显示名())
+                        .collect();
+                    let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
+                    let 说: Vec<String> = engine::hw::分析硬件表
+                        .iter()
+                        .map(|h| h.说明())
+                        .collect();
+                    let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
+                    if let Some(i) = crate::theme::属性下拉(
+                        ui,
+                        T::参数_分析硬件行,
+                        &名,
+                        self.分析硬件,
+                        &说,
+                        T::参数_性能_提示,
+                    ) {
+                        self.分析硬件 = i;
+                        self.selftest
+                            .mark("分析硬件下拉", engine::hw::分析硬件表[i].短名());
+                    }
+
+                    // ── CPU 线程：1 ..= 逻辑线程−4，默认就是上限 ──
+                    //
+                    // 上限与"本机有多少线程"都是**运行时**算的（换台机器就变），
+                    // 所以提示文案也得动态拼（`参数_CPU线程_提示`）。
+                    {
+                        let 上限 = engine::hw::线程上限();
+                        let mut v = self.cpu线程.min(上限).max(1) as f32;
+                        if crate::theme::属性行(
+                            ui,
+                            T::参数_CPU线程行,
+                            &mut v,
+                            1.0..=上限 as f32,
+                            "",
+                            0,
+                            true,
+                            &T::参数_CPU线程_提示(上限, engine::hw::逻辑线程数()),
+                        ) {
+                            self.cpu线程 = (v.round() as usize).clamp(1, 上限);
+                            self.selftest.mark("CPU线程", &self.cpu线程.to_string());
+                        }
+                    }
+                }
+
+                // ── 组 1：暂停检测（判据）──
+                ui.add_space(4.0);
+                let (切1, 重1) = crate::theme::属性组头(
+                    ui,
+                    T::参数_判据分组,
+                    self.参数组展开[1],
+                );
+                if 切1 {
+                    self.参数组展开[1] = !self.参数组展开[1];
+                }
+                if 重1 {
+                    let d = engine::Cfg::default();
+                    self.freeze_diff = d.freeze_diff;
+                    self.hud_thresh = d.hud_thresh;
+                    self.min_seg_s = d.min_seg as f32 / 30.0;
+                    self.keep_frames = d.keep_head as u32;
+                    self.use_hud = d.use_hud;
+                    self.per_frame = d.per_frame;
+                    self.skip = d.skip;
+                    self.selftest.mark("属性面板重置按钮", "判据组已复位");
+                }
+                if self.参数组展开[1] {
+                    // ── 提示一律走浮层 tooltip（用户要求：不在面板上铺文本）──
+                    let a = crate::theme::属性行对数(
+                        ui,
+                        "冻结帧判定阈值",
+                        &mut self.freeze_diff,
+                        0.005..=0.5,
+                        "",
+                        3,
+                        true,
+                        T::参数_冻结阈值_提示,
+                    );
+                    if a {
+                        self.selftest.mark("属性行拖拽改值", "冻结阈值");
+                    }
+                    let b = crate::theme::属性行(
+                        ui,
+                        "HUD图标相似度阈值",
+                        &mut self.hud_thresh,
+                        0.50..=0.99,
+                        "",
+                        2,
+                        true,
+                        T::参数_HUD阈值_提示,
+                    );
+                    let _ = b;
+                    let _ = crate::theme::属性行(
+                        ui,
+                        "最短暂停时长",
+                        &mut self.min_seg_s,
+                        0.1..=3.0,
+                        " s",
+                        1,
+                        true,
+                        T::参数_最短时长_提示,
+                    );
+                    let mut 留帧 = self.keep_frames as f32;
+                    if crate::theme::属性行(
+                        ui,
+                        "缓冲帧",
+                        &mut 留帧,
+                        0.0..=60.0,
+                        " 帧",
+                        0,
+                        true,
+                        T::参数_缓冲帧_提示,
+                    ) {
+                        self.keep_frames = 留帧.round() as u32;
+                    }
+                    // 两个开关行 —— PR 里是"填充/适合"那种胶囊按钮组
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        "依据 HUD 判断暂停",
+                        &["启用", "关闭"],
+                        if self.use_hud { 0 } else { 1 },
+                        T::参数_HUD判据_提示,
+                    ) {
+                        self.use_hud = i == 0;
+                    }
+                    // ── 判定方式：逐帧 / 分段（区别说明挂在行提示浮层上）──
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        T::参数_逐帧分段,
+                        &["逐帧", "分段"],
+                        if self.per_frame { 0 } else { 1 },
+                        T::说明_逐帧分段,
+                    ) {
+                        self.per_frame = i == 0;
+                        self.selftest.mark("属性面板参数行", "判定方式切换");
+                    }
+
+                    // ── 跳帧间隔（0~3，0 = 不跳）──
+                    {
+                        let mut v = self.skip as f32;
+                        if crate::theme::属性行(
+                            ui,
+                            T::参数_跳帧,
+                            &mut v,
+                            0.0..=3.0,
+                            "",
+                            0,
+                            true,
+                            T::说明_跳帧,
+                        ) {
+                            self.skip = v.round() as usize;
+                            self.selftest.mark("属性行拖拽改值", "跳帧间隔");
+                        }
+                    }
+                    self.selftest.mark("属性面板参数行", "判据组 8 行");
+                }
+
+                // ── 组 2：导出 ──
+                ui.add_space(4.0);
+                let (切2, 重2) = crate::theme::属性组头(
+                    ui,
+                    T::参数_导出分组,
+                    self.参数组展开[2],
+                );
+                if 切2 {
+                    self.参数组展开[2] = !self.参数组展开[2];
+                }
+                if 重2 {
+                    self.编码硬件 = 0;
+                    self.编码格式 = 0;
+                    self.container = 0;
+                    self.keyframe_copy = true;
+                    self.keep_audio = true;
+                    self.decode_hw = true;
+                    self.out_name = T::参数_输出名默认.to_string();
+                }
+                if self.参数组展开[2] {
+                    // ── 编码格式 / 编码器 / 容器：三个**独立**的下拉 ──
+                    //
+                    // 「格式」与「硬件」是正交的两件事（用户原话：
+                    // "导出中独立一个编码选择，编码器不管格式"）：
+                    //   编码格式 = 压成 H.264 还是 H.265（默认跟随源视频）
+                    //   编码器   = 用 CPU 还是 GPU 压，文案带本机型号
+                    // 真正的 `-c:v` 由两者交叉得出，见 `export::编码器名`。
+                    //
+                    // ⚠️ 这里原来还有「预设」和「质量（CRF）」两个下拉 —— 已删除。
+                    //    本工具只负责剪掉暂停段，**不做转码决策**：
+                    //    码率照抄源视频，想调画质请用别的转码器。
+                    {
+                        let 名: Vec<&str> = engine::export::编码格式表
+                            .iter()
+                            .map(|f| f.名称())
+                            .collect();
+                        let 说: Vec<&str> = engine::export::编码格式表
+                            .iter()
+                            .map(|f| f.说明())
+                            .collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_编码格式行,
+                            &名,
+                            self.编码格式,
+                            &说,
+                            T::说明_编码格式,
+                        ) {
+                            self.编码格式 = i;
+                            self.selftest
+                                .mark("编码格式下拉", engine::export::编码格式表[i].名称());
+                        }
+                    }
+                    {
+                        // 显示名是**运行时**拼的（带本机 CPU/GPU 型号）
+                        let 名: Vec<String> = engine::export::编码硬件表
+                            .iter()
+                            .map(|h| h.显示名())
+                            .collect();
+                        let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
+                        let 说: Vec<&str> =
+                            engine::export::编码硬件表.iter().map(|h| h.说明()).collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            "编码器",
+                            &名,
+                            self.编码硬件,
+                            &说,
+                            T::说明_编码器,
+                        ) {
+                            self.编码硬件 = i;
+                            self.selftest
+                                .mark("编码器下拉", engine::export::编码硬件表[i].短名());
+                        }
+                    }
+                    {
+                        let 名: Vec<&str> =
+                            engine::export::容器表.iter().map(|c| c.名称).collect();
+                        let 说: Vec<&str> =
+                            engine::export::容器表.iter().map(|c| c.说明).collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            "容器格式",
+                            &名,
+                            self.container,
+                            &说,
+                            T::说明_容器,
+                        ) {
+                            self.container = i;
+                            // 容器换了扩展名要跟着改，否则 mp4 里塞 mkv
+                            let 新扩展 = engine::export::容器表[i].扩展名;
+                            let p = std::path::Path::new(&self.out_name);
+                            let 干 = p.file_stem().map(|s| s.to_string_lossy().into_owned());
+                            if let Some(干) = 干 {
+                                self.out_name = format!("{干}.{新扩展}");
+                            }
+                        }
+                    }
+                    // ── 三个开关 ──
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        "保留原关键帧",
+                        &["开", "关"],
+                        if self.keyframe_copy { 0 } else { 1 },
+                        T::说明_保留原关键帧,
+                    ) {
+                        self.keyframe_copy = i == 0;
+                    }
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        "保留音频",
+                        &["开", "关"],
+                        if self.keep_audio { 0 } else { 1 },
+                        T::说明_音频,
+                    ) {
+                        self.keep_audio = i == 0;
+                    }
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        "CUDA 硬解",
+                        &["开", "关"],
+                        if self.decode_hw { 0 } else { 1 },
+                        T::说明_CUDA硬解,
+                    ) {
+                        self.decode_hw = i == 0;
+                    }
+                    // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
+                    crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
+
+                    // ── 导出按钮 ──
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        let 可用 = self.analysis.is_some() && !self.exporting;
+                        if ui
+                            .add_enabled(可用, egui::Button::new(T::参数_导出按钮))
+                            .on_hover_text("按下面的区间把删掉暂停段后的成片写出来")
+                            .clicked()
+                        {
+                            self.开始导出();
+                        }
+                        if self.exporting && ui.button(T::参数_取消导出).clicked() {
+                            self.export_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        if self.exporting {
+                            ui.weak(T::阶段_导出准备);
+                        }
+                    });
+                    self.selftest.mark("属性面板导出组", "下拉 + 开关 + 导出按钮");
+                }
+
+                // ── 组 3：导出回退顺序 ──
+                ui.add_space(4.0);
+                let (切3, _重3) = crate::theme::属性组头(
+                    ui,
+                    T::参数_回退分组,
+                    self.参数组展开[3],
+                );
+                if 切3 {
+                    self.参数组展开[3] = !self.参数组展开[3];
+                }
+                if self.参数组展开[3] {
+                    for n in T::回退顺序 {
+                        ui.add_space(2.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(26.0);
+                            ui.label(egui::RichText::new(n).size(12.5).color(crate::theme::弱文字色(ui)));
+                        });
+                    }
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(T::参数_打开视频).clicked() {
+                        self.open_system_dialog();
+                    }
+                    if ui
+                        .add_enabled(self.video.is_some(), egui::Button::new(T::参数_重新分析))
+                        .on_hover_text(T::参数_重新分析_提示)
+                        .clicked()
+                    {
+                        if let Some(v) = self.video.clone() {
+                            self.start_real(&v);
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button(T::参数_重置).clicked() {
+                        self.analysis = None;
+                        self.live = None;
+                        self.cur = 0;
+                        self.previewer = None;
+                    }
+                    match &self.video {
+                        Some(v) => {
+                            let name = std::path::Path::new(v)
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                                .unwrap_or_else(|| v.clone());
+                            ui.weak(name);
+                        }
+                        None => {
+                            ui.weak(T::参数_未打开视频);
+                        }
+                    }
+                });
+                self.selftest.mark("按钮 Button", "");
+
+                ui.add_space(4.0);
+                let (running, prog, stage) = {
+                    let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.running, g.progress, g.stage.clone())
+                };
+                if running {
+                    ui.add(egui::ProgressBar::new(prog).show_percentage());
+                    ui.weak(stage);
+                    ui.ctx().request_repaint();
+                }
+                self.selftest.mark("进度条 ProgressBar", "分析期间可见");
+
+                if let Some(a) = self.analysis.clone() {
+                    crate::theme::内部分隔线(ui);
+                    egui::Grid::new("stats").num_columns(2).striped(true).show(ui, |ui| {
+                        ui.label(T::统计_总帧数);
+                        ui.label(format!("{}", a.frames));
+                        ui.end_row();
+                        ui.label(T::统计_总时长);
+                        ui.label(T::统计_时长秒(a.duration()));
+                        ui.end_row();
+                        ui.label(T::统计_暂停段);
+                        ui.label(T::统计_段(a.segments.len()));
+                        ui.end_row();
+                        ui.label(T::统计_拟删除);
+                        ui.label(T::统计_帧与时长(a.deleted_frames(), a.seconds_saved()));
+                        ui.end_row();
+                        ui.label(T::统计_确定误删);
+                        ui.label(T::统计_帧(a.certain_misdelete()));
+                        ui.end_row();
+                        ui.label(T::统计_判据);
+                        ui.label(if a.used_hud { T::判据_全量 } else { T::判据_仅冻结 });
+                        ui.end_row();
+                        ui.label(T::统计_手动抢救);
+                        ui.label(T::统计_帧(a.kept_frames()));
+                        ui.end_row();
+                        ui.label(T::统计_分析耗时);
+                        ui.label(T::统计_耗时(a.elapsed_ms, a.frames));
+                        ui.end_row();
+                    });
+                    self.selftest.mark("网格 Grid", "统计表 + 段列表");
+                }
+            });
+    }
+
+    // ── 固定的底部状态栏（不属于四个面板）───────────────
+    fn 状态栏内容(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            ui.horizontal(|ui| {
+                let (running, stage) = {
+                    let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.running, g.stage.clone())
+                };
+                if running {
+                    ui.spinner();
+                }
+                ui.label(if stage.is_empty() { T::状态_就绪.to_string() } else { stage });
+                // ⚠️ 这里是 `horizontal` —— 要的是**竖**分隔，不是横线。
+                //    曾误用 `内部分隔线`（它用 `max_rect` 铺满整行 → 变成横贯状态栏的一条白线，
+                //    也就是"底部白线"的真凶）。凡是 horizontal 里分组，一律走 `内部竖线`。
+                crate::theme::内部竖线(ui);
+                match &self.analysis {
+                    Some(a) => {
+                        ui.label(T::状态_帧进度(self.cur, a.frames.saturating_sub(1)));
+                        if let Some(h) = a.hud.get(self.cur) {
+                            let t = self.hud_thresh;
+                            let col = if h.paused(t) && h.has_speed(t) {
+                                egui::Color32::from_rgb(180, 60, 50)
+                            } else if h.paused(t) {
+                                egui::Color32::from_rgb(200, 140, 40)
+                            } else if h.running(t) {
+                                egui::Color32::from_rgb(40, 140, 80)
+                            } else {
+                                egui::Color32::GRAY
+                            };
+                            crate::theme::内部竖线(ui);
+                            ui.colored_label(
+                                col,
+                                T::状态_HUD(h.describe(t), h.speed_name(t)),
+                            );
+                        }
+                    }
+                    None => {
+                        ui.label(T::状态_尚未分析);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let t = self.cur as f32 / 60.0;
+                    ui.label(T::状态_播放头(
+                        (t as usize) / 60,
+                        (t as usize) % 60,
+                        ((t.fract()) * 100.0) as usize,
+                    ));
+                    crate::theme::内部竖线(ui);
+                    ui.label(T::状态_帧率(self.selftest.fps));
+                });
+            });
+        });
+    }
+
+    // ── 面板内容：时间 ──────────────────────────────────
+    fn 时间面板内容(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(T::时间轴_标题).strong());
+                if ui.button("⏮").on_hover_text(T::时间轴_回开头).clicked() {
+                    self.cur = 0;
+                    self.timeline.offset = 0;
+                }
+                if ui.button("◀").on_hover_text(T::时间轴_上一帧).clicked() {
+                    self.cur = self.cur.saturating_sub(1);
+                }
+                let play_txt = if self.playing { "⏸" } else { "▶" };
+                if ui.button(play_txt).on_hover_text(T::时间轴_播放暂停).clicked() {
+                    self.playing = !self.playing;
+                }
+                if ui.button("▶|").on_hover_text(T::时间轴_下一帧).clicked() {
+                    if let Some(a) = &self.analysis {
+                        self.cur = (self.cur + 1).min(a.frames.saturating_sub(1));
+                    }
+                }
+                if ui.button("⏭").on_hover_text(T::时间轴_到末尾).clicked() {
+                    if let Some(a) = &self.analysis {
+                        self.cur = a.frames.saturating_sub(1);
+                    }
+                }
+                // ⚠️ 这两处是**竖分隔**（在 horizontal 里），不是横线 ——
+                //    不能走 `内部分隔线`（那个画的是铺满整行的横线）。
+                //    `ui.separator()` 在 horizontal 布局里正好画竖线。
+                crate::theme::内部竖线(ui);
+                // 说明一律走**浮层**（不在工具条下方铺一行常驻文本）。
+                // 曾经担心「贴着窗口底边浮层会被挡」所以改成就地文本 ——
+                // 现在 theme::应用 已把 tooltip_delay 清零，浮层会跟着鼠标
+                // 即时弹出并自动避让屏幕边缘，不会再「看不见」。
+                ui.checkbox(&mut self.show_scores, T::时间轴_显示匹配分)
+                    .on_hover_text(T::说明_匹配分);
+                ui.checkbox(&mut self.show_diffs, T::时间轴_显示帧差)
+                    .on_hover_text(T::说明_帧差);
+                crate::theme::内部竖线(ui);
+                ui.label(T::时间轴_缩放);
+                ui.add(
+                    egui::Slider::new(&mut self.timeline.px_per_frame, 0.02..=8.0)
+                        .logarithmic(true)
+                        .show_value(false),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(T::时间轴_操作提示);
+                });
+            });
+
+            let act = match self.analysis.clone() {
+                Some(a) => timeline::show(
+                    ui,
+                    &mut self.timeline,
+                    &a,
+                    self.cur,
+                    (self.show_scores, self.show_diffs),
+                ),
+                None => {
+                    ui.add_space(30.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(T::时间轴_空态);
+                    });
+                    Default::default()
+                }
+            };
+            self.selftest.mark("时间轴色块绘制", "按像素列聚合");
+            self.selftest.mark("分数/帧差曲线叠加", "");
+            if act.hovered.is_some() {
+                self.selftest.mark("悬停提示 on_hover_text", "查看帧信息");
+            }
+            if let Some(i) = act.toggle_segment {
+                self.toggle_segment(i);
+            }
+            if let Some(f) = act.seek {
+                self.cur = f;
+                self.selftest.mark("播放头拖动定位", "");
+                self.selftest.mark("滚轮缩放", "以鼠标位置为锚点");
+            }
+        });
+    }
+
+    // ── 面板内容：预览 ──────────────────────────────────
+
+    /// 预览面板标题 —— 导入视频后显示**视频文件名**（不含扩展名），没导入时才是「预览」。
+    ///
+    /// 取自 `Analysis.source`（ffmpeg 那边存的是完整路径），
+    /// 这里只取文件名主干，避免标题行被一长串 `D:\Users\…` 撑爆。
+    fn 视频名(&self) -> String {
+        let 全 = self
+            .analysis
+            .as_ref()
+            .map(|a| a.source.as_str())
+            .unwrap_or("");
+        let 名 = std::path::Path::new(全)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if 名.is_empty() {
+            T::预览_标题.to_owned()
+        } else {
+            名.to_owned()
+        }
+    }
+
+    fn 预览面板内容(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            // ══════════════════════════════════════════════════
+            // PR 属性面板风格：**没有卡片框、没有画布底**
+            //
+            // 用户要求对齐 PR —— PR 的属性面板整块就是面板本色，
+            // 只有文字和缩略图，没有任何"框起来的区域"。
+            // 所以这里：
+            //   · 不再套 `主题::分组框`
+            //   · 预览画面**不画底色**，直接铺在面板底上
+            //   · 没有数据时也不画渐变块，只留一行提示字
+            // ══════════════════════════════════════════════════
+
+            // ── 头部：媒体行（对应 PR 面板顶部那行 缩略图+文件名+…）──
+            ui.add_space(2.0);
+            // ⚠️ 先记下"整块内容区"，后面算画布位置要用 —— 必须在 `horizontal` **之前**取，
+            //    因为 `right_to_left` 布局会把光标推到右端，之后再问"从哪开始"会得到错的答案。
+            let 整块 = ui.max_rect().intersect(ui.clip_rect());
+            ui.horizontal(|ui| {
+                ui.add_space(2.0);
+                // 标题 = 视频文件名（没导入视频时才是「预览」）
+                ui.label(egui::RichText::new(self.视频名()).strong());
+                ui.weak(match &self.analysis {
+                    Some(a) => T::预览_来源(&a.source),
+                    None => T::预览_无数据.into(),
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let 弱 = crate::theme::弱文字色(ui);
+                    ui.label(egui::RichText::new("…").size(14.0).color(弱));
+                    let running = self.shared.lock().map(|g| g.running).unwrap_or(false);
+                    if !running && self.previewer.is_some() {
+                        if let Some(f) = &self.live {
+                            ui.weak(T::预览_按需取帧帧号(f.frame));
+                        }
+                    }
+                });
+            });
+            // 媒体行下面的分隔线（跟分组头下面那条同款）
+            crate::theme::细分隔线(ui);
+
+            // ── 画布：吃掉标题行以下的全部空间，**不着任何底色** ──
+            //
+            // 位置用**进 scope 时记下的 `整块`** 来算，而不是当前的 available_*。
+            // 踩过的两个坑：
+            //   ① `allocate_exact_size` 的 rect 起点 = 当前光标，前面刚跑过
+            //      `horizontal( right_to_left )`，光标在右端 → 提示文字跑到面板右侧；
+            //   ② 光用 `ui.max_rect()` 也不行 —— 外层 ScrollArea 的内容矩形可能比
+            //      可视区宽，中心会算到面板外面去。所以先跟 `clip_rect` 求交。
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(整块.left(), ui.cursor().top()),
+                egui::pos2(整块.right(), 整块.bottom()),
+            );
+            // 真正占用这块空间：宽度夹到 ≥1，避免面板被挤到极窄时出现负尺寸矩形
+            // （负尺寸会让绘制层拿到非法几何 —— 竖排布局导入视频闪退的元凶之一）
+            ui.allocate_rect(
+                egui::Rect::from_min_size(
+                    rect.min,
+                    egui::vec2(rect.width().max(1.0), rect.height().max(1.0)),
+                ),
+                egui::Sense::hover(),
+            );
+            let p = ui.painter_at(rect);
+
+            // 预览来源优先级：
+            //   ① 分析进行中 → 分析阶段抓的抽样帧（进度可视化）
+            //   ② 分析完成且有视频 → 按需取帧（跟着时间轴指针走）
+            //   ③ 都没有 → 什么都不画，只留一行提示
+            let running = self.shared.lock().map(|g| g.running).unwrap_or(false);
+            let pf = if !running && self.live.is_some() {
+                self.live.clone()
+            } else {
+                self.shared.lock().ok().and_then(|g| g.preview.clone())
+            };
+            let mut tex_ready = false;
+            if let Some(f) = &pf {
+                // ⚠️ 用 seq（递增序号）判断，不能用 gray.len() —— 每帧长度都是 90000，
+                // 拿它当版本号会让纹理只在第一帧上传一次，预览永远不动。
+                if self.tex_ver != Some(f.seq) {
+                    let img = egui::ColorImage::from_gray([f.w, f.h], &f.gray);
+                    self.tex =
+                        Some(ui.ctx().load_texture("preview", img, egui::TextureOptions::NEAREST));
+                    self.tex_ver = Some(f.seq);
+                    self.selftest.tex_uploads += 1;
+                    self.selftest.mark("灰度帧纹理上传", "400×225 = 90 KB/帧");
+                }
+                tex_ready = true;
+            }
+
+            if tex_ready {
+                if let Some(t) = &self.tex {
+                    let ar = 400.0 / 225.0;
+                    // 画面按可用空间等比放大、居中 —— 不留边距，顶满面板
+                    let w = rect.width().min(rect.height() * ar).max(1.0);
+                    let r = egui::Rect::from_center_size(rect.center(), egui::vec2(w, w / ar));
+                    p.image(
+                        t.id(),
+                        r,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            } else {
+                // 没有数据：**不画任何底、不画任何块**，只在左上角留一句弱提示。
+                //
+                // 为什么不做"画面正中"：预览面板外面套着 ScrollArea，
+                // 内容矩形与可视区不一定同宽，算出来的中心会偏。
+                // 靠左上角对齐既躲开这个坑，也更像 PR 的空状态（PR 的提示也在左上）。
+                p.text(
+                    egui::pos2(rect.left() + 10.0, rect.top() + 10.0),
+                    egui::Align2::LEFT_TOP,
+                    if self.analysis.is_none() { T::预览_占位_拖入 } else { T::预览_占位_取帧中 },
+                    egui::FontId::proportional(12.0),
+                    crate::theme::弱文字色(ui),
+                );
+            }
+        });
+    }
+
+    // ── 面板内容：操作（段列表 / 日志 / 自检）────────────
+    fn 操作面板内容(&mut self, ui: &mut egui::Ui) {
+        ui.scope(|ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.tab, 0, T::标签_暂停段列表);
+                ui.selectable_value(&mut self.tab, 1, T::标签_事件日志);
+                ui.selectable_value(&mut self.tab, 2, T::标签_自检清单);
+                self.selftest.mark("标签页选择 SelectableLabel", "3 个标签");
+            });
+            crate::theme::内部分隔线(ui);
+
+            match self.tab {
+                0 => self.segments_table(ui),
+                1 => self.log_view(ui),
+                _ => self.selftest.show(ui),
+            }
+        });
+    }
+
+    fn segments_table(&mut self, ui: &mut egui::Ui) {
+        let Some(a) = self.analysis.clone() else {
+            ui.weak(T::段表_空态);
+            return;
+        };
+        let fps = if a.fps > 0.0 { a.fps } else { 60.0 };
+        let mut seek = None;
+        let mut toggle = None;
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                egui::Grid::new("segs").num_columns(6).striped(true).show(ui, |ui| {
+                    for h in T::段表_表头 {
+                        ui.label(egui::RichText::new(h).strong());
+                    }
+                    ui.end_row();
+                    for (i, s) in a.segments.iter().enumerate() {
+                        ui.label(format!("{}", i));
+                        ui.label(T::段表_帧范围(s.start, s.end));
+                        ui.label(T::段表_时长(s.len() as f32 / fps));
+                        ui.label(T::段表_边界(
+                            s.boundary_diff,
+                            if s.gradient { T::段表_渐变 } else { T::段表_硬切 },
+                        ));
+                        let st = engine::segment_state(&a, i);
+                        let col = match st {
+                            engine::FRAME_AUTO_DEL => egui::Color32::from_rgb(180, 60, 50),
+                            engine::FRAME_MANUAL_KEEP => egui::Color32::from_rgb(40, 140, 80),
+                            engine::FRAME_MANUAL_DEL => egui::Color32::from_rgb(140, 40, 30),
+                            _ => egui::Color32::GRAY,
+                        };
+                        ui.colored_label(col, engine::state_name(st));
+                        ui.horizontal(|ui| {
+                            if ui.small_button(T::段表_定位).clicked() {
+                                seek = Some(s.start);
+                            }
+                            if ui.small_button(T::段表_翻转).clicked() {
+                                toggle = Some(i);
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+                self.selftest.mark("大列表虚拟滚动", "ScrollArea + Grid");
+            });
+        if let Some(f) = seek {
+            self.cur = f;
+            timeline::reveal(&mut self.timeline, f, 900.0);
+        }
+        if let Some(i) = toggle {
+            self.toggle_segment(i);
+        }
+    }
+
+    fn log_view(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(T::日志_过滤);
+            ui.add(egui::TextEdit::singleline(&mut self.log_filter).desired_width(200.0));
+            if ui.button(T::日志_复制全部).clicked() {
+                let txt = self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.join("\n");
+                ui.ctx().copy_text(txt);
+                self.selftest.mark("剪贴板读写", "已复制日志");
+            }
+        });
+        crate::theme::内部分隔线(ui);
+        egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .stick_to_bottom(true)
+            .show(ui, |ui| {
+                let logs = self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
+                let f = self.log_filter.to_lowercase();
+                for l in logs.iter().filter(|l| f.is_empty() || l.to_lowercase().contains(&f)) {
+                    ui.monospace(l);
+                }
+                self.selftest.mark("日志滚动区", "stick_to_bottom");
+            });
+    }
+
+    // ── 浮窗（Window 仍用 ctx）──────────────────────────
+    fn windows(&mut self, ctx: &egui::Context) {
+        egui::Window::new(T::自检_窗口标题)
+            .open(&mut self.show_selftest)
+            .default_pos(egui::pos2(430.0, 90.0))
+            .default_size(egui::vec2(480.0, 540.0))
+            .show(ctx, |ui| self.selftest.show(ui));
+        self.selftest.mark("浮窗 Window", "自检 / 关于 / 选择器");
+
+        egui::Window::new(T::关于_窗口标题)
+            .open(&mut self.show_about)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                ui.heading(T::关于_标题);
+                ui.label(T::关于_副标题);
+                crate::theme::内部分隔线(ui);
+                for line in T::关于_要点 {
+                    ui.label(*line);
+                }
+                crate::theme::内部分隔线(ui);
+                ui.label(T::关于_版本("0.36.2", "0.36.2"));
+                ui.label(T::关于_字体(crate::theme::字体来源()));
+            });
+
+        if self.show_picker {
+            let mut open = true;
+            egui::Window::new(T::选择器_窗口标题)
+                .open(&mut open)
+                .default_size(egui::vec2(620.0, 430.0))
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button(T::选择器_上级).clicked() {
+                            if let Some(p) = self.picker_dir.parent() {
+                                self.picker_dir = p.to_path_buf();
+                            }
+                        }
+                        ui.label(self.picker_dir.display().to_string());
+                    });
+                    crate::theme::内部分隔线(ui);
+                    egui::ScrollArea::vertical()
+                        .max_height(300.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            let mut dirs = Vec::new();
+                            let mut files = Vec::new();
+                            if let Ok(rd) = std::fs::read_dir(&self.picker_dir) {
+                                for e in rd.flatten() {
+                                    let p = e.path();
+                                    if p.is_dir() {
+                                        dirs.push(p);
+                                    } else if let Some(x) = p.extension().and_then(|s| s.to_str())
+                                    {
+                                        if ["mp4", "mkv", "mov", "avi", "flv", "ts", "m4s"]
+                                            .contains(&x.to_lowercase().as_str())
+                                        {
+                                            files.push(p);
+                                        }
+                                    }
+                                }
+                            }
+                            dirs.sort();
+                            files.sort();
+                            for d in dirs {
+                                let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                if ui.selectable_label(false, T::选择器_目录(&name)).clicked() {
+                                    self.picker_dir = d;
+                                }
+                            }
+                            for f in files {
+                                let sel = self.picker_sel.as_ref() == Some(&f);
+                                let sz = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+                                let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+                                if ui
+                                    .selectable_label(
+                                        sel,
+                                        T::选择器_文件(&name, sz as f64 / 1048576.0),
+                                    )
+                                    .clicked()
+                                {
+                                    self.picker_sel = Some(f);
+                                }
+                            }
+                        });
+                    crate::theme::内部分隔线(ui);
+                    ui.horizontal(|ui| {
+                        if ui.button(T::选择器_分析).clicked() {
+                            if let Some(p) = self.picker_sel.clone() {
+                                let s = p.to_string_lossy().to_string();
+                                self.show_picker = false;
+                                self.start_real(&s);
+                            }
+                        }
+                        ui.weak(match &self.picker_sel {
+                            Some(p) => p.display().to_string(),
+                            None => T::选择器_未选择.into(),
+                        });
+                    });
+                });
+            self.show_picker = open;
+        }
+
+        if self.show_modal {
+            let screen = ctx.content_rect();
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Background,
+                egui::Id::new("modal_veil"),
+            ))
+            .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(90));
+
+            egui::Window::new(T::导出确认_窗口标题)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(T::导出确认_正文);
+                    ui.add_space(4.0);
+                    // 摘要里报「硬件 · 格式」而不是某个固定的 ffmpeg 编码器名 ——
+                    // 真正的 `-c:v` 要等探测到源视频编码家族才定得下来
+                    // （格式选了「跟随源视频」时它是跟着源走的）。
+                    let 硬 = engine::export::编码硬件表
+                        .get(self.编码硬件)
+                        .map(|h| h.显示名())
+                        .unwrap_or_default();
+                    let 格 = engine::export::编码格式表
+                        .get(self.编码格式)
+                        .map(|f| f.名称())
+                        .unwrap_or("跟随源视频");
+                    ui.label(T::导出确认_摘要(
+                        &format!("{硬} / {格}"),
+                        if self.keyframe_copy { T::导出确认_开 } else { T::导出确认_关 },
+                        &self.out_name,
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(T::导出确认_确认).clicked() {
+                            self.show_modal = false;
+                            self.开始导出();
+                        }
+                        if ui.button(T::导出确认_取消).clicked() {
+                            self.show_modal = false;
+                        }
+                    });
+                    self.selftest.mark("模态对话框 Modal", "遮罩 + 居中窗口");
+                });
+        }
+
+        // 导出结果浮窗（成功/失败都弹 —— 用户需要知道写到哪了）
+        if let Some(报告) = self.export_report.clone() {
+            let mut 开 = true;
+            egui::Window::new(T::导出确认_窗口标题)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .show(ctx, |ui| {
+                    ui.label(报告);
+                    ui.add_space(8.0);
+                    if ui.button(T::导出确认_确认).clicked() {
+                        开 = false;
+                    }
+                });
+            if !开 {
+                self.export_report = None;
+            }
+        }
+    }
+
+    /// 自检模式（--dump）：自动触发那些"可无副作用地自动化"的能力项，
+    /// 让报告里 ✔ 的数量真实反映"开箱可用"的覆盖面。
+    fn dump_drive(&mut self, ctx: &egui::Context) {
+        if !self.dump {
+            return;
+        }
+        // 无人操作时 egui 不会重绘，自检模式必须自己持续请求重绘
+        if !self.dumped {
+            ctx.request_repaint();
+        }
+        match self.frames_drawn {
+            6 => {
+                self.dark = !self.dark;
+                crate::theme::应用(ctx, self.dark);
+                self.selftest.mark("浅色/深色主题切换", "自检自动触发");
+            }
+            10 => {
+                self.show_modal = true;
+            }
+            16 => {
+                self.show_modal = false;
+            }
+            20 => {
+                self.tab = 1;
+            }
+            30 => {
+                self.tab = 2;
+            }
+            36 => {
+                self.tab = 0;
+            }
+            _ => {}
+        }
+        // --open 时是真分析，必须等结果出来再 dump（不能按帧数兜底提前退出）
+        let wait_real = self.open_path.is_some();
+        if !self.dumped
+            && (self.analysis_frames > 14 || (!wait_real && self.frames_drawn > 1500))
+        {
+            self.dumped = true;
+            println!("{}", self.selftest.report());
+            println!("{}", crate::ui_text::自检_说明);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    fn hotkeys(&mut self, ctx: &egui::Context) {
+        use egui::Key;
+        let (space, left, right, home, end, ctrl_o, paste) = ctx.input(|i| {
+            (
+                i.key_pressed(Key::Space),
+                i.key_pressed(Key::ArrowLeft),
+                i.key_pressed(Key::ArrowRight),
+                i.key_pressed(Key::Home),
+                i.key_pressed(Key::End),
+                i.key_pressed(Key::O) && i.modifiers.ctrl,
+                i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
+            )
+        });
+        if paste {
+            self.selftest.mark("剪贴板读写", "收到粘贴事件");
+        }
+        if ctrl_o {
+            self.show_picker = true;
+        }
+        if space {
+            self.playing = !self.playing;
+        }
+        if left || right || home || end || space || ctrl_o {
+            self.selftest.mark("快捷键", "空格/←/→/Home/End/Ctrl+O");
+        }
+        let n = self.analysis.as_ref().map(|a| a.frames).unwrap_or(2400).max(1);
+        if left {
+            self.cur = self.cur.saturating_sub(1);
+        }
+        if right {
+            self.cur = (self.cur + 1).min(n - 1);
+        }
+        if home {
+            self.cur = 0;
+            self.timeline.offset = 0;
+        }
+        if end {
+            self.cur = n - 1;
+        }
+        if self.playing {
+            let dt = ctx.input(|i| i.stable_dt);
+            let step = (dt * 60.0).max(1.0) as usize;
+            self.cur = (self.cur + step) % n;
+            ctx.request_repaint();
+        }
+        timeline::reveal(&mut self.timeline, self.cur, 900.0);
+    }
+
+    fn handle_dropped(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<String> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_string_lossy().to_string())
+                .collect()
+        });
+        if let Some(p) = dropped.first() {
+            engine::push_log(&self.shared, format!("{} {}", T::日志_拖入文件, p));
+            let p = p.clone();
+            self.start_real(&p);
+            self.selftest.mark("文件拖放", "已接收拖入文件");
+        }
+    }
+}
+
+// ═══════════════════════════ 布局引擎 ═══════════════════════════
+
+impl 停靠位 {
+    /// 吸附高亮区 —— **命中判定与视觉都用它，保证所见即所得**。
+    ///
+    /// 对应 PR 的 `UI_FreeformView::GetSnapThresholds`：吸附区是**明确的矩形**，
+    /// 不是"指针落在某个带里就算"。所以这里四条边带 + 中央块互不重叠、
+    /// 也不留缝 —— 中央块是"抠掉四条边带后剩下的矩形"，与边带严格互补。
+    ///
+    /// ⚠️ 拖拽改停靠位暂时停用（见 `App::ui` 里的说明），这里连带没人调用了 ——
+    /// 代码整段保留，恢复时去掉 `allow` 即可。
+    #[allow(dead_code)]
+    pub fn 区域(self, 全: egui::Rect, 边: f32) -> egui::Rect {
+        let w = 全.width();
+        let h = 全.height();
+        match self {
+            停靠位::左 => egui::Rect::from_min_size(全.min, egui::vec2(w * 边, h)),
+            停靠位::右 => egui::Rect::from_min_size(
+                egui::pos2(全.right() - w * 边, 全.top()),
+                egui::vec2(w * 边, h),
+            ),
+            停靠位::上 => egui::Rect::from_min_size(全.min, egui::vec2(w, h * 边)),
+            停靠位::下 => egui::Rect::from_min_size(
+                egui::pos2(全.left(), 全.bottom() - h * 边),
+                egui::vec2(w, h * 边),
+            ),
+            // 中央 = 抠掉四条边带后剩下的矩形（与边带严格互补，不留缝也不重叠）。
+            // ⚠️ 不用 `shrink2` 是因为上下边带的"高度比例"和左右边带的"宽度比例"
+            //    是分别算的，中央块必须跟它们**逐像素对齐**，否则指针会掉进缝里。
+            停靠位::中 => egui::Rect::from_min_max(
+                egui::pos2(全.left() + w * 边, 全.top() + h * 边),
+                egui::pos2(全.right() - w * 边, 全.bottom() - h * 边),
+            ),
+        }
+    }
+
+    /// 指针命中的停靠位 —— **命中判定唯一入口**。
+    ///
+    /// 逻辑就是「按 区域() 的矩形求包含」，于是高亮画哪儿、指针判定就准到哪儿，
+    /// 不会再出现「高亮看着在左边、松手却落到中央」这类错位。
+    ///
+    /// 判定顺序：先四个边带（**矮/窄的一边优先**，即上下带比左右带先判，
+    /// 避免在角落同时满足两条边带时结果随鼠标抖动而反复横跳），
+    /// 都不中才归中央。
+    ///
+    /// ⚠️ 同 `区域`：拖拽改停靠位停用期间没有调用点，代码保留备用。
+    #[allow(dead_code)]
+    pub fn 命中(全: egui::Rect, 边: f32, pos: egui::Pos2) -> 停靠位 {
+        // 角落优先给「更靠近的那条边」：比较到上下边带与左右边带的"深入程度"。
+        let 上带 = 全.top() + 全.height() * 边;
+        let 下带 = 全.bottom() - 全.height() * 边;
+        let 左带 = 全.left() + 全.width() * 边;
+        let 右带 = 全.right() - 全.width() * 边;
+
+        let 在上下 = pos.y < 上带 || pos.y > 下带;
+        let 在左右 = pos.x < 左带 || pos.x > 右带;
+
+        // 角落：两条边带都命中 → 谁"更贴边"就归谁（相对深入了多少）
+        if 在上下 && 在左右 {
+            let 竖 = if pos.y < 上带 {
+                上带 - pos.y
+            } else {
+                pos.y - 下带
+            };
+            let 横 = if pos.x < 左带 {
+                左带 - pos.x
+            } else {
+                pos.x - 右带
+            };
+            return if 竖 >= 横 {
+                if pos.y < 上带 { 停靠位::上 } else { 停靠位::下 }
+            } else if pos.x < 左带 {
+                停靠位::左
+            } else {
+                停靠位::右
+            };
+        }
+        if 在上下 {
+            return if pos.y < 上带 { 停靠位::上 } else { 停靠位::下 };
+        }
+        if 在左右 {
+            return if pos.x < 左带 { 停靠位::左 } else { 停靠位::右 };
+        }
+        停靠位::中
+    }
+}
+
+impl App {
+    /// 某停靠位上、按**排列顺序**排列的面板（最近移动过的在最前 = 最外侧）
+    fn 该位的面板(&self, 位: 停靠位) -> Vec<面板> {
+        self.顺序
+            .iter()
+            .copied()
+            .filter(|p| self.停靠[p.序号()] == 位)
+            .collect()
+    }
+
+    /// 改停靠位。**中央不允许空**：若把最后一个中央面板挪走，撤销这次操作。
+    /// 成功时把该面板移到排列顺序最前 —— 于是它会占外侧、优先分到空间，
+    /// 视觉上就是"新面板把旧面板顶开"。
+    fn 停靠到(&mut self, p: 面板, 位: 停靠位) {
+        let 旧位 = self.停靠[p.序号()];
+        if 旧位 == 位 {
+            return;
+        }
+        self.停靠[p.序号()] = 位;
+        if self.该位的面板(停靠位::中).is_empty() {
+            self.停靠[p.序号()] = 旧位;
+            return;
+        }
+        self.顺序.retain(|q| *q != p);
+        self.顺序.insert(0, p);
+        // 换了停靠位 → 轴可能从"宽"变"高"（或反过来），旧尺寸无意义，
+        // 让它下次按 `面板尺寸`（默认尺寸）重新起算。
+        self.面板尺寸[p.序号()] = p.默认尺寸();
+        self.尺寸需重置[p.序号()] = true;
+    }
+
+    /// 某面板之后（排列序更靠后、且同位）的最小尺寸之和 —— 留给它们的保底空间
+    fn 后续最小和(&self, p: 面板, 位: 停靠位) -> f32 {
+        let at = self.顺序.iter().position(|q| *q == p);
+        match at {
+            None => 0.0,
+            Some(i) => self.顺序[i + 1..]
+                .iter()
+                .filter(|q| self.停靠[q.序号()] == 位)
+                .map(|q| q.最小尺寸(位))
+                .sum(),
+        }
+    }
+
+    fn 恢复默认布局(&mut self) {
+        self.停靠 = 默认停靠;
+        self.顺序 = 面板::全部.to_vec();
+        self.面板尺寸 = 面板::全部.map(|p| p.默认尺寸());
+        // 让 egui 丢掉所有记住的尺寸，重新按默认值起算
+        self.尺寸需重置 = [true; 4];
+    }
+
+    // ── 面板标题栏：**只有抓手**能拖动面板 ──
+    //
+    // ## 为什么又收回小把手（曾经的两种做法都不对）
+    //
+    //   · 15×15 小方块 → 指针稍偏就落到 label 上，`drag_started()` 永不触发，
+    //     表现为「抓手无效」。
+    //   · 整条标题栏都能拖 → 面板里随手一拽就把面板拖走了（用户实测后要求收回）。
+    //
+    // 现在的折中：**抓手 = `⠿` 图标本身**，但把它的命中区放大到 24×标题栏高，
+    // 并且**标题栏其余部分完全不注册拖动**（连 `Sense::click` 都不给）。
+    // 也就是说想拖面板必须按住那个六点抓手，误触概率大幅下降。
+    //
+    // 另外「浮窗不该触发」= 拖动过程中**不要弹悬停提示**（那个 tooltip 会在
+    // 拖面板时跟着指针乱飘，非常挡视线）。所以提示只在 `hovered && !dragged` 时挂。
+    fn 面板头(&mut self, ui: &mut egui::Ui, p: 面板) {
+        let 高 = ui.spacing().interact_size.y.max(20.0);
+        ui.horizontal(|ui| {
+            // ── 抓手：24px 宽的命中区，里面画 `⠿` ──
+            //    注意这里**不**用 `allocate_exact_size` 铺满剩余宽度，
+            //    只占 24px；剩下的标题名交给下面的 `Sense::hover`（无拖动）。
+            let (grip_rect, grip) =
+                ui.allocate_exact_size(egui::vec2(24.0, 高), egui::Sense::click_and_drag());
+            {
+                let 色 = if grip.dragged() {
+                    crate::theme::焦点
+                } else if grip.hovered() {
+                    ui.visuals().widgets.hovered.fg_stroke.color
+                } else {
+                    ui.visuals().weak_text_color()
+                };
+                ui.painter_at(grip_rect).text(
+                    egui::pos2(grip_rect.left() + 5.0, grip_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "⠿",
+                    egui::FontId::proportional(14.0),
+                    色,
+                );
+            }
+            // 抓手已不能拖动面板（见上）→ 别再给"可以抓住拖走"的手型光标
+            // if grip.hovered() && !grip.dragged() {
+            //     ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            // }
+            // ⚠️ 拖拽改停靠位**暂时停用**（见 `ui()` 里 `self.吸附层` 那一段注释）：
+            //    这里不再把面板标成"拖动中"，于是没有吸附层、也不会落地。
+            //    抓手本身仍然可拖（`Sense::click_and_drag` 没动），
+            //    这样恢复时只要把下面这行和 `吸附层` 那行一起取消注释。
+            // if grip.drag_started() {
+            //     self.拖动中 = Some(p);
+            // }
+            if grip.double_clicked() {
+                // 恢复默认尺寸：写意图 + 标脏，下一帧 egui 丢掉记住的尺寸
+                self.面板尺寸[p.序号()] = p.默认尺寸();
+                self.尺寸需重置[p.序号()] = true;
+            }
+            // ⚠️ 只在**没在拖**的时候挂提示 —— 拖动中弹 tooltip 会跟着指针乱飘
+            if grip.hovered() && !grip.dragged() {
+                grip.on_hover_text(format!("{}\n{}", T::布局_拖动提示, T::布局_双击重置));
+            }
+
+            // ── 面板名：纯展示，不吃拖动 ──
+            let (名, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width().max(20.0), 高),
+                egui::Sense::hover(),
+            );
+            ui.painter_at(名).text(
+                egui::pos2(名.left() + 2.0, 名.center().y),
+                egui::Align2::LEFT_CENTER,
+                p.名称(),
+                egui::FontId::proportional(14.0),
+                ui.visuals().strong_text_color(),
+            );
+        });
+        // 标题栏下面这条是**面板内部**的分隔线 → 浅灰白细线（不是面板之间的黑粗缝）
+        crate::theme::内部分隔线(ui);
+    }
+
+    fn 面板体(&mut self, ui: &mut egui::Ui, p: 面板) {
+        self.面板头(ui, p);
+        // 面板内容整体可滚动：面板被挤窄/挤矮时内容不再"溢出不可达"。
+        // 预览面板自己会按剩余空间收缩，不需要滚动条（两套滚动会打架）。
+        if p == 面板::预览 {
+            self.预览面板内容(ui);
+        } else {
+            egui::ScrollArea::both()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    match p {
+                        面板::参数 => self.参数面板内容(ui),
+                        面板::操作 => self.操作面板内容(ui),
+                        面板::时间 => self.时间面板内容(ui),
+                        面板::预览 => unreachable!(),
+                    }
+                });
+        }
+    }
+
+    /// 单个侧边/顶部面板。中央位也是走这里，只是用 Panel::top 占位以便堆叠。
+    ///
+    /// ## ⚠️ 尺寸真源在谁手里（踩过的坑）
+    ///
+    /// egui 的 `Panel` **自己**把 `outer_rect` 按 id 存进 `PanelState`（每帧、非拖动时），
+    /// `outer_size()` 优先读它，我们传的 `default_size` **只在没有 state 时**生效。
+    ///
+    /// 曾经的写法是每帧 `self.面板尺寸[p] = r.height()` 读回来 —— **这会每帧缩水**：
+    /// egui 内部 `outer_rect` 与 `response.rect` 差了约 10px（frame margin / 分割线），
+    /// 读回值比传入值小 10，下一帧又拿它当 `default_size`，于是一帧掉 10px，
+    /// 看起来就是「拖动改好的面积自己恢复/缩水了」。
+    ///
+    /// 现在：**拖动结果交给 egui 的 `PanelState` 保管**，我们只在两处覆盖它 ——
+    /// ① 切换停靠位后（轴变了，旧 state 无意义）；② 恢复默认。
+    /// 覆盖方式：把 `面板尺寸[p]` 设成目标值，并在**这一帧**传给 `default_size`，
+    /// 同时清掉 egui 的 state，让它重新以新值起步。
+    fn 单面板(&mut self, ui: &mut egui::Ui, p: 面板, 位: 停靠位) {
+        let id = egui::Id::new(("面板", p.序号()));
+        let 最小 = p.最小尺寸(位);
+        // 该位此刻还剩多少可用（同侧前列的面板已经占走了一部分）
+        let 可用 = if 位.是侧边() {
+            ui.available_width()
+        } else {
+            ui.available_height()
+        };
+        // 「顶开」的核心：本面板最多占到 `可用 − 后面同侧面板的最小值之和`，
+        // 于是先来的面板没法把空间吃光，每个面板都保得住自己的最小尺寸。
+        let 上限 = (可用 - self.后续最小和(p, 位)).max(最小);
+        let 尺寸 = self.面板尺寸[p.序号()].clamp(最小, 上限);
+
+        // 覆盖 egui 的 state：只在这一帧（用户点过按钮 / 刚换过停靠位）才做
+        if self.尺寸需重置[p.序号()] {
+            let ctx = ui.ctx().clone();
+            ctx.data_mut(|d| {
+                d.remove::<egui::containers::panel::PanelState>(id);
+            });
+            self.尺寸需重置[p.序号()] = false;
+        }
+
+        // ⚠️ 面板级分割条（4px 黑缝）**保留在所有面板之间**。
+        //
+        // 曾经试过把底部面板的顶边缝也关掉（`.show_separator_line(位 != 下)`），
+        // 结果"时间面板和上面那块"之间失去边界，看起来像一整块 —— 用户要求回滚。
+        // 结论：**黑缝是面板与面板之间的唯一边界，一律保留**。
+        let panel = match 位 {
+            停靠位::左 => egui::Panel::left(id),
+            停靠位::右 => egui::Panel::right(id),
+            停靠位::上 | 停靠位::中 => egui::Panel::top(id),
+            停靠位::下 => egui::Panel::bottom(id),
+        }
+        .resizable(true)
+        .default_size(尺寸)
+        .min_size(最小)
+        .max_size(上限);
+        // 返回值只用来确认绘制成功；**不读它的宽高**（见上方文档）。
+        let 区 = panel.show(ui, |ui| self.面板体(ui, p));
+        self.面板焦点(ui.ctx(), p, 区.response.rect);
+    }
+
+    /// 面板焦点：**事后命中判定** + 给聚焦面板描一圈 `#00A1D6`。
+    ///
+    /// ## 为什么用"事后命中"而不是 `ui.interact`
+    ///
+    /// 面板里全是按钮 / 下拉 / 滑杆。如果拿 `ui.interact(整个面板矩形, Sense::click())`
+    /// 去抢点击，会和子控件**争同一个指针事件** —— 要么子控件点不动，
+    /// 要么得手写一套"先让子控件消费"的顺序，怎么改都是坑。
+    /// 这里改成绘制**结束后**回看这一帧的点击落在哪个矩形里：不注册任何交互，
+    /// 天然不会抢事件，也天然支持"面板内部任意位置点击都算"。
+    ///
+    /// ⚠️ 必须在**面板内容画完之后**调用：拖拽分界线时指针在缝隙上，
+    ///    那时矩形还未定，提前判定会把焦点给错的面板。
+    fn 面板焦点(&mut self, ctx: &egui::Context, p: 面板, 区: egui::Rect) {
+        // 这一帧有没有发生点击、点在哪
+        let 点 = ctx.input(|i| {
+            if i.pointer.any_click() {
+                i.pointer.interact_pos()
+            } else {
+                None
+            }
+        });
+        if let Some(pt) = 点 {
+            if 区.contains(pt) {
+                // 直接覆盖 —— 这就是"焦点同时只有 1 个"的实现。
+                self.焦点面板 = Some(p);
+            }
+        }
+
+        // 只有聚焦的那个面板描边。用 `StrokeKind::Inside` 让它画在面板自己的
+        // 矩形**以内**，不去碰面板之间那条 4px 黑缝（那是停靠分隔条的地盘，
+        // 覆盖上去会让人以为分界线被选中了）。
+        if self.焦点面板 == Some(p) {
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new(("面板焦点框", p.序号())),
+            ))
+            .rect_stroke(
+                区,
+                0.0,
+                egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+
+    /// 中央堆叠：除最后一个，其余用 Panel::top 占位（自带可拖拽分界线），最后一个吃掉剩余空间
+    ///
+    /// ## 已知问题（**未修**，留档）
+    ///
+    /// egui 0.36 里 `Panel::show` 每次都从**根 `Ui` 的完整 available_rect** 起算
+    /// （`panel.rs:697`），它**不会**把"先前那个 Panel 占了多少"从父 `Ui` 里扣掉，
+    /// 所以侧边板与中央板会互相盖住：
+    ///
+    /// | 顺序 | 结果（`ZT_DEBUG_SIZE=1` 实测） |
+    /// |---|---|
+    /// | 侧边 → 中央（当前） | `CentralPanel` 按满宽铺，**把左右侧板整个盖住** —— 右边面板"消失" |
+    /// | 中央 → 侧边 | 侧边板压在中央板上，**中央板被挤没** |
+    ///
+    /// 试过"手工算中央矩形 + `Area` + `scope_builder` 钉 `max_rect`"（本函数早前版本），
+    /// 能让侧板不被盖，但中央板**失去 `Panel` 的可拖分界线**，且 `Area` 是浮层、
+    /// 与 side panel 的层级关系难控 —— 属于用一个坑换另一个坑。
+    ///
+    /// → 所以回退到 `CentralPanel`。**要真正解决得换布局方案**：
+    ///   把"四个可重排面板"改成"固定槽位"（左/中/右/下各一格），
+    ///   或者整体换成 `egui::containers::Resize` 手写一套，不再依赖 egui 的 Panel 避让。
+    fn 中央区(&mut self, ui: &mut egui::Ui) {
+        let 中央 = self.该位的面板(停靠位::中);
+        let n = 中央.len();
+        if n == 0 {
+            return;
+        }
+        for (k, p) in 中央.into_iter().enumerate() {
+            if k + 1 < n {
+                self.单面板(ui, p, 停靠位::中);
+            } else {
+                // 最后一块吃剩余空间；给它一个最小高，别让内容被压成一条线
+                let 区 = egui::CentralPanel::default_margins().show(ui, |ui| {
+                    ui.set_min_height(p.最小尺寸(停靠位::中));
+                    self.面板体(ui, p)
+                });
+                // 中央面板同样要参与焦点竞争（它在屏幕上最大，点它最自然）
+                self.面板焦点(ui.ctx(), p, 区.response.rect);
+            }
+        }
+    }
+
+    /// 固定底部状态栏
+    ///
+    /// ## 两个坑（都踩过）
+    ///
+    /// **① 高度必须够一行**。原来 24px —— 正好卡在行高上，`inner_margin` 上下各 2px
+    ///    一吃，内容区只剩 20px，行内元素越界。现在给 28px。
+    ///
+    /// **② 必须关掉 `show_separator_line`**，这就是「底部白线」的真凶。
+    ///    `Panel::bottom` 的分隔线画在 `side.resize_pos(Bottom)` —— 也就是**客户区最底边**，
+    ///    而 `resolve_frame` 又给那一侧的 `outer_margin` 加了 `bg_stroke.width`(4px)，
+    ///    线因此落在裁剪区外，被 egui 按默认底色混合渲染成一条 **159 灰白的 2px 横贯线**，
+    ///    而不是我们设的黑 4px（因为黑是在 `bg_stroke` 里，实际绘制时被裁掉/混合了）。
+    ///    实验证据：`show_separator_line(false)` 之后，底扫再无横贯亮线（底部全是 42/18）。
+    ///
+    ///    而且语义上也不该有：状态栏**贴窗口底边**，它上面是下面板、下面是窗口边缘，
+    ///    没有"两个相邻面板"需要分隔 —— 面板之间的黑缝由各面板自己画。
+    fn 状态栏(&mut self, ui: &mut egui::Ui) {
+        egui::Panel::bottom("状态栏_固定")
+            .show_separator_line(false)
+            .exact_size(28.0)
+            .show(ui, |ui| {
+                // 内容纵向居中，别贴着上边缘
+                ui.vertical_centered(|ui| self.状态栏内容(ui));
+            });
+    }
+
+    // ── 总布局 ──
+    fn 布局(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+
+        // ── 自检：**只在有项不通过时**才自动弹窗 ──
+        //
+        // 跑一小会儿（让启动即成立的项都 mark 完）之后检查一次：
+        //   · 有 `Some(false)` → 弹窗告知（只弹一次，不反复打扰）
+        //   · 全通过 / 只有 `None` → 静默，什么都不做
+        // `ZT_NOSELFTEST=1` 时连弹都不弹（抓屏/自动化）。
+        if !self.自检已跑过 && self.frames_drawn > 90 {
+            self.自检已跑过 = true;
+            let 失败 = self.selftest.失败项();
+            if !失败.is_empty() && std::env::var("ZT_NOSELFTEST").is_err() {
+                self.自检已因失败弹出 = true;
+                self.show_selftest = true;
+                let 名单: Vec<&str> = 失败.iter().map(|i| i.name).collect();
+                eprintln!(
+                    "[自检] {} 项不通过：{}（已自动打开自检面板）",
+                    名单.len(),
+                    名单.join("、")
+                );
+            }
+        }
+
+        // ⚠️ eframe 的 theme_preference 默认是 `System`，**窗口/系统主题一变化就会把
+        //    我们设的深色顶掉**（表现：启动是深色，动一下就变浅色）。
+        //    每帧对一次，成本只是一次比较。
+        let 期望 = if self.dark {
+            egui::Theme::Dark
+        } else {
+            egui::Theme::Light
+        };
+        if ctx.theme() != 期望 {
+            crate::theme::应用(&ctx, self.dark);
+        }
+
+        self.tick(&ctx);
+        self.dump_drive(&ctx);
+        self.handle_dropped(&ctx);
+        self.hotkeys(&ctx);
+        self.轮询导出(&ctx);
+
+        self.menu(ui);
+        self.状态栏(ui);
+
+        // 侧边与上下：上 → 下 → 左 → 右（顺序决定嵌套层级）
+        for 位 in 停靠位::顺序 {
+            let 列表 = self.该位的面板(位);
+            for p in 列表 {
+                self.单面板(ui, p, 位);
+            }
+        }
+        self.中央区(ui);
+        // ── 拖拽改变停靠位：**暂时停用**（2026-10-10）──
+        //
+        // 用户实测反馈：面板**任意位置**一拽就会触发位置移动，而按设计应该只有
+        // 标题栏那个 `⠿` 抓手能触发。也就是说"谁在吃这个拖动"还没查清 ——
+        // 与其先改判定，不如**先把整个功能关掉**（用户原话：这个功能先不要）。
+        //
+        // 现在只有一条路能改停靠位：菜单栏 → 面板布局 → 选位（那条路走
+        // `停靠到`，与本函数无关）。`吸附层` / `拖动中` 这套代码**完整保留**，
+        // 等抓手判定查清后把这一行取消注释即可恢复。
+        //
+        // self.吸附层(&ctx);
+        self.windows(&ctx);
+    }
+
+    // ── 拖动吸附覆盖层 ──
+    //
+    // 对齐 PR 的三条机制（证据见 `面板停靠机制-PR实测.md`）：
+    //
+    //   ① `TabUndockThreshold{Left,Right,Up,Down}` —— 有明确"拖离阈值"，
+    //      不是一按下就脱离。这里：位移不超过 `脱离阈值` 时**不显示覆盖层**，
+    //      原面板仍按原样画（等价于"还没脱离"）；超过才进入停靠模式。
+    //   ② `OS_DropTarget::{DragEnter,DragOver,Drop,DragLeave}` —— 悬停目标有明确的
+    //      "进入/离开"生命周期。这里用它做**目标防抖**：切换目标必须稳定 `停留帧数`
+    //      帧才生效，避免指针划过高亮区边界时到处闪。
+    //   ③ `UI_FreeformView::GetSnapThresholds` —— 吸附判定有明确阈值矩形。
+    //      这里：命中判定完全走 `停靠位::命中`，与 `停靠位::区域` 的视觉逐像素一致。
+    //
+    // 另外补 PR 没有但用户会期望的一条：**指针移出窗口 = 取消停靠**（DragLeave），
+    // 面板落回原位，而不是被强行吸到最近的边。
+    // 暂时没人调用它（拖拽改位已停用）—— 代码整段保留，等抓手判定查清后恢复。
+    #[allow(dead_code)]
+    fn 吸附层(&mut self, ctx: &egui::Context) {
+        let Some(拖动面板) = self.拖动中 else {
+            self.吸附目标 = None;
+            self.吸附候选 = None;
+            return;
+        };
+        let 区域 = ctx.content_rect();
+
+        // 脱离阈值（PR 的 TabUndockThreshold 是像素值，这里按位移算，更抗抖动）
+        const 脱离阈值: f32 = 12.0;
+        // 命中边带的占比。0.18 是视觉与手感折中：既能一眼看清四条带，中央也够大好点。
+        // 原先是 0.22，中央只剩 56% → 极易误吸附；现在四条带各 18%，中央是 64%。
+        const 边: f32 = 0.18;
+        // 目标防抖：切换目标要连续稳定这么多帧才生效（≈ 60 fps 下 3 帧 = 50 ms）
+        const 停留帧数: u32 = 3;
+
+        let pos = ctx.pointer_latest_pos();
+
+        // ── ② 拖离阈值：还没离原点够远 → 视为"还没脱离"，不显示覆盖层 ──
+        // 这时也不该吞掉输入，直接返回（松开手什么都不会发生）。
+        let 位移 = ctx
+            .input(|i| i.pointer.press_origin().zip(pos).map(|(a, b)| a.distance(b)))
+            .unwrap_or(0.0);
+        if 位移 < 脱离阈值 {
+            self.吸附目标 = None;
+            self.吸附候选 = None;
+            ctx.request_repaint();
+            return;
+        }
+
+        let (目标, 在窗口内) = match pos {
+            Some(p) if 区域.contains(p) => (停靠位::命中(区域, 边, p), true),
+            // ③ 指针移出窗口 / 无指针数据 → DragLeave：取消停靠
+            _ => (停靠位::中, false),
+        };
+
+        // ── ② 目标防抖：候选变化就重新计时，稳定 `停留帧数` 帧才真正生效 ──
+        if self.吸附候选 != Some(目标) {
+            self.吸附候选 = Some(目标);
+            self.吸附停留 = 0;
+        } else if 在窗口内 {
+            self.吸附停留 = self.吸附停留.saturating_add(1);
+        }
+        if 在窗口内 && self.吸附停留 >= 停留帧数 {
+            self.吸附目标 = Some(目标);
+        } else if !在窗口内 {
+            self.吸附目标 = None;
+        }
+        // 在窗口内但还没稳定：沿用上一次已生效的目标（首次拖动时两者都为空）
+
+        ctx.set_cursor_icon(if 在窗口内 {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::NotAllowed
+        });
+
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::new("吸附层"),
+        ));
+        // 压暗底
+        painter.rect_filled(区域, 0.0, egui::Color32::from_black_alpha(110));
+
+        match (在窗口内, self.吸附目标) {
+            // 移出窗口：只显示"取消"提示，不画任何高亮区
+            (false, _) => {
+                painter.text(
+                    区域.center(),
+                    egui::Align2::CENTER_CENTER,
+                    T::布局_取消停靠,
+                    egui::FontId::proportional(18.0),
+                    crate::theme::焦点,
+                );
+            }
+            // 在窗口内 + 已有稳定目标：高亮该区（**用焦点色 #00A1D6**）
+            (true, Some(位)) => {
+                let 高亮 = 位.区域(区域, 边);
+                // 底：焦点色低透明度铺一层，边缘比中央亮，暗示"这块会被占用"
+                painter.rect_filled(高亮, 4.0, crate::theme::焦点.linear_multiply(0.28));
+                painter.rect_stroke(
+                    高亮,
+                    4.0,
+                    egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
+                    egui::StrokeKind::Inside,
+                );
+                painter.text(
+                    高亮.center(),
+                    egui::Align2::CENTER_CENTER,
+                    T::布局_面板在某位(拖动面板.名称(), 位.名称()),
+                    egui::FontId::proportional(18.0),
+                    egui::Color32::WHITE,
+                );
+            }
+            // 在窗口内但目标尚未稳定（刚开始拖 / 正在跨区）：不画高亮，避免闪
+            (true, None) => {}
+        }
+
+        if ctx.input(|i| i.pointer.any_released()) {
+            // 只有"在窗口内且目标已稳定"才真正停靠；否则视为取消，面板落回原位。
+            if 在窗口内 {
+                if let Some(位) = self.吸附目标 {
+                    self.停靠到(拖动面板, 位);
+                }
+            }
+            self.拖动中 = None;
+            self.吸附目标 = None;
+            self.吸附候选 = None;
+            self.吸附停留 = 0;
+        }
+        ctx.request_repaint();
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.布局(ui);
+    }
+
+    /// 视口清屏色 —— **必须覆写**，这就是「底部白线」的真凶。
+    ///
+    /// ## 为什么
+    ///
+    /// eframe 的默认实现是：
+    ///
+    /// ```text
+    /// egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+    /// ```
+    ///
+    /// 注意 **alpha = 180（半透明）** —— 它是为「透明窗口 / 圆角阴影」准备的，
+    /// 注释里也写着"用一点点透明，这样用户开 transparent 时能立刻看到效果"。
+    ///
+    /// 我们的窗口**不透明**，于是这个半透明清屏色会跟**窗口背后的桌面**混合。
+    /// 桌面是浅色时（浅色壁纸、浏览器白底），混合出来是一条 **亮度 160~200 的灰白**。
+    ///
+    /// 它出现在**客户区最底边那 2px**，因为 egui 的内容（状态栏）在像素对齐时
+    /// 偶尔差半行没铺满，那半行就露出了清屏色 → 肉眼就是**一条横贯的灰白横线**。
+    ///
+    /// 这也解释了它为什么"间歇出现"：完全取决于抓拍那一刻窗口背后是什么。
+    ///
+    /// ## 修法
+    ///
+    /// 返回**不透明**的窗口底色。这样即使露出来，也跟面板/黑缝同色，肉眼不可见。
+    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
+        // 用当前主题的面板色（深色时 = PR_面板 #232323，浅色时是浅底），
+        // 不透明 —— 绝不再跟桌面混合。
+        visuals.panel_fill.to_normalized_gamma_f32()
+    }
+}

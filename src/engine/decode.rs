@@ -1,0 +1,684 @@
+//! ffmpeg 解码封装：探测、按帧流式读取、两遍扫描。
+//!
+//! ⚠️ 所有读取都走 `BufReader::read_exact` —— 管道 `read` 允许短读，
+//! 若按缓冲区长度自行切帧，一次短读就会让之后所有帧整体错位（收到剪切过的图）。
+//! 这个坑在 Python 探针里真实踩到过。
+
+use crate::engine::{
+    ffmpeg_setup, hud::Detector, hud::HudState, push_log, PreviewFrame, Shared, PROC_H, PROC_W, PX,
+};
+use std::io::{BufReader, Read};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+
+/// 第 1 遍用的滤镜链：整幅缩到分析尺度 + 灰度
+pub const VF_SMALL: &str = "scale=400:225:flags=area,format=gray";
+
+/// 第 2 遍用的滤镜链：只裁右上角 HUD 区（**原生分辨率**，缩了图标就认不出）。
+/// 从 `hud::HUD_CROP` 推导，保证裁剪窗口与锚点坐标系永远一致。
+pub fn vf_hud() -> String {
+    let [x, y, w, h] = crate::engine::hud::HUD_CROP;
+    format!("crop={}:{}:{}:{},format=gray", w, h, x, y)
+}
+
+/// 第 2 遍一帧的字节数（原生分辨率裁 360×150 灰度）。
+/// 公开是因为并行探针要按这个尺寸切帧（见 `取hud帧`）。
+pub const HUD_BYTES: usize = 360 * 150;
+
+// ── ffmpeg 定位 ───────────────────────────────────────────
+//
+// 逻辑搬到 `ffmpeg_setup`：那边多了「按 API 能力核查」与「找不到就下载」。
+// 这里保留一个同名薄封装，老的调用点（main.rs / app.rs / preview）一个字不用改。
+pub fn resolve_ffmpeg(explicit: &str) -> Option<String> {
+    ffmpeg_setup::找一个能用的(explicit)
+}
+
+/// 探测总帧数（失败返回 None，进度条退化为不确定态）
+///
+/// ⚠️ 故意**不用 ffprobe.exe** —— 那会让我们不得不多分发一个 87 MB 的二进制
+/// （ffprobe.exe 和 ffmpeg.exe 是同一个 87 MB 的量级）。
+/// 其实 `ffmpeg -i <file>`（不给输出参数）就会把完整的 input 信息打到 stderr
+/// 然后以 "At least one output file must be specified" 退出 —— 白拿 Duration 和 fps，
+/// 相乘就是帧数，**一个 exe 全搞定**。
+pub fn probe_frames(ffmpeg: &str, video: &str) -> Option<usize> {
+    let out = Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-i", video])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stderr);
+
+    //   Duration: 00:31:20.20, start: 0.000000, bitrate: ...
+    let 秒 = s.lines().find_map(|l| {
+        let l = l.trim();
+        let t = l.split_once("Duration:")?.1.trim();
+        let t = t.split(',').next()?.trim();
+        let mut it = t.split(':');
+        let h: f64 = it.next()?.trim().parse().ok()?;
+        let m: f64 = it.next()?.trim().parse().ok()?;
+        let sec: f64 = it.next()?.trim().parse().ok()?;
+        Some(h * 3600.0 + m * 60.0 + sec)
+    })?;
+
+    //   Stream #0:0: Video: h264 ..., 1920x1080 [SAR 1:1 DAR 16:9], 30 fps, 30 tbr, ...
+    let fps = s.lines().find_map(|l| {
+        let l = l.trim();
+        if !l.starts_with("Stream #") || !l.contains("Video:") {
+            return None;
+        }
+        let i = l.find(" fps")?;
+        l[..i]
+            .split([' ', ','])
+            .filter(|t| !t.is_empty())
+            .next_back()?
+            .parse::<f64>()
+            .ok()
+    })?;
+
+    if 秒 > 0.0 && fps > 0.0 {
+        Some((秒 * fps).round() as usize)
+    } else {
+        None
+    }
+}
+
+/// 源视频的编码信息 —— 导出时「视频参数照抄不动」就靠它。
+#[derive(Clone, Debug, Default)]
+pub struct 源视频 {
+    /// 编码家族，例如 `h264` / `hevc` / `av1`（取 `Video:` 后第一个词）
+    pub 编码: Option<String>,
+    /// **视频轨**码率（kb/s）
+    pub 码率_kbps: Option<u32>,
+}
+
+/// 探测源视频的编码家族与视频轨码率。
+///
+/// 跟 `probe_frames` 一样只跑 `ffmpeg -i`（不给输出），从 stderr 里白拿：
+/// ```text
+/// Stream #0:0(und): Video: h264 (High) (avc1 / 0x31637661), yuv420p,
+///   1920x1080 [SAR 1:1 DAR 16:9], 5968 kb/s, 60 fps, 60 tbr, ...
+/// ```
+/// ⚠️ 只在**视频流那一行**里找 `kb/s`。上面 summary 那行的
+/// `bitrate: 6123 kb/s` 是**容器总码率**，含音频轨 —— 拿它当视频码率会把输出撑大一圈。
+pub fn probe_source_video(ffmpeg: &str, video: &str) -> 源视频 {
+    let mut 信息 = 源视频::default();
+
+    let out = match Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-i", video])
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return 信息,
+    };
+    let s = String::from_utf8_lossy(&out.stderr);
+
+    let Some(行) = s
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("Stream #") && l.contains("Video:"))
+    else {
+        return 信息;
+    };
+
+    // "h264 (High) (avc1 / 0x31637661), yuv420p, ..." → 第一个非空词
+    if let Some(尾) = 行.split_once("Video:").map(|(_, t)| t) {
+        信息.编码 = 尾
+            .split([' ', ','])
+            .find(|t| !t.is_empty())
+            .map(|t| t.to_owned());
+    }
+
+    // "..., 5968 kb/s, 60 fps, ..." → 取 " kb/s" 前面那个数
+    if let Some(i) = 行.find(" kb/s") {
+        信息.码率_kbps = 行[..i]
+            .split([' ', ','])
+            .filter(|t| !t.is_empty())
+            .next_back()
+            .and_then(|t| t.parse::<u32>().ok());
+    }
+
+    信息
+}
+
+/// 起一个「解码 → 滤镜 → 裸灰度帧」的 ffmpeg 管道。
+///
+/// `解码参数` 是**输入侧**的附加参数（`-hwaccel d3d11va` 之类，由
+/// `engine::hw::解析` 给出；空切片 = 软件解码）。⚠️ 必须落在 `-i` **前面** ——
+/// ffmpeg 把 `-hwaccel` 当输入选项，放到 `-i` 后面会被当成输出选项而报错。
+fn spawn(ffmpeg: &str, video: &str, vf: &str, 解码参数: &[String]) -> Result<Child, String> {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(解码参数)
+        .args(["-i", video])
+        .args(["-vf", vf])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
+}
+
+fn progress(done: usize, total: Option<usize>, lo: f32, hi: f32) -> f32 {
+    let r = match total {
+        Some(t) if t > 0 => (done as f32 / t as f32).min(1.0),
+        _ => (done as f32 / 4000.0).min(1.0),
+    };
+    lo + (hi - lo) * r
+}
+
+/// 写进度。**混合档时两遍是并行的**，谁都不能独占 `Shared::progress` ——
+/// 于是并行时两遍各写自己的槽位（第 1 遍 = 0，第 2 遍 = 1），
+/// 进度条取两槽的**平均值**（两条各自单调，平均也就单调，不会来回跳）。
+///
+/// 单遍（串行）时保持老行为：直接按 `lo..hi` 段映射。
+fn 写进度(g: &mut Shared, n: usize, total: Option<usize>, lo: f32, hi: f32, 槽: usize) {
+    if g.并行中 {
+        let 原始 = match total {
+            Some(t) if t > 0 => (n as f32 / t as f32).min(1.0),
+            _ => (n as f32 / 4000.0).min(1.0),
+        };
+        g.并行进度[槽] = 原始;
+        g.progress = (g.并行进度[0] + g.并行进度[1]) * 0.5 * 0.99;
+    } else {
+        g.progress = progress(n, total, lo, hi);
+    }
+}
+
+// ── 跳帧分析器 ──────────────────────────────────────────────
+//
+// ## 要解决的问题
+//
+// 逐帧分析要对 5.7 万帧各做一次 NCC（定点模板匹配）。但**画面绝大多数时间在动**，
+// 而「画面在动」这件事看一帧就能确定 —— 剩下的帧纯属浪费。
+//
+// ## 跳帧策略
+//
+//   分析 1 帧 → 跳过 x 帧 → 分析 1 帧 → ……（**无条件周期，不因命中而改变**）
+//
+//   命中（帧差低于冻结阈值，说明画面静止了）时，只做一件事：
+//   把刚才跳过的 x 帧**补算一遍** —— 否则暂停段的**起始边界**会模糊 x 帧，
+//   剪出来的片子开头会「晚半拍」。
+//
+//   命中后**不**改为逐帧精查：那是「多花计算换零漏删」，
+//   等于把跳帧省下的时间又还回去，与这个选项的初衷相反。
+//   **要效率就必然接受一些漏删**，这是用户明确认可的取舍。
+//
+// ## 为什么「跳过」不省解码、只省分析
+//
+// ffmpeg 那边照样逐帧解码（不跳），省下的是**我们自己的 NCC 计算**——
+// 那才是瓶颈（解码只占约 1/4，见 P0 报告的 0.42 ms vs 2.02 ms）。
+//
+// ## 跳过的帧填什么
+//
+// 一律填「必定不满足判据」：帧差填`未知帧差`，HUD 填全 0。
+// 这是**保守方向**（宁留勿删）—— 判据三条里任何一条不成立就不删，
+// 跳过的帧等于「自动放弃删除」。实测被跳过的帧本来就在动，误留的代价比误删小得多。
+
+/// 跳过的帧填的帧差值 —— 取 255（帧差定义域的上界），语义是「明确在动」。
+///
+/// 不用 `f32::MAX`：两者对阈值判断（`>= freeze_diff`）效果一样，
+/// 但 255 在时间轴曲线上是一条平直的高线，能看出「这段没分析」；
+/// `MAX` 则会把坐标轴拉爆，整条曲线被压扁。
+pub const 未知帧差: f32 = 255.0;
+
+/// 跳帧状态机：每读一帧调一次 `喂()`，返回该帧是否要**真正分析**。
+///
+/// 结构刻意做得很简单 —— 就是个「分析 1 跳 N」的周期，
+/// 没有任何「命中后改变节奏」的分支。补算由调用方根据 `取走待补()` 自行处理。
+pub struct 跳帧器 {
+    /// 每分析 1 帧跳过几帧（0 = 不跳，逐帧）
+    pub skip: usize,
+    /// 还要跳过几帧
+    跳过剩余: usize,
+    /// 上一次「真正分析」之后被跳过的帧号（升序）
+    pub 待补: Vec<usize>,
+    /// 已读到的总帧数（下一帧的序号）
+    pub 已读: usize,
+}
+
+impl 跳帧器 {
+    pub fn new(skip: usize) -> Self {
+        Self {
+            skip,
+            跳过剩余: 0,
+            待补: Vec::new(),
+            已读: 0,
+        }
+    }
+
+    /// 喂进一帧，返回该帧是否需要**真正分析**。
+    ///
+    /// 命中与否**不影响**这个返回值 —— 无论是否命中，节奏都是恒定的
+    /// 「分析 1 帧 → 跳 x 帧」。这是「要效率就接受漏删」的直接体现。
+    #[must_use]
+    pub fn 喂(&mut self) -> bool {
+        let i = self.已读;
+        self.已读 += 1;
+        if i == 0 {
+            return true; // 首帧总要分析（它是后面所有帧差的基准）
+        }
+        if self.跳过剩余 > 0 {
+            self.跳过剩余 -= 1;
+            self.待补.push(i);
+            return false;
+        }
+        // 本帧该分析了 → 排好下一轮要跳过的帧数
+        self.跳过剩余 = self.skip;
+        true
+    }
+
+    /// 取走待补算的帧号（调用方拿去补算帧差）。
+    pub fn 取走待补(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.待补)
+    }
+}
+
+// ── 第 1 遍：帧差 ─────────────────────────────────────────
+
+/// 逐像素平均绝对差。两帧灰度图越像，值越小（0 = 完全相同）。
+fn 帧差(a: &[u8], b: &[u8]) -> f32 {
+    let mut acc = 0u32;
+    for k in 0..a.len() {
+        acc += (a[k] as i32 - b[k] as i32).unsigned_abs();
+    }
+    acc as f32 / a.len() as f32
+}
+
+/// 第 1 遍的跳帧参数（打包传，免得 `scan_small` 的签名再长下去）。
+#[derive(Clone, Copy)]
+pub struct 跳帧参 {
+    /// 采样间隔 n（旧称 `skip`）：窗口宽 = n + 1
+    pub 窗口: usize,
+    pub 判据: crate::engine::跳帧判据,
+    /// 窗口内抽样步长 k（仅 `状态窗口` 判据用；1 = 逐帧）
+    pub 子步长: usize,
+    /// 「帧状态」的判据：帧差 < 此值 → 冻结
+    pub 冻结阈值: f32,
+}
+
+impl 跳帧参 {
+    /// 未分析的帧要不要**继承**（照抄）上一个已分析帧的判定？
+    ///
+    /// * `状态窗口`：要。这条判据的全部意义就在这儿 ——
+    ///   "窗口两端状态相同 ⇒ 中间的帧也是这个状态"，于是中间的帧**照抄**左端那个
+    ///   采样帧的判定结果（帧差 + HUD 都照抄）。做不到这一点的话，"不看中间 n 帧"
+    ///   就只能算"主动放弃删除"，那这套判据就退化成了"把窗口开大一号"。
+    /// * `定长`：不要。旧判据下未分析帧一律按"明确在动"处理（保守、不删），
+    ///   这套行为必须原样保留，否则新旧判据的 A/B 就失去意义了。
+    pub fn 继承未分析(self) -> bool {
+        matches!(self.判据, crate::engine::跳帧判据::状态窗口)
+    }
+}
+
+/// **跳帧判据的唯一实现点**：给定窗口两端的帧状态，中间 n 帧要不要逐帧查？
+///
+/// * `上一状态`：窗口**左端**那个采样帧的状态（`None` = 还没有左端，即首窗）。
+/// * `本状态`：窗口**右端**（当前采样帧）的状态。`true` = **画面冻结**。
+///
+/// !!! 这里的状态只是「**帧差冻结**」，**不是「暂停」** !!!
+///
+/// 别把这个闸门和真正的暂停判定搞混：
+/// * **暂停的识别靠比对图标**（大按钮=▶ AND 倍速图标在，见 `classify`）。
+/// * **帧差冻结只是廉价的「前置闸门 / 佐证」** —— 画面得先静止，才值得去比对图标。
+///   铁律：**画面冻结 ≠ 暂停**（挂机场景长时间完全静止，但没有 HUD 图标）。
+/// 所以本函数只回答"**要不要多花时间去看**"，不回答"是不是暂停"：
+/// 被回补的帧会走完整的三条判据，指标比对在那时才发生。
+///
+/// 抽成独立函数是为了能**用测试把规则钉死**（见 `mod tests`）——
+/// 这套判据以后要反复 A/B，行为不能靠读代码猜。
+pub fn 要回补(
+    判据: crate::engine::跳帧判据,
+    上一状态: Option<bool>,
+    本状态: bool,
+) -> bool {
+    match 判据 {
+        // 旧：只看"当前这一帧画面冻不冻结"，不看窗口另一端
+        crate::engine::跳帧判据::定长 => 本状态,
+        // 新：窗口两端**状态不同**才回头细看；相同就认为中间同态、跳过。
+        // ⚠️ 左端缺失（首窗）视为"不同"，宁可多查一次（安全侧）。
+        crate::engine::跳帧判据::状态窗口 => 上一状态 != Some(本状态),
+    }
+}
+
+/// 第 1 遍：帧差（**支持跳帧**）
+///
+/// ## `窗口` 的语义
+///
+/// `窗口 = 0` 就是旧行为（逐帧全算）。`窗口 = n > 0` 时按 [`跳帧器`] 的策略走：
+/// 分析 1 帧 → 跳 n 帧 → 分析 1 帧…… **节奏恒定，命中也不改变**。
+/// 被跳过的帧要不要**补算**（回补），由 [`跳帧参::判据`] 决定：
+///
+/// * `定长`：当前采样帧**画面冻结**才回补（旧判据）。
+/// * `状态窗口`：**两端帧状态不同**才回补（新判据，"帧状态"视角）——
+///   逐帧看窗口 `[i, i+n+1]`：两端状态一样就认为中间同态、不看；
+///   不一样说明中间发生了反转，把中间 n 帧按步长 `k` 抽样算一遍。
+///
+/// 换来的是效率，代价是短暂停可能整段落在跳过窗口里 —— 要效率就接受漏删。
+///
+/// ## 关键实现点：环形缓冲
+///
+/// 补算需要跳过的那些帧的**原始像素**，所以必须留住最近 `窗口+2` 帧。
+/// 缓冲用 `Vec` + `remove(0)` 而不是 `VecDeque`：`窗口 ≤ 3`，缓冲最多 5 帧，
+/// `remove(0)` 的搬移成本可以忽略，换来的是「按帧号线性查找」这种直白写法。
+///
+/// ## 未分析帧填什么
+///
+/// [`未知帧差`]（= 255，定义域上界）。语义上等于「明确在动」→ 判据第一条就不成立
+/// → 不删。**保守方向**：跳过的帧自动放弃删除，宁留勿删。
+pub fn scan_small(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    total: Option<usize>,
+    diffs: &mut Vec<f32>,
+    跳: 跳帧参,
+    已分析掩码: &mut Vec<bool>,
+    解码参数: &[String],
+) {
+    let skip = 跳.窗口;
+    let 步长 = 跳.子步长.max(1);
+    let 冻结阈值 = 跳.冻结阈值;
+    let mut child = match spawn(ffmpeg, video, VF_SMALL, 解码参数) {
+        Ok(c) => c,
+        Err(e) => {
+            push_log(sh, e);
+            return;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        push_log(sh, "ffmpeg 没有给出标准输出");
+        return;
+    };
+    let mut r = BufReader::with_capacity(1 << 20, stdout);
+    let mut buf = vec![0u8; PX];
+    // 环形缓冲：留住最近 skip+2 帧（补算要用）
+    let 环容 = skip + 2;
+    let mut 环: Vec<(usize, Vec<u8>)> = Vec::with_capacity(环容);
+    // 采样时钟（"分析 1 帧、跳 n 帧"的周期）—— 判据在下面按帧决定要不要回补
+    let mut 时钟 = 跳帧器::new(skip);
+    // 上一次「真正分析」的帧（像素 + 帧号），帧差就是拿它当基准
+    let mut 基准: Option<(usize, Vec<u8>)> = None;
+    // 上一个**采样帧**的状态（true = 冻结）。
+    // `状态窗口` 判据靠它比较"窗口两端状态是否一致"；首帧为 `None`。
+    let mut 上一状态: Option<bool> = None;
+    // 上一个**采样帧**的帧差 —— 同态窗口里给中间帧继承用（见下面 `else if 跳.继承未分析()`）
+    let mut 基准差: f32 = 0.0;
+    // 与帧号一一对应的结果；跳过的帧先填 未知帧差，命中后回填
+    let mut 差: Vec<f32> = Vec::new();
+    // 哪些帧**真正分析过**（含补算的）。第 2 遍 HUD 必须照这张表走，
+    // 否则两遍的帧号对不上，`hud[i]` 会张冠李戴。
+    let mut 掩码: Vec<bool> = Vec::new();
+    let mut 读计数: usize = 0;
+
+    while r.read_exact(&mut buf).is_ok() {
+        let i = 读计数;
+        读计数 += 1;
+        环.push((i, buf.clone()));
+        if 环.len() > 环容 {
+            环.remove(0);
+        }
+
+        if 时钟.喂() {
+            // ── 本帧真正分析 ──
+            let d = match &基准 {
+                // 首帧没有前帧可比，记0（与旧行为一致）
+                None => 0.0,
+                Some((_, px)) => 帧差(&buf, px),
+            };
+            差.push(d);
+            掩码.push(true);
+            基准 = Some((i, buf.clone()));
+
+            // ── 本帧的**状态**（pass 1 只认得这一种状态：冻结 / 运动）──
+            //
+            // ⚠️ 这里说的"帧状态"是第 1 遍能当场判定的那个粗状态。完整的
+            //    「暂停/正常」还得等第 2 遍的 HUD，两遍前后依赖，所以判据只能用
+            //    第 1 遍这层状态。这也正是它能便宜到"随手就能算"的原因。
+            let 本状态 = d < 冻结阈值; // true = 冻结
+            let 中间 = 时钟.取走待补(); // 上一个采样之后、本采样之前被跳过的帧
+            // 上一采样帧的帧差 —— 同态窗口里要给中间帧"继承"用
+            let 上一差 = 基准差;
+
+            // ── 要不要回补这 `中间` 帧？两种判据的分歧点就在这里 ──
+            let 要查 = 要回补(跳.判据, 上一状态, 本状态);
+            上一状态 = Some(本状态);
+
+            if 要查 {
+                // 为什么补算有意义：跳过的帧刚才被标成「明确在动」（未知帧差=255）。
+                // 补算说明那批帧的真实状态**未知**——用真实帧差验一遍是**防止意外**：
+                // 万一暂停段内混着几帧运动、或者这是暂停开始前最后几帧运动，
+                // 靠真实数据才能正确保留/删除。放任 255 占位，边界就可能错好几帧。
+                //
+                // 抽样步长 k：只查 `idx % k == 0` 的那几帧（k=1 就是逐帧，
+                // k=2 在 n=3 时查第 1、3 帧）。**没查的那些也要给个交代** ——
+                // 同理照抄左端采样帧的判定，否则会在边界窗里留下"未分析"的洞，
+                // 而 `逐帧` 判定要求段内每一帧都成立，一个洞就能让整段作废。
+                let 找 = |k: usize| 环.iter().find(|(kk, _)| *kk == k).map(|(_, p)| p);
+                for (位置, j) in 中间.iter().enumerate() {
+                    let j = *j;
+                    if 位置 % 步长 == 0 {
+                        // j 的帧差 = |frame[j] − frame[j−1]|，两者都在环里
+                        // （环容 = 窗口+2 ≥ 需要的跨度）。
+                        if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
+                            差[j] = 帧差(a, b);
+                            掩码[j] = true;
+                        }
+                    } else if 跳.继承未分析() {
+                        差[j] = 上一差;
+                    }
+                }
+            } else if 跳.继承未分析() {
+                // ── 两端同态 ⇒ 中间 n 帧**照抄左端采样帧的判定** ──
+                //
+                // 这正是「分析目标从帧暂停改为帧状态」的落点：
+                // 窗口两端都是同一个状态，就认为中间也是这个状态，不再检查它们，
+                // 直接继承左边那个采样帧的帧差（于是"冻结/运动"与它一致）。
+                // 第 2 遍也会照抄 HUD（见 `scan_hud` 的 `继承`），两遍一起才完整。
+                //
+                // ⚠️ 风险是**明确的**：万一这个窗口里藏了一次状态反转、
+                //    而两端恰好又同态（比如"冻结 → 闪一下 → 冻结"），这一次反转
+                //    就被漏掉了 —— 代价是**漏删**（该删的没删），方向上是安全的。
+                for j in &中间 {
+                    差[*j] = 上一差;
+                }
+            }
+            // 本帧的帧差成为下一个窗口"继承"的源头
+            基准差 = d;
+        } else {
+            // 跳过的帧：占位，判据说要查时上面回填
+            差.push(未知帧差);
+            掩码.push(false);
+        }
+
+        let n = 差.len();
+        if let Ok(mut g) = sh.lock() {
+            g.tick += 1;
+            写进度(&mut g, n, total, 0.0, 0.5, 0);
+            if n % 30 == 0 {
+                // 并行（混合档）时阶段文案由 `spawn_real` 统一写，两遍都不许动它 ——
+                // 否则两条线程会互相覆盖，进度条旁边那行字会来回闪。
+                if !g.并行中 {
+                    g.stage = crate::ui_text::阶段_帧差(n, total);
+                }
+                g.preview = Some(PreviewFrame {
+                    w: PROC_W,
+                    h: PROC_H,
+                    gray: buf.clone(),
+                    seq: g.tick,
+                    frame: n.saturating_sub(1),
+                });
+            }
+        }
+    }
+    let _ = child.wait();
+    diffs.clear();
+    diffs.extend(差);
+    已分析掩码.clear();
+    已分析掩码.extend(掩码);
+}
+
+// ── 第 2 遍：HUD 状态 ─────────────────────────────────────
+/// 第 2 遍：HUD 状态（**按第 1 遍的掩码跳帧**）
+///
+/// ## 为什么必须用第 1 遍给的掩码，而不是自己再跳一次
+///
+/// 两遍是**两次独立的 ffmpeg 解码**，各自跳帧会选出**不同的帧集合**，
+/// 于是 `hud[i]` 说的就不是 `diffs[i]` 那一帧的 HUD 了 —— 张冠李戴，
+/// 判据直接失效。所以第 1 遍把「哪些帧真正分析过」记下来传给这边。
+///
+/// 未分析的帧填全 0（=不可能满足判据）→ `paused()` / `has_speed()` 都为false
+/// → 判据第2/3 条不成立 → 不删。**保守方向，宁留勿删。**
+/// 取一批**真实的**第 2 遍输入（原生分辨率裁 360×150 灰度），给并行探针用。
+///
+/// 与 [`scan_hud`] 走的是同一条 ffmpeg 命令（同一个 [`vf_hud`]），
+/// 所以拿到的就是那笔定点匹配每天在算的图 —— 不是合成的测试数据。
+/// 取够 `帧数` 就立刻把 ffmpeg 杀掉（不必把整片解完）。
+pub fn 取hud帧(ffmpeg: &str, video: &str, 帧数: usize, 解码参数: &[String]) -> Vec<Vec<u8>> {
+    let mut child = match spawn(ffmpeg, video, &vf_hud(), 解码参数) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            return Vec::new();
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        return Vec::new();
+    };
+    let mut r = BufReader::with_capacity(1 << 20, stdout);
+    let mut 出: Vec<Vec<u8>> = Vec::with_capacity(帧数);
+    let mut buf = vec![0u8; HUD_BYTES];
+    while 出.len() < 帧数 && r.read_exact(&mut buf).is_ok() {
+        出.push(buf.clone());
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    出
+}
+
+pub fn scan_hud(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    expect: usize,
+    det: &Detector,
+    out: &mut Vec<HudState>,
+    掩码: &[bool],
+    解码参数: &[String],
+    // `继承`：掩码里为 false 的帧要不要**照抄**上一个已分析帧的 HUD？
+    //   · `状态窗口` 判据下要（true）：那是"窗口两端同态 ⇒ 中间同态"的落地。
+    //     帧差那边已经在 `scan_small` 里继承了左端状态，这里必须跟着一起继承 ——
+    //     否则"帧差是冻结、但 HUD 全 0"会让判据第二条不成立，该删的帧全被留下。
+    //   · `定长` 判据下不要（false）：未分析帧一律按"必定不满足判据"处理（保守、不删），
+    //     保持旧行为原样，A/B 才有意义。
+    继承: bool,
+) {
+    let total = if expect > 0 { Some(expect) } else { None };
+    let vf = vf_hud();
+    let mut child = match spawn(ffmpeg, video, &vf, 解码参数) {
+        Ok(c) => c,
+        Err(e) => {
+            push_log(sh, e);
+            return;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        push_log(sh, "ffmpeg 没有给出标准输出");
+        return;
+    };
+    let mut r = BufReader::with_capacity(1 << 20, stdout);
+    let mut buf = vec![0u8; HUD_BYTES];
+    let mut i = 0usize;
+    // 上一个**已分析**帧的 HUD —— 继承模式下用它给没检查的帧"照抄"
+    let mut 上次 = HudState::default();
+    while r.read_exact(&mut buf).is_ok() {
+        // 掩码为空 = 旧调用方式（逐帧全算）；掩码比帧数短 = 后段全当没分析
+        let 要算 = 掩码.is_empty() || 掩码.get(i).copied().unwrap_or(false);
+        if 要算 {
+            上次 = det.detect(&buf, 360, 150);
+            out.push(上次);
+        } else if 继承 {
+            // 状态窗口判据：这一帧落在"两端同态"的窗口里 → 照抄左端采样帧的判定
+            out.push(上次);
+        } else {
+            out.push(HudState {
+                btn_pause: 0.0,
+                btn_run: 0.0,
+                spd1: 0.0,
+                spd2: 0.0,
+            });
+        }
+        i += 1;
+        let n = i;
+        if let Ok(mut g) = sh.lock() {
+            g.tick += 1;
+            写进度(&mut g, n, total, 0.5, 0.99, 1);
+            if n % 60 == 0 && !g.并行中 {
+                g.stage = crate::ui_text::阶段_HUD(n, total);
+            }
+        }
+    }
+    let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::跳帧判据::{定长, 状态窗口};
+
+    /// **定长（旧）**：只看"当前采样帧画面冻不冻结"，完全不看窗口另一端。
+    /// 它有个已知缺口：暂停**结束**那一侧（冻结 → 运动）不会回头细看，
+    /// 只能等下一次采样随机命中兜着 —— 这正是要换成"帧状态"判据的理由。
+    #[test]
+    fn 定长判据只看本帧状态() {
+        assert!(要回补(定长, None, true), "本帧冻结 → 回补前面的帧");
+        assert!(!要回补(定长, None, false), "本帧在动 → 不回补");
+        // 左端是冻结、本帧在动（= 暂停刚结束）：旧判据**不**回补
+        assert!(!要回补(定长, Some(true), false));
+        assert!(要回补(定长, Some(false), true), "左端在动、本帧冻结 → 回补");
+    }
+
+    /// **帧状态（新）**：看窗口两端状态是否一致。
+    #[test]
+    fn 状态窗口判据看两端是否同态() {
+        // 两端同态 → 中间没发生事 → **不查**（这就是省时间的那一条）
+        assert!(!要回补(状态窗口, Some(true), true));
+        assert!(!要回补(状态窗口, Some(false), false));
+        // 两端不同态 → 中间一定发生了反转 → 查
+        assert!(要回补(状态窗口, Some(true), false), "冻结 → 运动（暂停结束）");
+        assert!(要回补(状态窗口, Some(false), true), "运动 → 冻结（暂停开始）");
+        // 首窗没有左端 → 视为"不同"，安全侧多查一次
+        assert!(要回补(状态窗口, None, true));
+        assert!(要回补(状态窗口, None, false));
+    }
+
+    /// 新旧判据**不是**包含关系，而是互补 —— 这张表就是"换判据到底换了什么"：
+    ///
+    /// | 窗口 | 定长（旧） | 状态窗口（新） | 谁省 |
+    /// |---|---|---|---|
+    /// | 运动 → 运动 | 不查 | 不查 | 一样 |
+    /// | 运动 → 冻结（暂停开始） | **查** | **查** | 一样 |
+    /// | 冻结 → 运动（暂停结束） | 不查（漏！） | **查** | 新判据**更全** |
+    /// | 冻结 → 冻结（暂停中） | **查**（每次都回补） | 不查（继承） | 新判据**更省** |
+    ///
+    /// 所以：新判据在**长暂停内部**省下大头（那里旧判据是逐帧全算的），
+    /// 代价是多查"暂停刚结束"那一侧边界；而省掉的那些帧靠**继承**拿到同样的判定，
+    /// 不是"放弃删除"。
+    #[test]
+    fn 新旧判据是互补关系() {
+        // 暂停中（冻结→冻结）：旧的白算，新的跳过 —— 省时间就省在这儿
+        assert!(要回补(定长, Some(true), true));
+        assert!(!要回补(状态窗口, Some(true), true));
+        // 暂停结束（冻结→运动）：旧的漏，新的补
+        assert!(!要回补(定长, Some(true), false));
+        assert!(要回补(状态窗口, Some(true), false));
+        // 这两格两个判据一样
+        for 本 in [true, false] {
+            assert_eq!(
+                要回补(定长, Some(false), 本),
+                要回补(状态窗口, Some(false), 本),
+                "左端是运动时，两个判据的判断应当一致（本={本}）"
+            );
+        }
+        assert!(要回补(定长, Some(false), true));
+        assert!(!要回补(定长, Some(false), false));
+    }
+}

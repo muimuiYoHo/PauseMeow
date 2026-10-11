@@ -1,0 +1,16 @@
+# 构建产物（2.4 GB，绝对不能进仓库）
+target/
+**/target/
+
+# 抓屏/测量的临时截图（保留同目录的 *.txt 测量结果，它们是文档引用的证据）
+probe_out/*.png
+
+# bench 生成的 CSV（2.5 MB，每次跑都会变）
+rust_bench.csv
+
+# 崩溃日志 / 临时文件
+*.log
+*.part
+
+# 早期 ffmpeg 分片下载实验的残留（83 MB，已无用途，ffmpeg 现放 ツンデレ/cat-ffmpeg）
+ffmpeg-parts/

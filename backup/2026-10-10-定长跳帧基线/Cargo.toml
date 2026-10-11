@@ -1,0 +1,28 @@
+[package]
+name = "zanting-miao"
+version = "0.1.0"
+edition = "2021"
+description = "暂停喵 —— 自动剪掉游戏录屏里的暂停段"
+
+[dependencies]
+eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
+rfd = "0.17.2"
+# 只为了解 HUD 状态图标的 PNG（纯 Rust，体积约 100 KB，不牵连 image 全家桶）
+png = "0.17"
+# 下载定制 ffmpeg（TLS 走 rustls，绝不牵连 openssl / schannel）
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+# 校验下载下来的 zip（ffmpeg 以 zip 分发），流式解压不落临时文件
+zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+# 体积优先
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
