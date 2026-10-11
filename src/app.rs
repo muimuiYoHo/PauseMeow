@@ -122,8 +122,7 @@ pub struct App {
     decode_hw: bool,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
-    /// `engine::hw::分析硬件表` 的下标（CPU / GPU / CUDA / 混合）——
-    /// **分析阶段**用谁解画面，与导出编码器无关
+    /// **分析阶段**用谁解画面 —— 2026-10-11 实测后固定为 CPU（GPU 无效，见 hw.rs）
     分析硬件: usize,
     /// 分析时喂给 ffmpeg 软解的线程数（1..=hw::全部线程()，默认给满）
     cpu线程: usize,
@@ -1067,28 +1066,40 @@ impl App {
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
                 if self.参数组展开[0] {
-                    // 选项文案带**本机型号**（运行时从注册表读，见 engine::hw）
-                    let 名: Vec<String> = engine::hw::分析硬件表
-                        .iter()
-                        .map(|h| h.显示名())
-                        .collect();
-                    let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
-                    let 说: Vec<String> = engine::hw::分析硬件表
-                        .iter()
-                        .map(|h| h.说明())
-                        .collect();
-                    let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
-                    if let Some(i) = crate::theme::属性下拉(
-                        ui,
-                        T::参数_分析硬件行,
-                        &名,
-                        self.分析硬件,
-                        &说,
-                        T::参数_性能_提示,
-                    ) {
-                        self.分析硬件 = i;
-                        self.selftest
-                            .mark("分析硬件下拉", engine::hw::分析硬件表[i].短名());
+                    // ── 分析硬件：{CPU, CUDA} ──
+                    //
+                    // ⚠️ `GPU` 与 `混合` 两档已在 2026-10-11 实测后从界面移除：
+                    //   · GPU(d3d11va) 唯一真能用的硬解，但**慢 3.2 倍** ——
+                    //     要裁 360×150 就得把整帧搬回内存；
+                    //   · 混合 的价值就是两遍并行，而**两遍流水线**做得更好
+                    //     （重叠 + 掩码精确，混合档第 2 遍要全帧算 NCC）。
+                    //
+                    // `CUDA` 按用户要求**保留**：本机实测会静默回退软解
+                    // （cuvidCreateDecoder 失败，cuda/nvdec/软解 输出 md5 相同），
+                    // 但换机器 / 换 ffmpeg 可能真的走硬件；没生效时日志会明写。
+                    {
+                        let 名: Vec<String> = engine::hw::分析硬件表
+                            .iter()
+                            .map(|h| h.显示名())
+                            .collect();
+                        let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
+                        let 说: Vec<String> = engine::hw::分析硬件表
+                            .iter()
+                            .map(|h| h.说明())
+                            .collect();
+                        let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_分析硬件行,
+                            &名,
+                            self.分析硬件.min(engine::hw::分析硬件表.len() - 1),
+                            &说,
+                            T::参数_性能_提示,
+                        ) {
+                            self.分析硬件 = i;
+                            self.selftest
+                                .mark("分析硬件下拉", engine::hw::分析硬件表[i].短名());
+                        }
                     }
 
                     // ── CPU 线程：1 ..= 逻辑线程−4，默认就是上限 ──
