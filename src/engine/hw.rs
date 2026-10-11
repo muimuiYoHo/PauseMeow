@@ -715,6 +715,15 @@ pub fn 打印() {
     for 档 in 分析硬件表 {
         println!("  {} → {}", 档.短名(), 档.显示名());
     }
+    println!("—— NCC 计算硬件 ——");
+    for 档 in crate::engine::hud::计算硬件::表 {
+        println!(
+            "  {} → {}（就绪：{}）",
+            档.短名(),
+            档.显示名(),
+            if 档.就绪() { "是" } else { "否" }
+        );
+    }
 }
 
 #[cfg(test)]

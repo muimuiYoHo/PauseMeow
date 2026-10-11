@@ -433,22 +433,23 @@ impl 计算硬件 {
         }
     }
 
-    /// 下拉里显示的名字（带本机型号）
+    /// 下拉里显示的名字（**带本机型号**，口径与「分析硬件」那一行一致）
+    ///
+    /// `CPU · i9-14900HX` / 读不到型号就只留 `CPU`（绝不因为探不到就让选项变灰）。
+    /// 型号来自 `hw::紧凑cpu()`（注册表直读，进程内缓存一次）。
     pub fn 显示名(self) -> String {
         match self {
             Self::Cpu => {
-                let 标志 = if cfg!(target_arch = "x86_64") && {
-                    // 复用 hw.rs 的探测口径：只在编译期确认是 x86 才问 CPUID
-                    true
-                } {
-                    ""
+                let 型 = crate::engine::hw::紧凑cpu();
+                if 型.is_empty() {
+                    "CPU".to_owned()
                 } else {
-                    ""
-                };
-                format!("CPU{}", 标志)
+                    format!("CPU · {型}")
+                }
             }
-            // 不用"暂不可用"那种含糊说法 —— 就说清是"未启用"，为什么没启用
-            Self::Cuda => "CUDA · 未启用".to_owned(),
+            // 不用"暂不可用"那种含糊说法 —— 就说清是"未启用"，为什么没启用。
+            // 与 `分析硬件::CUDA` 的文案保持同一口径（都注明是**本机**未启用）。
+            Self::Cuda => "CUDA · 本机未启用".to_owned(),
         }
     }
 
@@ -500,9 +501,16 @@ impl 计算硬件 {
                 } else {
                     "标量（本机不支持 AVX2）"
                 };
+                let 型 = crate::engine::hw::硬件().cpu.clone();
+                let 型 = if 型.is_empty() {
+                    "（未探到型号）".to_owned()
+                } else {
+                    型
+                };
                 format!(
                     "\
 NCC（图标定点匹配）在 CPU 上算。
+· 本机 CPU：{型}
 · {simd}
 · 三个累加量（Σ像素 / Σ像素² / Σ像素×模板）互不依赖，可一次算 8 个 f32
 · 界面上的「NCC 计算硬件」选的就是这一档"
@@ -731,6 +739,37 @@ mod simd_tests {
         let 期望 = ncc(&img, iw, ih, &t, 49, 40);
         assert_eq!(计算硬件::Cuda.计算(&img, iw, ih, &t, 49, 40), 期望);
         assert_eq!(计算硬件::Cpu.计算(&img, iw, ih, &t, 49, 40), 期望);
+    }
+
+    /// 「NCC 计算硬件」的 CPU 档必须**带本机型号**（用户 2026-10-11 报缺）
+    #[test]
+    fn 计算硬件显示名带本机型号() {
+        for 档 in 计算硬件::表 {
+            let 名 = 档.显示名();
+            assert!(!名.is_empty(), "{档:?} 的显示名不能为空");
+            assert!(
+                名.starts_with(档.短名()),
+                "显示名必须以档位名开头（UI 靠它对齐）：{名}"
+            );
+        }
+        let cpu = 计算硬件::Cpu.显示名();
+        let 紧凑 = crate::engine::hw::紧凑cpu();
+        if !紧凑.is_empty() {
+            assert!(
+                cpu.contains(&紧凑),
+                "CPU 档应带上本机型号 {紧凑}，实际是 {cpu}"
+            );
+        } else {
+            assert_eq!(cpu, "CPU", "探不到型号时就只留档位名，不能留空");
+        }
+        // CUDA 档必须把"未启用"写在脸上，不能让用户以为是可用选项
+        assert!(计算硬件::Cuda.显示名().contains("未启用"));
+    }
+
+    /// 浮层里也要能看到型号（全宽，不会被 132px 按钮截断）
+    #[test]
+    fn 计算硬件浮层含型号() {
+        assert!(计算硬件::Cpu.说明().contains("本机 CPU"));
     }
 
     /// 本机是否支持 AVX2（只为让上面的分支可预测，值本身不作断言）
