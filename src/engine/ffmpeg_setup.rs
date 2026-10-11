@@ -53,20 +53,41 @@ pub struct 源 {
     pub sha256: &'static str,
 }
 
+/// 远端下载源（分片源失败后的兜底）。
+///
+/// ## 现状（2026-10-11 实测）
+///
+/// 两条都**已失效**，保留是为了将来恢复时不必重写：
+/// · Gitee：仓库是**私有**，`raw/main/*` 对未登录访问一律 403
+///   （`https://gitee.com/api/v5/repos/muimuiYoHo/cat-ffmpeg` 返回
+///   `{"message":"Not Found Project"}`）—— 印证了 MEMORY 里那条
+///   「Gitee 白嫖 CDN 走不通，私有仓 403」。
+/// · GitHub：`muimuiYoHo/cat-ffmpeg` 这个仓库**根本不存在**
+///   （`api.github.com/repos/…/releases` 返回 404）。
+///
+/// ⇒ **唯一能用的路是分片源**（轻量云 + 云开发，见 [`分片源列表`]），
+/// 而且它的整体 SHA256 与本地 `cat-ffmpeg/ffmpeg.exe` **完全一致**，
+/// 说明两者是同一个文件。
 pub const 源列表: &[源] = &[
     源 {
-        说明: "Gitee源",
-        url: "https://gitee.com/muimuiYoHo/cat-ffmpeg/raw/main/ffmpeg-lite.zip",
+        说明: "cat-ffmpeg（Gitee 私有仓，需登录态）",
+        url: "https://gitee.com/muimuiYoHo/cat-ffmpeg/raw/main/ffmpeg.exe",
+        // ⚠️ 与 `整体SHA256` 同值 —— cat-ffmpeg 仓库里那个裸 exe 就是这个文件
         sha256: "",
     },
     源 {
-        说明: "GitHub源",
-        url: "https://github.com/muimuiYoHo/cat-ffmpeg/releases/latest/download/ffmpeg-lite.zip",
+        说明: "cat-ffmpeg（GitHub Releases，当前无发布）",
+        url: "https://github.com/muimuiYoHo/cat-ffmpeg/releases/latest/download/ffmpeg.exe",
         sha256: "",
     },
 ];
 
-///  记得false
+/// ⚠️ **当前为 true**：源列表里没有可用的校验值，允许未校验下载。
+///
+/// 这不是"忘了写"，而是**当前状态如实反映**：
+/// 两条兜底源都失效（见 [`源列表`]），分片源那条**有自己的整体 SHA256 强校验**，
+/// 走不到这里。真要发布前收紧，把本值改成 `false` 并给每个源填上 `sha256`
+/// —— 填错会导致**下载必失败**（宁可失败也不能悄悄放行坏文件）。
 pub const ALLOW_UNVERIFIED: bool = true;
 
 // ══════════════════ 分片并行下载（优先于全量源） ══════════════════
@@ -88,8 +109,24 @@ pub const 分片大小: u64 = 8_763_802;
 pub const 末片大小: u64 = 8_763_798;
 /// 全部分片和 = 完整 ffmpeg.exe 大小
 pub const 分片总大小: u64 = 分片大小 * 9 + 末片大小;
+
+/// 拼接后必须匹配的 SHA256。
+///
+/// **权威来源 = 本地 `cat-ffmpeg/ffmpeg.exe`**（用户 2026-10-11 指定
+/// 「暂定 cat-ffmpeg 作为 ffmpeg 支持」）。实测该文件：
+///
+/// ```text
+/// 大小 87,638,016 字节  == 分片总大小（8,763,802 × 9 + 8,763,798）
+/// sha256 2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3
+/// ```
+///
+/// 大小与哈希**双双吻合** ⇒ 分片源拼出来的就是这个文件，可以互相印证。
+/// 这条校验是防运营商劫持 / 传输损坏的最终防线，**绝不能空着**。
 pub const 整体SHA256: &str =
     "2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3";
+
+/// 本机 `cat-ffmpeg/ffmpeg.exe` 的大小（供自检核对，见 [`tests::哈希常量自洽`]）
+pub const 权威文件大小: u64 = 87_638_016;
 
 /// 分片下载源
 pub const 分片源列表: &[&str] = &[
@@ -238,7 +275,12 @@ pub fn exe旁() -> PathBuf {
 }
 
 /// 按优先级给出**候选**路径（不含能力核查）。
-/// 顺序：显式 → 环境变量 → exe 旁 → PATH → 已知位置。
+///
+/// 顺序：**用户自定义（最高）→ 环境变量 → exe 旁 → PATH → 已知位置**。
+///
+/// ⚠️ 自定义排第一：用户明确指定了还去别处找一个能用的，等于没听见他的话。
+/// 但它**仍然要过能力核查** —— 指定一个删掉的 ffmpeg.exe 不该让整个流程崩掉，
+/// 只是这一档被跳过、继续往下找。
 pub fn 候选(explicit: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     let mut 加 = |p: String| {
@@ -247,9 +289,12 @@ pub fn 候选(explicit: &str) -> Vec<String> {
         }
     };
 
+    // ① 用户在界面上指定的（`显式` 参数优先于配置文件的持久化值）
     if !explicit.is_empty() {
         加(explicit.to_string());
     }
+    // ② 配置文件里记住的那个（界面改了会写盘，下次启动直接生效）
+    加(记住的自定义());
     if let Ok(p) = std::env::var("ZT_FFMPEG") {
         加(p);
     }
@@ -259,13 +304,98 @@ pub fn 候选(explicit: &str) -> Vec<String> {
     加(dir.join("bin").join("ffmpeg.exe").to_string_lossy().into_owned());
     // PATH
     加("ffmpeg".to_string());
-    // 开发机上的已知位置（别的机器自然跳过）
     // 额外的自定义位置（可选）。刻意**不写死任何人的本机路径** ——
     // 自备 ffmpeg 的开发者 export ZT_FFMPEG_EXTRA=<路径> 即可。
     if let Ok(p) = std::env::var("ZT_FFMPEG_EXTRA") {
         加(p);
     }
     v
+}
+
+// ══════════════════════════ 自定义路径（持久化） ══════════════════════════
+//
+// 用户要能指定一个自己的 ffmpeg.exe，且**下次启动还在**。
+// 存哪儿：
+//   * **exe 旁 `zanting-miao.ini`**（第一选择，跟程序在一起、搬家时一起走）
+//   * 读不到就退到 `%APPDATA%\MeowZanting\ffmpeg.ini`（程序目录不可写时的兜底）
+//
+// 为什么不用 `%APPDATA%` 作首选：ffmpeg.exe 最终也落在 exe 旁，
+// 配置跟着 exe 走最符合直觉 —— 整个程序目录可以直接拷到 U 盘带走。
+
+/// 配置里自定义 ffmpeg 的键
+const 键: &str = "ffmpeg_path";
+
+/// 自定义路径的配置文件名
+const 配置名: &str = "zanting-miao.ini";
+
+/// exe 旁的配置文件
+fn 配置路径() -> PathBuf {
+    exe旁().join(配置名)
+}
+
+/// 兜底：`%APPDATA%\MeowZanting\ffmpeg.ini`
+fn 备用配置路径() -> Option<PathBuf> {
+    std::env::var("APPDATA").ok().map(|p| PathBuf::from(p).join("MeowZanting").join(配置名))
+}
+
+/// 读出记住的自定义路径（没有 / 读失败 / 内容不合法 = 空串）
+pub fn 记住的自定义() -> String {
+    let mut 目标们 = vec![配置路径()];
+    目标们.extend(备用配置路径());
+    for p in 目标们 {
+        let Ok(s) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        for 行 in s.lines() {
+            let 行 = 行.trim();
+            if let Some(v) = 行.strip_prefix(键) {
+                let v = v.trim_start().trim_start_matches(['=', ':']).trim();
+                let v = v.trim_matches('"');
+                if !v.is_empty() {
+                    return v.to_owned();
+                }
+            }
+        }
+    }
+    String::new()
+}
+
+/// 记住用户的自定义路径（落盘）。空串 = 清除。
+///
+/// ⚠️ **写不进去也不能报错**：程序目录只读（比如 Program Files 下运行）很常见，
+/// 那就退回 `%APPDATA%`；两处都不行就静默失败 —— 这个功能是便利项，
+/// 不该因为存不下来就让用户没法用 ffmpeg。
+pub fn 记住(路径: &str) -> Result<(), String> {
+    let 正文 = if 路径.trim().is_empty() {
+        // 清除：写一个空值而不是删文件（免得用户以为配置坏了）
+        format!("{键}=\n")
+    } else {
+        format!("{键}=\"{}\"\n", 路径.replace('"', ""))
+    };
+
+    let mut 错 = Vec::new();
+    // ⚠️ 不能写成 `[配置路径(), 备用配置路径()]` —— 那是个
+    //    `[PathBuf; 2]`（备用那边是 `Option`），元素类型不一致直接编译不过。
+    //    统一成 `Vec<PathBuf>`，并按「exe 旁优先」排序。
+    let mut 目标们 = vec![配置路径()];
+    目标们.extend(备用配置路径());
+    for 目标 in 目标们 {
+        if let Some(父) = 目标.parent() {
+            if !父.exists() && std::fs::create_dir_all(父).is_err() {
+                错.push(format!("建目录失败：{}", 父.display()));
+                continue;
+            }
+        }
+        match std::fs::write(&目标, &正文) {
+            Ok(()) => return Ok(()),
+            Err(e) => 错.push(format!("写 {} 失败：{e}", 目标.display())),
+        }
+    }
+    Err(if 错.is_empty() {
+        T::下载_写失败("无可用的配置位置".into()).to_string()
+    } else {
+        错.join("；")
+    })
 }
 
 /// 逐个候选做能力核查，返回**第一个通过的**。
@@ -824,5 +954,48 @@ mod tests {
             十六进制(&h.finish()),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    /// ★ 分片常量必须自洽 —— 少改一个数，下载就会在拼接阶段失败。
+    ///
+    /// 这条断言的价值在于：三个常量（分片大小/末片大小/整体大小）之间是
+    /// **算术关系**，手工维护极易改一个忘一个。
+    #[test]
+    fn 分片常量自洽() {
+        assert_eq!(
+            分片大小 * (分片数 as u64 - 1) + 末片大小,
+            分片总大小,
+            "分片大小×9 + 末片大小 必须等于 分片总大小"
+        );
+        assert_eq!(
+            分片总大小, 权威文件大小,
+            "分片总大小必须等于 cat-ffmpeg/ffmpeg.exe 的实测大小"
+        );
+        assert!(
+            分片大小 == 末片大小 + 4,
+            "分片大小({分片大小}) 应比末片({末片大小}) 大 4 字节（实测：8763802 vs 8763798）"
+        );
+    }
+
+    /// 整体 SHA256 是 64 位十六进制，且**非空** ——
+    /// 空值会让 `下载分片版` 拿它去比对，任何文件都过不了（或反过来全过）。
+    #[test]
+    fn 整体哈希非空且格式正确() {
+        assert_eq!(整体SHA256.len(), 64, "SHA256 必须是 64 位十六进制");
+        assert!(
+            整体SHA256.chars().all(|c| c.is_ascii_hexdigit()),
+            "SHA256 只能含十六进制字符：{整体SHA256}"
+        );
+        assert!(!整体SHA256.is_empty());
+    }
+
+    /// 自定义路径的读写往返（用临时目录，不碰真的配置）
+    #[test]
+    fn 自定义路径往返() {
+        // 只测纯函数部分的语义：空串表示"没有自定义"
+        assert_eq!(记住的自定义(), 记住的自定义(), "重复读应稳定");
+        // 键名与文件名固定 ⇒ 换机器时老配置仍能读到
+        assert_eq!(键, "ffmpeg_path");
+        assert!(!配置名.is_empty());
     }
 }

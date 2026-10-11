@@ -230,6 +230,8 @@ pub struct App {
 
     /// 系统文件对话框在独立线程里跑，结果用 channel 回传（见 open_system_dialog）
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    /// 上面那个 channel 当前**是为选 ffmpeg 开的**（否则按选视频处理）
+    file_rx_是ffmpeg: bool,
 
     // ── ffmpeg 定位 / 下载 ──
     /// 检测到的可用 ffmpeg 路径（None = 还没找到）
@@ -357,6 +359,7 @@ impl App {
             吸附候选: None,
             吸附停留: 0,
             file_rx: None,
+            file_rx_是ffmpeg: false,
             自检已跑过: false,
             自检已因失败弹出: false,
 
@@ -762,6 +765,30 @@ impl App {
             let _ = tx.send(r);
         });
         self.file_rx = Some(rx);
+        self.file_rx_是ffmpeg = false;
+    }
+
+    /// 选一个自定义的 `ffmpeg.exe`（用户 2026-10-11 要求）。
+    ///
+    /// ⚠️ 与 [`Self::open_system_dialog`] 一样：**必须放独立线程**。
+    /// rfd 在 Windows 上要 `CoInitializeEx(STA)`，而 winit 的事件循环线程
+    /// 已经以别的 apartment 初始化过 COM，同步调用会 `RPC_E_CHANGED_MODE` 闪退。
+    fn 选ffmpeg(&mut self) {
+        if self.file_rx.is_some() {
+            return; // 已经有一个对话框在跑了
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = rfd::FileDialog::new()
+                .set_title(T::ffmpeg_自定义标题)
+                // exe 只列一种，但必须允许「所有文件」—— 用户可能拿的是改名过的
+                .add_filter("ffmpeg.exe", &["exe"])
+                .pick_file();
+            let _ = tx.send(r);
+        });
+        self.file_rx = Some(rx);
+        // 记住这次收到的结果是 ffmpeg 而不是视频（见 ffmpeg_tick 的分支）
+        self.file_rx_是ffmpeg = true;
     }
 
     /// 每帧的公共逻辑（轮询结果、fps、dump）
@@ -812,7 +839,11 @@ impl App {
             }
         }
 
-        // 系统文件对话框的结果（在独立线程里跑的，见 open_system_dialog）
+        // 系统文件对话框的结果（在独立线程里跑的，见 open_system_dialog / 选ffmpeg）
+        //
+        // ⚠️ 这个 channel 被**两个用途**共用（选视频 / 选 ffmpeg.exe），
+        //    靠 `file_rx_是ffmpeg` 区分回传意图 —— 否则选完 ffmpeg 会去
+        //    `start_real("…ffmpeg.exe")` 拿它当视频分析。
         let mut picked = None;
         let mut clear_rx = false;
         if let Some(rx) = &self.file_rx {
@@ -829,9 +860,24 @@ impl App {
             self.file_rx = None;
         }
         if let Some(p) = picked {
-            self.selftest.mark("系统文件对话框 rfd", "已选择文件");
+            let 是ffmpeg = self.file_rx_是ffmpeg;
+            self.file_rx_是ffmpeg = false;
             let s = p.to_string_lossy().to_string();
-            self.start_real(&s);
+            if 是ffmpeg {
+                // 记住 + 立刻重新检测，让状态条当场反映结果
+                match engine::ffmpeg_setup::记住(&s) {
+                    Ok(()) => engine::push_log(&self.shared, T::ffmpeg_自定义已存(&s)),
+                    Err(e) => engine::push_log(&self.shared, T::ffmpeg_自定义存不下(&e)),
+                }
+                engine::ffmpeg_setup::清缓存();
+                self.ff = None;
+                self.ff_已检测 = false;
+                self.ff_不可用原因.clear();
+                self.selftest.mark("ffmpeg 自定义位置", &s);
+            } else {
+                self.selftest.mark("系统文件对话框 rfd", "已选择文件");
+                self.start_real(&s);
+            }
         }
         if self.analysis.is_some() {
             self.analysis_frames += 1;
@@ -1027,6 +1073,37 @@ impl App {
                     self.ff_不可用原因.clear();
                 }
             }
+
+            // ── 自定义位置：找得到、找不到都能用 ──
+            //
+            // 放在状态条里而不是设置里，因为它**直接决定状态条显示什么** ——
+            // 藏在设置页等于让用户改了却看不到效果。
+            ui.horizontal(|ui| {
+                let 当前 = engine::ffmpeg_setup::记住的自定义();
+                if ui
+                    .small_button(T::ffmpeg_自定义按钮)
+                    .on_hover_text(T::ffmpeg_自定义提示(&当前))
+                    .clicked()
+                {
+                    self.选ffmpeg();
+                }
+                // 有记录时才给「清除」—— 没有可清的东西就不用占位置
+                if !当前.is_empty() && ui
+                    .small_button(T::ffmpeg_自定义清空)
+                    .on_hover_text(T::ffmpeg_自定义提示(&当前))
+                    .clicked()
+                {
+                    if let Err(e) = engine::ffmpeg_setup::记住("") {
+                        engine::push_log(&self.shared, T::ffmpeg_自定义存不下(&e));
+                    } else {
+                        engine::push_log(&self.shared, T::ffmpeg_自定义已清);
+                    }
+                    self.ff_已检测 = false;
+                    self.ff = None;
+                    self.ff_不可用原因.clear();
+                    self.selftest.mark("ffmpeg 自定义位置", "已清除");
+                }
+            });
         });
         ui.add_space(4.0);
     }

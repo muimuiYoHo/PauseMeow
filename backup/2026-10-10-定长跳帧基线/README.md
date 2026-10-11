@@ -26,7 +26,7 @@
 ## 怎么回滚
 
 ```bash
-cd D:/work/自动处理暂停/暂停喵
+cd D:/work/MeowZanting/暂停喵
 cp -r "backup/2026-10-10-定长跳帧基线/src/." src/
 # 需要的话再 cp Cargo.toml ./
 cargo test && cargo build --profile small

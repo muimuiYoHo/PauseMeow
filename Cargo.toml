@@ -23,3 +23,7 @@ lto = "thin"
 
 # ⚠️ `small` profile 已删除（2026-10-11）：省 3.3 MB 体积的代价是分析慢 52%
 #    （opt-level="z" 半长片 67.8 s vs release 44.7 s）。分发只用 `--release`。
+
+# 图标嵌入在 `build.rs` 里**手写**（直接调 Windows SDK 的 rc.exe），
+# 刻意不引 build-dependency：常见的 winres 内部靠**起 reg.exe** 查 SDK 路径，
+# 而本机安全策略把 reg.exe 拉黑了（详见 build.rs 文件头的「踩过的两个坑」）。

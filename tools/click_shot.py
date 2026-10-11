@@ -18,6 +18,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+
+# ── 路径全部相对本文件推导 ──
+# 工程目录搬过家（自动处理暂停 → MeowZanting），这批硬编码绝对路径一次性全废。
+# 现在用 __file__ 推导，工程再挪位置也不用改脚本。
+_ROOT = Path(__file__).resolve().parent.parent
+
 import numpy as np
 from PIL import Image, ImageGrab
 
@@ -27,8 +33,8 @@ except Exception:
     ctypes.windll.user32.SetProcessDPIAware()
 
 EXE = Path(os.environ.get("ZT_SHOT_EXE")
-           or r"D:\work\自动处理暂停\暂停喵\target\debug\zanting-miao.exe")
-OUT = Path(r"D:\work\自动处理暂停\暂停喵\probe_out")
+           or str(_ROOT / "target" / "debug" / "zanting-miao.exe"))
+OUT = _ROOT / "probe_out"
 u32 = ctypes.WinDLL("user32", use_last_error=True)
 HWND_TOPMOST, SWP_SHOWWINDOW, SW_RESTORE = -1, 0x0040, 9
 MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP = 0x0002, 0x0004
