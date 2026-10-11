@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """把 4 个模板与它们在真实帧里的命中区域并排拼一张图，人工确认形状对应关系。"""
+import os
 import subprocess
 import sys
 import numpy as np
 from PIL import Image
 
-FFMPEG = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FFMPEG = os.environ.get("ZT_FFMPEG", "ffmpeg")
 VIDEO = "明日方舟(282).mp4"
 TPL_DIR = "暂停喵/assets"
 OUT = "暂停喵/probe_out/montage.png"

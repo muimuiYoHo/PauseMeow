@@ -8,13 +8,14 @@ B 类：冻结 + 大按钮▶ + 无倍速图标     → 期望：按规则算「
 C 类：冻结 + 大按钮‖（运行中）        → 期望：游戏在跑、画面只是静止
 D 类：非冻结 + 大按钮▶               → 期望：应为 0 帧（▶ 不该出现在运动中）
 """
+import os
 import csv
 import subprocess
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-FF = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FF = os.environ.get("ZT_FFMPEG", "ffmpeg")
 VIDEO = "明日方舟(282).mp4"
 T = 0.85
 PER = 6

@@ -126,7 +126,7 @@ const PNG_RESUME: &[u8] = include_bytes!("../../assets/继续.png");
 const PNG_SPD2: &[u8] = include_bytes!("../../assets/2倍.png");
 const PNG_SPD1: &[u8] = include_bytes!("../../assets/1倍.png");
 
-/// 锚点与尺度 —— 全部来自全片实测标定，改动前先看 `P0-判据验证报告.md`
+/// 锚点与尺度 —— 全部来自全片实测标定，改动前先看 `docs/P0-判据验证报告.md`
 const A_BTN_PAUSE: (usize, usize) = (201, 37); // 1761-1560, 37
 const A_BTN_RUN: (usize, usize) = (220, 54); // 1780-1560, 54
 const A_SPD1: (usize, usize) = (49, 40);

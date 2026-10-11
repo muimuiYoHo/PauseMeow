@@ -7,7 +7,7 @@ Rust + egui，单 exe，ffmpeg 由用户自备。
 
 ---
 
-> 📄 算法本身的完整说明（含 **Python 原版**对照）见 **[`算法说明.md`](算法说明.md)**。
+> 📄 算法本身的完整说明（含 **Python 原版**对照）见 **[`算法说明.md`](docs/算法说明.md)**。
 
 ## 当前进度
 
@@ -399,7 +399,7 @@ PR 的层次感靠「背景比控件深一点点」拉开，不用纯黑；高�
 
 ```bash
 python tools/make_font_subset.py \
-  "C:/Users/35845/Downloads/Noto_Sans_SC/static/NotoSansSC-Regular.ttf" \
+  "<你的 Noto Sans SC 路径>/NotoSansSC-Regular.ttf" \
   -o assets/cjk.ttf          # 10.07 MB → 2.32 MB
 ```
 
@@ -712,7 +712,7 @@ src/
 
 ## FFmpeg 精简与分发
 
-**详见 [`FFmpeg精简与分发方案.md`](FFmpeg精简与分发方案.md)** —— 结论摘要：
+**详见 [`FFmpeg精简与分发方案.md`](docs/FFmpeg精简与分发方案.md)** —— 结论摘要：
 
 - **「蹭 Edge」走不通**：Edge 154 的 `ffmpeg.dll` 只导出 **53 个符号**，
   没有 `avformat_open_input` / 任何 `avcodec_*` / 任何编码器（Chromium 魔改版，ABI 也不兼容）。
@@ -728,7 +728,7 @@ src/
 
 ## 环境约定
 
-- 工作区 `D:/work/自动处理暂停`；CARGO_HOME = `D:/ProgramData/cargo`；crates 镜像 `rsproxy.cn`
-- 常用 ffmpeg：`D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe`
+- CARGO_HOME = `D:/ProgramData/cargo`；crates 镜像 `rsproxy.cn`
+- 自备 ffmpeg：放到 exe 旁边，或设 `ZT_FFMPEG=<路径>`（本机开发用 `ZT_FFMPEG_EXTRA`）
 - 回归素材：`../明日方舟(282).mp4`（57326 帧 / 31:51 / 1080p30）
-- 应用图标借自 `D:/work/MeowNovels`（`assets/icon.png` 窗口图标已用；`assets/icon.ico` 留 P3 做 exe 图标）
+- 应用图标（`assets/icon.png` 窗口图标已用；`assets/icon.ico` 留 P3 做 exe 图标）

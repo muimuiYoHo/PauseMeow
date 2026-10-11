@@ -260,7 +260,11 @@ pub fn 候选(explicit: &str) -> Vec<String> {
     // PATH
     加("ffmpeg".to_string());
     // 开发机上的已知位置（别的机器自然跳过）
-    加(r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe".to_string());
+    // 额外的自定义位置（可选）。刻意**不写死任何人的本机路径** ——
+    // 自备 ffmpeg 的开发者 export ZT_FFMPEG_EXTRA=<路径> 即可。
+    if let Ok(p) = std::env::var("ZT_FFMPEG_EXTRA") {
+        加(p);
+    }
     v
 }
 

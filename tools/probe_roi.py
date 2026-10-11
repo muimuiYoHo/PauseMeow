@@ -10,13 +10,14 @@ ROI（原生 1920×1080 坐标）：
   倍速按钮   x 1595..1660, y 32..94    → 判 1× / 2×
   暂停大按钮 x 1795..1920, y 35..125   → 判 ▶(暂停) / ‖(运行)
 """
+import os
 import subprocess
 import sys
 
 import numpy as np
 from PIL import Image
 
-FFMPEG = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FFMPEG = os.environ.get("ZT_FFMPEG", "ffmpeg")
 VIDEO = "明日方舟(282).mp4"
 
 ROI_SPEED = (1595, 32, 65, 62)      # x,y,w,h

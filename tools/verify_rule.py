@@ -26,7 +26,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-FFMPEG = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FFMPEG = os.environ.get("ZT_FFMPEG", "ffmpeg")
 
 # ⚠️ 裁剪窗口必须**完整落在画面内**：x+w 一旦超过 1920，ffmpeg 的 crop 会
 #    悄悄把 x 左移（这里曾写成 370 宽 → 越界 10px → 所有匹配分整体塌掉）。

@@ -18,7 +18,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-FFMPEG = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FFMPEG = os.environ.get("ZT_FFMPEG", "ffmpeg")
 W, H = 1920, 1080
 PROC_W, PROC_H = 400, 225
 

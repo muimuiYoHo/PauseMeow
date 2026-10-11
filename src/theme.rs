@@ -9,7 +9,7 @@
 //!
 //! ## 面板分界与焦点（2026-10-10 按 PR 实测证据调整）
 //!
-//! 从 `dvaui.dll` 里扒到的真实 token（详见 `面板停靠机制-PR实测.md`）：
+//! 从 `dvaui.dll` 里扒到的真实 token（详见 `docs/面板停靠机制-PR实测.md`）：
 //!
 //! ```text
 //!   dvaworkspace-layoutmanager-border-thickness   = 1px   ← 面板外框

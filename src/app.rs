@@ -103,7 +103,7 @@ pub struct App {
     timeline: TimelineState,
     selftest: SelfTest,
 
-    // ── 参数（判据见 P0-判据验证报告.md，全部实测标定）──
+    // ── 参数（判据见 docs/P0-判据验证报告.md，全部实测标定）──
     /// ① 帧差冻结阈值 ε
     freeze_diff: f32,
     /// ②③ HUD 图标匹配阈值
@@ -2603,7 +2603,7 @@ impl App {
 
     // ── 拖动吸附覆盖层 ──
     //
-    // 对齐 PR 的三条机制（证据见 `面板停靠机制-PR实测.md`）：
+    // 对齐 PR 的三条机制（证据见 `docs/面板停靠机制-PR实测.md`）：
     //
     //   ① `TabUndockThreshold{Left,Right,Up,Down}` —— 有明确"拖离阈值"，
     //      不是一按下就脱离。这里：位移不超过 `脱离阈值` 时**不显示覆盖层**，

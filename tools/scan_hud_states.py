@@ -18,7 +18,7 @@ import sys
 import numpy as np
 from PIL import Image
 
-FFMPEG = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FFMPEG = os.environ.get("ZT_FFMPEG", "ffmpeg")
 ROI = (1560, 0, 360, 140)  # x, y, w, h  右上角 HUD
 W, H = ROI[2], ROI[3]
 NAMES = ["暂停", "继续", "2倍", "1倍"]

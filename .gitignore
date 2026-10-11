@@ -12,5 +12,5 @@ rust_bench.csv
 *.log
 *.part
 
-# 早期 ffmpeg 分片下载实验的残留（83 MB，已无用途，ffmpeg 现放 ツンデレ/cat-ffmpeg）
+# 早期 ffmpeg 分片下载实验的残留（83 MB，已无用途）
 ffmpeg-parts/

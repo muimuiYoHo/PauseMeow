@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """在真实帧上框出 4 个模板的命中位置，并单独导出各自覆盖的像素，人工核对身份。"""
+import os
 import subprocess
 import numpy as np
 from PIL import Image, ImageDraw
 
-FFMPEG = r"D:\ツンデレ\工具\ffmpeg-7.1-essentials_build\bin\ffmpeg.exe"
+FFMPEG = os.environ.get("ZT_FFMPEG", "ffmpeg")
 VIDEO = "明日方舟(282).mp4"
 ROI = (1560, 0, 360, 140)          # 扫描用的 ROI
 TPL = {"暂停": (55, 46), "继续": (67, 53), "2倍": (40, 51), "1倍": (29, 46)}
