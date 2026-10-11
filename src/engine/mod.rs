@@ -277,6 +277,16 @@ pub struct Cfg {
     ///
     /// 万一某素材上出现「该删的没删」，把这个开关关掉即可恢复原行为。
     pub 跳过去块滤波: bool,
+    /// **两遍流水线**：第 2 遍的 ffmpeg 提前启动、预读待命，
+    /// 第 1 遍每定好一帧的掩码就发布，第 2 遍据此实时决定算/跳过。
+    ///
+    /// 为什么能成立：**两条管道的帧号天然对齐**（同源同参数链，只差 `-vf`），
+    /// 所以「第 i 帧」这个下标本身就是同步信号 —— 不必预估掩码、也不必事后校验重扫。
+    /// 这比"第 2 遍猜掩码、错了再重扫"高明得多（后者要多算 + 要重扫）。
+    ///
+    /// ⚠️ 与「混合」档的区别：混合两遍都开但**第 2 遍拿不到掩码**（全帧算 NCC）；
+    ///    流水线两遍都开**而且掩码精确**。
+    pub 流水线: bool,
     /// **第 2 遍（NCC）工作池线程数**：`0/1` = 关（串行匹配），`>=2` = 开。
     ///
     /// ⚠️ NCC 是整条链里**最重且单线程**的一段（约占分析时间 36%），
@@ -309,12 +319,32 @@ impl Default for Cfg {
             // 工作池默认开（NCC 是最重且单线程的一段）—— 2026-10-11 实测 1.25~1.34×
             // 实测三轮判定逐位一致且提速 ~10%，默认开（见字段文档）
             跳过去块滤波: true,
+            流水线: true,
             工作池: hw::默认池(),
         }
     }
 }
 
 // ── 真实分析主流程 ────────────────────────────────────────
+/// 把 ffmpeg 参数里的 `-threads N` 改成指定值；没有就**插到最前面**。
+///
+/// ⚠️ 位置很关键：`-threads` 必须落在 `-i` **之前**（它是输入侧解码选项）。
+/// 而 `spawn` 把整个参数表都放在 `-i` 前面，所以这里只需保证它在表里。
+fn 限线程(参数: &[String], n: usize) -> Vec<String> {
+    let mut v = 参数.to_vec();
+    if let Some(pos) = v.iter().position(|x| x == "-threads") {
+        if pos + 1 < v.len() {
+            v[pos + 1] = n.to_string();
+        } else {
+            v.push(n.to_string());
+        }
+    } else {
+        v.insert(0, "-threads".to_owned());
+        v.insert(1, n.to_string());
+    }
+    v
+}
+
 pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f32, cfg: Cfg) {
     thread::spawn(move || {
         {
@@ -397,7 +427,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let mut 已分析: Vec<bool> = Vec::new();
         let mut hud: Vec<HudState> = Vec::new();
 
-        if 并行 {
+        if 并行 && !cfg.流水线 {
             // ══ 混合档：两条 ffmpeg 管道**同时**跑 ══
             //
             // 第 1 遍（帧差）走 CPU 软解、第 2 遍（HUD）走 GPU 硬解。
@@ -419,6 +449,8 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         跳帧,
                         &mut 已分析,
                         &参数1,
+                        None,
+                        None,
                     );
                     push_log(
                         &sh,
@@ -490,7 +522,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 );
                 hud.clear();
             }
-        } else {
+        } else if !cfg.流水线 {
             let t = Instant::now();
             decode::scan_small(
                 &sh,
@@ -501,6 +533,8 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 跳帧,
                 &mut 已分析,
                 &参数1,
+                None,
+                None,
             );
             push_log(
                 &sh,
@@ -516,6 +550,94 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             }
         }
 
+        // ══════════════ 流水线模式（默认开）：两遍重叠 ══════════════
+        //
+        // 现状是**完全串行**：第 1 遍全跑完第 2 遍才启动，两份解码时间相加。
+        // 流水线里第 2 遍的 ffmpeg **提前启动、预读待命**，第 1 遍每定好一帧的掩码
+        // 就通过 [`decode::帧号闸门`] 发布，第 2 遍据此实时决定那帧算 NCC 还是照抄。
+        //
+        // 为什么掩码能实时用上（这是它比"预估掩码"高明的地方）：
+        // 两条管道的**帧号天然对齐**（同源同参数链，只差 `-vf`），
+        // 所以「第 i 帧」这个下标本身就是同步信号 —— 不必猜、也不必事后校验重扫。
+        //
+        // ⚠️ 与「混合」档的区别：混合两遍都开但**第 2 遍拿不到掩码**（全帧算 NCC）；
+        //    流水线两遍都开**而且掩码精确**。本机实测 GPU 硬解更慢，所以两边都软解。
+        let 流水线 = cfg.流水线 && cfg.use_hud && !并行;
+        if 流水线 {
+            let 总起 = Instant::now();
+            let 闸门 = decode::帧号闸门::new();
+            {
+                let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+                g.并行中 = true;
+                g.并行进度 = [0.0, 0.0];
+                g.stage = crate::ui_text::阶段_并行分析.into();
+            }
+            push_log(&sh, crate::ui_text::日志_流水线启动(cfg.工作池));
+
+            // 两边各分一半解码线程（实测 16+16 与 12+12 等价）
+            let 半 = (cfg.cpu线程 / 2).max(2);
+            let 参数1p = 限线程(&参数1, 半);
+            let 参数2p = 限线程(&参数2, 半);
+            let 池线程 = cfg.工作池.max(2);
+            // 两遍共享的实时掩码：第 1 遍边算边写，第 2 遍边等边读
+            let 共享掩码 = Arc::new(Mutex::new(Vec::<bool>::new()));
+
+            std::thread::scope(|s| {
+                // 两个闭包都只捕获**引用**，外层的值之后还能继续用
+                let 帧差线程 = s.spawn(|| {
+                    let t = Instant::now();
+                    let sh_ = &sh;
+                    let 闸 = 闸门.clone();
+                    decode::scan_small(
+                        sh_, &ffmpeg, &video, total,
+                        &mut diffs, 跳帧, &mut 已分析, &参数1p, Some(&闸),
+                        Some(&共享掩码),
+                    );
+                    push_log(sh_, crate::ui_text::日志_单遍耗时(
+                        crate::ui_text::阶段名_帧差, t.elapsed().as_secs_f32()));
+                });
+                s.spawn(|| {
+                    let t = Instant::now();
+                    let sh_ = &sh;
+                    let 闸 = 闸门.clone();
+                    let n = decode::scan_hud_池(
+                        sh_, &ffmpeg, &video, 0, 池线程, &mut hud,
+                        &[], &参数2p, 跳帧.继承未分析(), Some(&闸),
+                        Some(&共享掩码),
+                    );
+                    if n == 0 {
+                        // ⚠️ 流水线**无法降级**：第 1 遍的掩码已经被消费掉了，
+                        //    重跑一遍就得从头再来。所以这里直接把 HUD 清空，
+                        //    退回"只看冻结"判据 —— 慢，但绝不拿错位的 HUD 往下走。
+                        push_log(sh_, crate::ui_text::日志_工作池退回);
+                        hud.clear();
+                    }
+                    push_log(sh_, crate::ui_text::日志_单遍耗时(
+                        crate::ui_text::阶段名_HUD, t.elapsed().as_secs_f32()));
+                });
+                帧差线程.join().ok();
+            });
+            // 收尾保险：万一第 1 遍 panic 了，确保第 2 遍不会死等
+            闸门.收尾();
+            if let Ok(mut g) = sh.lock() {
+                g.并行中 = false;
+            }
+            push_log(&sh, crate::ui_text::日志_单遍耗时(
+                "两遍合计", 总起.elapsed().as_secs_f32()));
+            push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+            let 实 = 已分析.iter().filter(|b| **b).count();
+            if cfg.skip > 0 {
+                push_log(&sh, crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实));
+            }
+            // ⚠️ 帧数不符 → 整份 HUD 作废（错位的 HUD 比没有 HUD 危险得多）
+            if !hud.is_empty() && hud.len() != diffs.len() {
+                push_log(&sh, crate::ui_text::日志_HUD帧数不符(hud.len(), diffs.len()));
+                hud.clear();
+            }
+            push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+        }
+
+
         let frames = diffs.len();
         // 掩码里 true 的个数 = 真正算过帧差的帧数 = 第 2 遍要跑定点匹配的帧数
         let 实算 = 已分析.iter().filter(|b| **b).count();
@@ -526,13 +648,13 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //    2026-10-11 实现并实测后**删除**：本机分析端到端已 CPU 饱和，池只是
         //    把同样多的计算换几个核跑，墙钟逐项平局（69.4 s vs 69.6 s 等），
         //    抢解码的核反而更慢。详见 README「算法验证」。
-        if cfg.use_hud && !并行 {
+        if cfg.use_hud && !并行 && !流水线 {
             // 工作池（>=2 线程）：结果与串行逐帧一致，失败自动退回串行
             if cfg.工作池 >= 2 {
                 let t = Instant::now();
                 let n = decode::scan_hud_池(
                     &sh, &ffmpeg, &video, frames, cfg.工作池, &mut hud,
-                    &已分析, &参数2, 跳帧.继承未分析(),
+                    &已分析, &参数2, 跳帧.继承未分析(), None, None,
                 );
                 if n > 0 {
                     push_log(&sh, crate::ui_text::日志_工作池(cfg.工作池, 实算));

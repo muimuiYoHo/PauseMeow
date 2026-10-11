@@ -131,6 +131,8 @@ pub struct App {
     工作池: usize,
     /// 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值 → 少量漏删，绝不误删）
     跳过去块滤波: bool,
+    /// 两遍流水线（第 2 遍管道提前启动、按帧号待命，默认开）
+    流水线: bool,
     /// `engine::export::编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
     编码硬件: usize,
     /// `engine::export::编码格式表` 的下标（跟随源 / H.264 / H.265）—— 只管"压成什么"
@@ -310,6 +312,7 @@ impl App {
             cpu线程: engine::hw::默认线程(),
             工作池: engine::hw::默认池(),
             跳过去块滤波: true,
+            流水线: true,
             编码硬件: 0,
             编码格式: 0,
             container: 0,
@@ -394,6 +397,7 @@ impl App {
                 .unwrap_or(engine::hw::分析硬件::CPU),
             cpu线程: self.cpu线程,
             跳过去块滤波: self.跳过去块滤波,
+            流水线: self.流水线,
             工作池: self.工作池,
         }
     }
@@ -1059,6 +1063,7 @@ impl App {
                     self.cpu线程 = engine::hw::默认线程();
                     self.工作池 = engine::hw::默认池();
                     self.跳过去块滤波 = true;
+                    self.流水线 = true;
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
                 if self.参数组展开[0] {
@@ -1128,6 +1133,21 @@ impl App {
                             self.工作池 = (v.round() as usize).clamp(0, 上限);
                             self.selftest.mark("工作池线程", &self.工作池.to_string());
                         }
+                    }
+
+                    // ── 两遍流水线：帧差与 HUD 重叠运行 ──
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        T::参数_流水线行,
+                        &[T::通用_开, T::通用_关],
+                        if self.流水线 { 0 } else { 1 },
+                        T::说明_流水线,
+                    ) {
+                        self.流水线 = i == 0;
+                        self.selftest.mark(
+                            "两遍流水线",
+                            if self.流水线 { "开" } else { "关" },
+                        );
                     }
 
                     // ── 跳过去块滤波：解码提速 9.5%，代价是约 0.6% 的帧判定翻转 ──

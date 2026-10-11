@@ -576,6 +576,10 @@ fn run_bench(path: &str) -> eframe::Result<()> {
                 .unwrap_or(engine::hw::分析硬件::CPU);
         }
     }
+    // `--nopipe` = 关闭两遍流水线（用串行跑第1遍→第2遍，做 A/B 对照）
+    if args.iter().any(|a| a == "--nopipe") {
+        cfg.流水线 = false;
+    }
     // `--skiplf` = 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值，见 README）
     if args.iter().any(|a| a == "--skiplf") {
         cfg.跳过去块滤波 = true;
