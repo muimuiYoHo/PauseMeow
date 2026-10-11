@@ -254,6 +254,12 @@ pub struct Cfg {
     /// 我们自己的缩放/匹配本来就是单线程。范围 `1..=hw::线程上限()`，
     /// `0` = 不写 `-threads`（交给 ffmpeg 自己决定）。
     pub cpu线程: usize,
+    /// **第 2 遍（NCC）工作池线程数**：`0/1` = 关（串行匹配），`>=2` = 开。
+    ///
+    /// ⚠️ NCC 是整条链里**最重且单线程**的一段（约占分析时间 36%），
+    /// 而解码阶段 CPU 有富余核 → 这里才是能真正"压榨"的地方。
+    /// 但它与 ffmpeg 解码线程**抢同一份 CPU**，开大反而更慢 —— 实测见 README。
+    pub 工作池: usize,
 }
 
 impl Default for Cfg {
@@ -275,8 +281,10 @@ impl Default for Cfg {
             // k = 1 = 窗口内逐帧（先按最保真的来，抽样是否有收益由 `--bench --matrix` 量）
             跳帧子步长: 1,
             分析硬件: hw::分析硬件::CPU,
-            // 用户口径：默认 = 逻辑线程 − 4（给系统与游戏留 4 个）
+            // 2026-10-11 起默认给满全部逻辑线程（实测分析时 CPU 只到 61%）
             cpu线程: hw::默认线程(),
+            // 工作池默认开（NCC 是最重且单线程的一段）—— 2026-10-11 实测 1.25~1.34×
+            工作池: hw::默认池(),
         }
     }
 }
@@ -481,7 +489,24 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //    把同样多的计算换几个核跑，墙钟逐项平局（69.4 s vs 69.6 s 等），
         //    抢解码的核反而更慢。详见 README「算法验证」。
         if cfg.use_hud && !并行 {
-            match hud::Detector::load() {
+            // 工作池（>=2 线程）：结果与串行逐帧一致，失败自动退回串行
+            if cfg.工作池 >= 2 {
+                let t = Instant::now();
+                let n = decode::scan_hud_池(
+                    &sh, &ffmpeg, &video, frames, cfg.工作池, &mut hud,
+                    &已分析, &参数2, 跳帧.继承未分析(),
+                );
+                if n > 0 {
+                    push_log(&sh, crate::ui_text::日志_工作池(cfg.工作池, 实算));
+                    push_log(&sh, crate::ui_text::日志_单遍耗时(
+                        crate::ui_text::阶段名_HUD, t.elapsed().as_secs_f32()));
+                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                } else {
+                    push_log(&sh, crate::ui_text::日志_工作池退回);
+                }
+            }
+            if cfg.工作池 < 2 || hud.is_empty() {
+              match hud::Detector::load() {
                 Ok(det) => {
                     let t = Instant::now();
                     decode::scan_hud(
@@ -507,6 +532,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 Err(e) => {
                     push_log(&sh, crate::ui_text::日志_模板失败退回顾(e.to_string()));
                 }
+              }
             }
         }
 

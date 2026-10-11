@@ -32,7 +32,7 @@ fn main() -> eframe::Result<()> {
             }
             return run_bench(p);
         }
-        eprintln!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--ahw N] [--cthreads N]");
+        eprintln!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--ahw N] [--pool N] [--cthreads N]");
         std::process::exit(2);
     }
 
@@ -76,7 +76,7 @@ fn main() -> eframe::Result<()> {
     // GUI 里的导出按钮不好自动点，而导出是**最容易出错的一段**
     // （滤镜图拼接 / 音频分支 / 参数拼装），所以必须有一条无头通路。
     //
-    //   --export <视频> [--out名] [--codec N] [--format N] [--ahw N] [--cthreads N]
+    //   --export <视频> [--out名] [--codec N] [--format N] [--ahw N] [--pool N] [--cthreads N]
     //          [--container N] [--no-audio] [--no-copy] [--fps N]
     //
     // ⚠️ 原来的 `--preset` / `--quality` 两个开关**已删除**：
@@ -576,6 +576,12 @@ fn run_bench(path: &str) -> eframe::Result<()> {
                 .unwrap_or(engine::hw::分析硬件::CPU);
         }
     }
+    // `--pool N` = 第 2 遍工作池线程数（0 = 关）
+    if let Some(i) = args.iter().position(|a| a == "--pool") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            cfg.工作池 = v;
+        }
+    }
     // `--cthreads N` = ffmpeg 软解线程数。⚠️ 实测**很吃线程**：28→16→4 会让整片
     // 分析从 69 s 涨到 86 / 154 s，别为了给别的程序让路把它压太小。
     if let Some(i) = args.iter().position(|a| a == "--cthreads") {
@@ -589,7 +595,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         Err(e) => println!("模板加载失败: {e}"),
     }
     println!(
-        "判据    = 帧差<{} AND 大按钮=▶ AND 倍速图标在（阈值 {}，逐帧={}，跳帧窗口={}，跳帧判据={:?}，抽样步长 k={}，软解线程={}，分析硬件={}）\n",
+        "判据    = 帧差<{} AND 大按钮=▶ AND 倍速图标在（阈值 {}，逐帧={}，跳帧窗口={}，跳帧判据={:?}，抽样步长 k={}，软解线程={}，分析硬件={}，工作池={}）\n",
         cfg.freeze_diff,
         cfg.hud_thresh,
         cfg.per_frame,
@@ -597,7 +603,8 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         cfg.跳帧判据,
         cfg.跳帧子步长,
         cfg.cpu线程,
-        cfg.分析硬件.短名()
+        cfg.分析硬件.短名(),
+        if cfg.工作池 >= 2 { cfg.工作池.to_string() } else { "关".to_owned() }
     );
 
     let t0 = Instant::now();
@@ -622,6 +629,19 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let g = sh.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return Ok(()) };
     let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &cfg);
+
+    // 两遍各自的耗时 —— 优化性能时先看是哪一遍在吃时间（别再靠猜）
+    let 耗时行: Vec<&String> = g
+        .log
+        .iter()
+        .filter(|l| l.contains("用时") || l.contains("工作池") || l.contains("分析硬件"))
+        .collect();
+    if !耗时行.is_empty() {
+        println!("\n[分段耗时]");
+        for l in &耗时行 {
+            println!("  {}", l);
+        }
+    }
 
     println!("\n[完成]");
     println!("  帧数      : {}", st.frames);

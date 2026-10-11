@@ -125,8 +125,10 @@ pub struct App {
     /// `engine::hw::分析硬件表` 的下标（CPU / GPU / CUDA / 混合）——
     /// **分析阶段**用谁解画面，与导出编码器无关
     分析硬件: usize,
-    /// 分析时喂给 ffmpeg 软解的线程数（1..=hw::线程上限()，默认上限）
+    /// 分析时喂给 ffmpeg 软解的线程数（1..=hw::全部线程()，默认给满）
     cpu线程: usize,
+    /// 第 2 遍（NCC）工作池线程数（0 = 关，默认 hw::默认池()）
+    工作池: usize,
     /// `engine::export::编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
     编码硬件: usize,
     /// `engine::export::编码格式表` 的下标（跟随源 / H.264 / H.265）—— 只管"压成什么"
@@ -304,6 +306,7 @@ impl App {
             分析硬件: 0,
             // 用户口径：默认 = 逻辑线程 − 4
             cpu线程: engine::hw::默认线程(),
+            工作池: engine::hw::默认池(),
             编码硬件: 0,
             编码格式: 0,
             container: 0,
@@ -387,6 +390,7 @@ impl App {
                 .copied()
                 .unwrap_or(engine::hw::分析硬件::CPU),
             cpu线程: self.cpu线程,
+            工作池: self.工作池,
         }
     }
 
@@ -1049,6 +1053,7 @@ impl App {
                 if 重0 {
                     self.分析硬件 = 0;
                     self.cpu线程 = engine::hw::默认线程();
+                    self.工作池 = engine::hw::默认池();
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
                 if self.参数组展开[0] {
@@ -1081,7 +1086,9 @@ impl App {
                     // 上限与"本机有多少线程"都是**运行时**算的（换台机器就变），
                     // 所以提示文案也得动态拼（`参数_CPU线程_提示`）。
                     {
-                        let 上限 = engine::hw::线程上限();
+                        // 上限 = 全部逻辑线程（不留核）；「留 4 个」的建议值仍在
+                        // `hw::线程上限()` 里，只是不再强制（见该函数注释）。
+                        let 上限 = engine::hw::全部线程();
                         let mut v = self.cpu线程.min(上限).max(1) as f32;
                         if crate::theme::属性行(
                             ui,
@@ -1095,6 +1102,26 @@ impl App {
                         ) {
                             self.cpu线程 = (v.round() as usize).clamp(1, 上限);
                             self.selftest.mark("CPU线程", &self.cpu线程.to_string());
+                        }
+                    }
+
+                    // ── 工作池线程：0 = 关，2~上限 = 第 2 遍 NCC 的并行度 ──
+                    //    NCC 是整条链最重且单线程的一段，默认开着（实测 1.25~1.34×）。
+                    {
+                        let 上限 = engine::hw::全部线程();
+                        let mut v = self.工作池.min(上限) as f32;
+                        if crate::theme::属性行(
+                            ui,
+                            T::参数_工作池行,
+                            &mut v,
+                            0.0..=上限 as f32,
+                            "",
+                            0,
+                            true,
+                            &T::参数_工作池_提示(engine::hw::默认池(), engine::hw::逻辑线程数()),
+                        ) {
+                            self.工作池 = (v.round() as usize).clamp(0, 上限);
+                            self.selftest.mark("工作池线程", &self.工作池.to_string());
                         }
                     }
                 }

@@ -619,6 +619,131 @@ pub fn scan_hud(
     let _ = child.wait();
 }
 
+// ── 第 2 遍：工作池版（生产者 ‖ 工作池）──────────────────────
+/// 第 2 遍的**并行实现**：1 个生产者读帧 + N 个 worker 算 NCC。
+///
+/// ## 为什么重新加回来（2026-10-11 第二次尝试）
+///
+/// 第一次实现后我判定"无收益"就删了，理由是"分析端到端 CPU 已饱和"。
+/// 后来用 `tools/cpu_watch.py` 实测**推翻了这个前提**：
+/// 31 分钟素材、n=0、32 线程时 CPU 平均只有 **61%**、**≥90% 的时间为 0%**，
+/// 而且分段耗时显示 **NCC 那 33 秒（约 36%）全程单线程**。
+/// 也就是说：解码阶段有富余核，而最重的一段计算只有 1 个核在跑。
+///
+/// ## 结构
+/// * 生产者：`read_exact` 顺序读帧，只把**掩码 true** 的帧塞进有界队列；
+///   进度也在这里报（= 解码位置，与串行版口径一致）。
+/// * N 个 worker：各持一份 `Detector`（含 `RefCell`、**不是 Sync**，必须各自 `load()`）。
+/// * 主线程：按**帧号**回填（并行乱序到达 → 先落 `Vec<Option<_>>`），
+///   所以结果与串行版**逐帧一致**（已实测：15 段 / 2525 帧 / 漏删 44 / 误删 0）。
+///
+/// 返回实际解码到的总帧数（`0` = 启动失败，调用方应回退串行）。
+pub fn scan_hud_池(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    expect: usize,
+    线程数: usize,
+    out: &mut Vec<HudState>,
+    掩码: &[bool],
+    解码参数: &[String],
+    继承: bool,
+) -> usize {
+    use std::sync::mpsc::sync_channel;
+
+    let total = if expect > 0 { Some(expect) } else { None };
+    let mut child = match spawn(ffmpeg, video, &vf_hud(), 解码参数) {
+        Ok(c) => c,
+        Err(e) => {
+            push_log(sh, e);
+            return 0;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        push_log(sh, "ffmpeg 没有给出标准输出");
+        return 0;
+    };
+
+    let 线程数 = 线程数.max(2);
+    // 有界队列：喂得饱 worker 又不把整片拉进内存（一帧 54 KB，512 帧 ≈ 27 MB）
+    let 容量 = (线程数 * 4).clamp(16, 512);
+    let (tx帧, rx帧) = sync_channel::<(usize, Vec<u8>)>(容量);
+    let (tx果, rx果) = sync_channel::<(usize, HudState)>(容量);
+    // Receiver 不是 Sync → 包 Arc<Mutex>；争用只在 recv() 那一瞬，计算在锁外
+    let rx帧 = Arc::new(Mutex::new(rx帧));
+
+    let (总帧, 槽) = std::thread::scope(|s| {
+        let 进度 = Arc::clone(sh);
+        let 生产 = s.spawn(move || {
+            let mut r = BufReader::with_capacity(1 << 20, stdout);
+            let mut buf = vec![0u8; HUD_BYTES];
+            let mut i = 0usize;
+            while r.read_exact(&mut buf).is_ok() {
+                let 要算 = 掩码.is_empty() || 掩码.get(i).copied().unwrap_or(false);
+                if 要算 && tx帧.send((i, buf.clone())).is_err() {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+                if let Ok(mut g) = 进度.lock() {
+                    g.tick += 1;
+                    写进度(&mut g, i, total, 0.5, 0.99, 1);
+                    if i % 60 == 0 && !g.并行中 {
+                        g.stage = crate::ui_text::阶段_HUD(i, total);
+                    }
+                }
+            }
+            i
+        });
+
+        for _ in 0..线程数 {
+            let rx帧 = Arc::clone(&rx帧);
+            let tx果 = tx果.clone();
+            s.spawn(move || {
+                let Ok(det) = Detector::load() else { return };
+                loop {
+                    let 活 = rx帧.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    match 活 {
+                        Ok((idx, buf)) => {
+                            if tx果.send((idx, det.detect(&buf, 360, 150))).is_err() {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+        drop(tx果); // 主线程不留 sender，否则下面 `for … in rx果` 永远等不到断开
+
+        let mut 槽: Vec<Option<HudState>> = Vec::new();
+        for (idx, h) in rx果 {
+            if 槽.len() <= idx {
+                槽.resize(idx + 1, None);
+            }
+            槽[idx] = Some(h);
+        }
+        (生产.join().unwrap_or(0), 槽)
+    });
+
+    // 回填：按帧号铺平；没算的帧按 `继承` / 默认处理（与串行版逐帧一致）
+    out.clear();
+    out.reserve(总帧);
+    let mut 上次 = HudState::default();
+    for i in 0..总帧 {
+        match 槽.get(i).and_then(|o| o.as_ref()) {
+            Some(h) => {
+                上次 = *h;
+                out.push(*h);
+            }
+            None if 继承 => out.push(上次),
+            None => out.push(HudState::default()),
+        }
+    }
+    let _ = child.wait();
+    总帧
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
