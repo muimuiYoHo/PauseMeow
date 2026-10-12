@@ -17,3 +17,4 @@ rust_bench.csv
 
 # 早期 ffmpeg 分片下载实验的残留（83 MB，已无用途）
 ffmpeg-parts/
+.gitignore

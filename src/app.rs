@@ -3000,7 +3000,7 @@ fn 关于_本喵页(ui: &mut egui::Ui) {
     );
     ui.add_space(6.0);
     crate::theme::内部分隔线(ui);
-    ui.label(format!("暂停喵 · beta1 · v{}", env!("CARGO_PKG_VERSION")));
+    ui.label(format!("暂停喵 · beta1.1 · v{}", env!("CARGO_PKG_VERSION")));
     ui.label(T::关于_版本("0.36.2", "0.36.2"));
 }
 
@@ -3014,6 +3014,15 @@ fn 关于_字体页(ui: &mut egui::Ui) {
     for 行 in T::关于_字体_要点 {
         ui.label(*行);
     }
+    ui.add_space(8.0);
+    crate::theme::内部分隔线(ui);
+    ui.label(T::关于_字体_OFL);
+    ui.add_space(3.0);
+    // 可选中：授权原文是给人复制走的，不能只能看
+    ui.add(
+        egui::Label::new(egui::RichText::new(T::OFL_原文).monospace().size(11.0))
+            .selectable(true),
+    );
 }
 
 fn 关于_许可页(ui: &mut egui::Ui) {
