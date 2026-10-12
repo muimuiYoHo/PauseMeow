@@ -2,6 +2,9 @@
 target/
 **/target/
 
+# 发行包（exe 13 MB + zip 6 MB）—— 发布走 Release，不进仓库
+dist/
+
 # 抓屏/测量的临时截图（保留同目录的 *.txt 测量结果，它们是文档引用的证据）
 probe_out/*.png
 

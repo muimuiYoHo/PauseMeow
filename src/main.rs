@@ -1,13 +1,16 @@
 //! 暂停喵 —— 自动剪掉游戏录屏里的暂停段。
 //!
 //! ```text
-//!   cargo run --release                        正常启动（无素材也能跑模拟数据）
+//!   cargo run --release                        正常启动（**空界面**，要数据得自己开视频）
 //!   cargo run --release -- --open <视频>         启动即分析指定视频
 //!   cargo run --release -- --bench <视频>        无头跑完整判据，打印统计 + 导 CSV
-//!   cargo run --release -- --dump               egui 能力自检，打印报告后退出
+//!   cargo run --release -- --dump [--open <视频>] egui 能力自检，打印报告后退出
 //!   cargo run --release -- --ffcheck           只核查 ffmpeg（逐条候选结论）
 //!   cargo run --release -- --ffget             下载定制 ffmpeg 到 exe 旁边
 //! ```
+//!
+//! ⚠️ 以前还有个「模拟分析」（`engine::sim` 造 2400 帧假数据）能让空界面看起来有内容，
+//!    已整条删除；`--dump` 想点亮时间轴/曲线那几项自检，必须一起给 `--open <视频>`。
 
 mod app;
 mod engine;
@@ -751,28 +754,72 @@ fn run_export(
     );
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
     engine::spawn_real(sh.clone(), 视频.to_string(), ff.clone(), fps, cfg);
+    // 与导出那段一样：**带进度打印，且只在内容变化时才打**。
+    // 旧的写法每 400 ms 无条件打一次同样的 stage 行，日志里全是重复；
+    // 而且不带百分比 —— 外部采集脚本就只能拿到"阶段"，画不出进度曲线。
+    let mut 上次 = String::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
-        let (running, stage, done) = {
+        let (running, stage, progress, done) = {
             let g = sh.lock().unwrap_or_else(|e| e.into_inner());
-            (g.running, g.stage.clone(), g.result.is_some())
+            (g.running, g.stage.clone(), g.progress, g.result.is_some())
         };
-        println!("  {stage}");
+        let 行 = format!("  [分析] {stage} · {:.1}%", progress * 100.0);
+        if 行 != 上次 {
+            println!("{行}");
+            上次 = 行.clone();
+        }
         if !running && done {
             break;
         }
     }
-    let 区间 = {
+    let (区间, 统计, 分析毫秒) = {
         let g = sh.lock().unwrap_or_else(|e| e.into_inner());
         let r = g.result.as_ref().expect("无分析结果");
         let iv = engine::export::保留区间(&r.states, r.frames);
-        println!(
-            "  帧数 {} / 保留 {} 段",
-            r.frames,
-            iv.len()
-        );
-        iv
+        let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &cfg);
+        (iv, st, r.elapsed_ms)
     };
+    // ── 分析结果 ──
+    // 这组数字**必须打出来**：报告要拿它跟 Python 版比「判定结果一不一致 / 到底删了多少帧」，
+    // 只比墙钟只能比快慢，比不出「剪得对不对」。以前这里只打一行「帧数 N / 保留 M 段」，
+    // 于是「暂停段数」「拟删除帧数」在 Rust 侧整列是空的。
+    println!("\n[分析结果]");
+    println!("  帧数      : {}", 统计.frames);
+    println!(
+        "  耗时      : {:.0} ms（{:.2} ms/帧）",
+        分析毫秒,
+        分析毫秒 / 统计.frames.max(1) as f64
+    );
+    println!(
+        "  吞吐      : {:.0} 帧/秒",
+        统计.frames as f64 / (分析毫秒 / 1000.0).max(1e-6)
+    );
+    println!(
+        "  帧差冻结  : {} 帧 ({:.1}%)",
+        统计.frozen,
+        统计.frozen as f32 / 统计.frames.max(1) as f32 * 100.0
+    );
+    println!(
+        "  大按钮=▶  : {} 帧 ({:.1}%)   其中倍速在 {} / 操作中 {}",
+        统计.paused,
+        统计.paused as f32 / 统计.frames.max(1) as f32 * 100.0,
+        统计.paused_free,
+        统计.paused_busy
+    );
+    println!("  暂停段    : {} 段", 统计.segments);
+    println!(
+        "  拟删除    : {} 帧 / {:.1}s ({:.2}%)",
+        统计.deleted,
+        统计.deleted as f32 / fps,
+        统计.deleted_ratio * 100.0
+    );
+    println!("  保留区段  : {} 段", 区间.len());
+    println!(
+        "  确定误删  : {} 帧 ({:.3}%)  ← 目标 0",
+        统计.misdelete,
+        统计.misdelete_ratio * 100.0
+    );
 
     // ── 再导出 ──
     let 参 = engine::export::选项 {
@@ -800,7 +847,41 @@ fn run_export(
         if 保留原关键帧 { "开" } else { "关" },
     );
 
-    let r = engine::export::导出实跑(&sh, &ff, &参);
+    // 导出比分析还长（重编码一趟常见 4~5 分钟），**不能全程静默** ——
+    // 放在后台线程里跑，主线程每 400 ms 把 `stage / progress` 的变化打出来。
+    // 这样外部采集脚本才能拿到「阶段 + 进度」的时序，而不是只有一个总墙钟。
+    //
+    // ⚠️ 这里**不能拿 `running` 当闸门**：那条路只在 GUI 的 `export::spawn` 里被置真，
+    //    而 CLI 是直接调 `导出实跑`，全程 `running == false` —— 加了闸门的结果是
+    //    导出一行进度都打不出来（本轮采集就是这么翻的车：115 行分析进度、0 行导出进度）。
+    //    循环出口是 `句柄.is_finished()`，本来就不需要 running。
+    let 导出参 = 参.clone();
+    let 导出sh = sh.clone();
+    let 导出ff = ff.clone();
+    let 句柄 = std::thread::spawn(move || engine::export::导出实跑(&导出sh, &导出ff, &导出参));
+    let mut 上次 = String::new();
+    loop {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let (stage, progress) = {
+            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            (g.stage.clone(), g.progress)
+        };
+        let 行 = format!("  [导出] {stage} · {:.1}%", progress * 100.0);
+        if 行 != 上次 {
+            println!("{行}");
+            上次 = 行;
+        }
+        if 句柄.is_finished() {
+            break;
+        }
+    }
+    let r = 句柄.join().unwrap_or_else(|_| engine::export::结果 {
+        成功: false,
+        消息: "导出线程崩溃".into(),
+        用时秒: 0.0,
+        实际编码器: "—".into(),
+        直通: false,
+    });
     println!("\n[导出结果]");
     println!("  成功    : {}", r.成功);
     println!("  直通    : {}", r.直通);

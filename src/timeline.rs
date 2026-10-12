@@ -1,8 +1,26 @@
-//! 自研时间轴组件：按像素列聚合绘制帧状态，支持拖动定位、滚轮缩放、
-//! 右键改写暂停段状态、悬停查看帧信息。
+//! 自研时间轴组件：按像素列聚合绘制帧状态，支持拖动定位、Alt+滚轮缩放、
+//! 右键改写暂停段状态、悬停查看帧信息，底部带一条**水平滚动条**。
 //!
 //! 这一块对应工具里 474 行的 PIL 手绘位图实现 —— 在 egui 里是即时模式绘制，
 //! 不需要离屏位图，也不需要 @2x/@3x 素材。
+//!
+//! ## 水平滚动条
+//!
+//! 时间轴唯一的水平导航手段：在此之前只能靠 Alt+滚轮缩放（锚点缩放会顺带把视图
+//! 挪走），既没有平移手势，也看不出"现在处于全片的哪一段"。
+//!
+//! 三条口径，别混：
+//!   · **只改视图**（`TimelineState::offset`），**不动播放头**（`cur`）——
+//!     画布上的拖动/单击才是定位播放头；但底边那 10 px 例外，它归滚动条。
+//!   · 它**浮在画布底边**，不占一行；样式整套读 `ScrollStyle` / `WidgetVisuals`，
+//!     与 `ScrollArea` 自带的那条同源（闲置透明、悬停浮现、按住变粗）。
+//!   · 滚轮在画布上**就是横向平移**（不是留给外层 ScrollArea —— 这个面板的内容
+//!     只有一条时间轴，外层没有可滚的余量，让出去的结果就是"滚不动"）。
+//!     连**缩放**也得先说好：Alt+滚轮 缩放，普通滚轮 平移。
+//!
+//! ⚠️ 滚动条**不另开一个 widget**。早先试过在画布底边再 `ui.interact` 一条热区，
+//!    结果和画布（`Sense::click_and_drag`）抢命中，拖动直接失效 ——
+//!    现在只有画布这一个 widget，靠"起拖时指针落在底边 10 px 以内"分流。
 
 use crate::engine::{
     segment_state, Analysis, FRAME_AUTO_DEL, FRAME_MANUAL_DEL, FRAME_MANUAL_KEEP, FRAME_NORMAL,
@@ -12,11 +30,19 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Vec2};
 pub struct TimelineState {
     pub px_per_frame: f32,
     pub offset: usize,
+    /// 上一帧画布的实际宽度（**点**）—— `reveal()` 要用它算"一屏多少帧"。
+    /// 以前 `reveal` 由调用方硬塞一个 900.0，和真实宽度差多少全凭运气。
+    pub 视宽: f32,
+    /// 正在拖底边那条滚动条的柄（**必须锁住**：拖的过程中指针可能离开条区，
+    /// 若不锁就会中途变成"拖动定位"，把播放头拖走）
+    pub 拖条中: bool,
+    /// 起拖时指针相对柄左端的偏移 —— 锁住它才不会一按下去柄就跳到指针下面
+    pub 抓偏移: f32,
 }
 
 impl Default for TimelineState {
     fn default() -> Self {
-        Self { px_per_frame: 0.30, offset: 0 }
+        Self { px_per_frame: 0.30, offset: 0, 视宽: 0.0, 拖条中: false, 抓偏移: 0.0 }
     }
 }
 
@@ -26,6 +52,9 @@ pub struct TimelineAction {
     pub toggle_segment: Option<usize>,
     pub hovered: Option<usize>,
 }
+
+/// 时间轴画布的高度 —— `app.rs` 拿它算下方面板的默认尺寸。
+pub const 画布高: f32 = 186.0;
 
 /// 一套随主题切换的配色
 struct Palette {
@@ -93,7 +122,7 @@ pub fn show(
     // ⚠️ 宽度夹到 ≥1：面板被拖到极窄时 available_width 可能为 0 或负，
     //    会连锁生成负尺寸 Rect / 超大 cols
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(ui.available_width().max(1.0), 186.0),
+        Vec2::new(ui.available_width().max(1.0), 画布高),
         Sense::click_and_drag(),
     );
     let p = ui.painter_at(rect);
@@ -107,7 +136,6 @@ pub fn show(
 
     // ── 缩放：**只有 Alt + 滚轮**才缩放，以鼠标位置为锚点 ──
     //
-    // 普通滚轮**不缩放**，直接让给外层 ScrollArea（面板内容整体可滚）。
     // egui 的 ScrollArea 会先消费滚轮，所以这里要在悬停时**主动把事件取回来**：
     // `input_mut` 里清掉 `smooth_scroll_delta`，滚轮就不会再传到 ScrollArea。
     if resp.hovered() && ui.input(|i| i.modifiers.alt) {
@@ -133,11 +161,77 @@ pub fn show(
     let n = a.frames.max(1);
     let max_off = (n as f32 - rect.width() / st.px_per_frame).max(0.0) as usize;
     st.offset = st.offset.min(max_off);
+    st.视宽 = rect.width(); // 给 reveal() 用，别再让调用方猜一屏多宽
     let ppf = st.px_per_frame;
 
-    let fx = |f: f32| rect.left() + (f - st.offset as f32) * ppf;
+    // ── Ctrl+滚轮＝时间面板整体上下滚 ──
+    //
+    // ⚠️ 这一条**没法"让给"外层 ScrollArea**：egui 把 Ctrl+滚轮认成**缩放手势**
+    //    （`InputOptions::zoom_modifier` 默认就是 COMMAND = Ctrl），
+    //    于是它压根不产生 `smooth_scroll_delta` —— 外层注定收不到东西，
+    //    表现就是"Ctrl+滚轮完全没反应"。只能在这里把它换算回点数，
+    //    再用 `scroll_with_delta` 交给外面那个 ScrollArea。
+    //
+    //    倍率→点数：`zoom_factor = exp(dy / 200)`，那个 200 是
+    //    `InputOptions::scroll_zoom_speed`(1/200) 的倒数；符号与滚轮一致
+    //    （滚轮下 = dy 负 = 视图往下走），不用再翻。
+    if resp.hovered() && ui.input(|i| i.modifiers.ctrl) {
+        let 倍 = ui.input(|i| i.zoom_delta());
+        if (倍 - 1.0).abs() > 1e-4 {
+            let 点 = 倍.ln() * 200.0;
+            ui.scroll_with_delta(Vec2::new(0.0, 点));
+        }
+    }
+
+    // ── 普通滚轮＝横向平移 ──
+    //
+    // ⚠️ 这里**必须**自己吃掉，不能再让给外层 ScrollArea。
+    //    让出去的那一版实测就是"滚不动"：这个面板的内容只有一条时间轴，
+    //    外层没有可滚的余量，滚轮落下去什么都不会发生。
+    //    位移按**点**算（与 `ScrollArea` 的口径一致），所以缩放级别越小、
+    //    一格滚轮跨过的帧越多 —— 这正是"一格 = 屏宽的一小截"该有的比例。
+    //
+    // ⚠️ **带修饰键就一律不碰**：Ctrl 归"面板上下滚"（上面那段）、Alt 归缩放，
+    //    只有**光秃秃的滚轮**才是时间轴前进/后退 —— 三种手势各归各的，谁也不抢谁。
+    if resp.hovered() && !ui.input(|i| i.modifiers.alt || i.modifiers.ctrl || i.modifiers.shift) {
+        let 滚 = ui.input_mut(|i| {
+            let d = i.smooth_scroll_delta.y;
+            if d != 0.0 {
+                i.smooth_scroll_delta = Vec2::ZERO;
+            }
+            d
+        });
+        if 滚.abs() > 0.01 {
+            st.offset = (st.offset as f32 - 滚 / ppf).clamp(0.0, max_off as f32) as usize;
+        }
+    }
+
+    // ── 滚动条几何（先算好，交互和绘制都要用）──
+    //
+    // 条区 = 画布**底边**那条 `bar_width` 高的带子。命中判定用"起拖/点击时指针的 y"，
+    // 而不是另开一个 widget（见文件头的说明）。
+    let 样 = ui.spacing().scroll;
+    let 条高 = 样.bar_width;
+    let 条上 = rect.bottom() - 条高;
+    let 轨宽 = rect.width();
+    let 可见帧 = 轨宽 / ppf;
+    // 全片都装得下就没有滚动条，那 10 px 也还给"拖动定位"
+    let 有滚动条 = max_off > 0;
+    let 柄宽 = (轨宽 * (可见帧 / n as f32)).clamp(样.handle_min_length, 轨宽);
+    let 行程 = (轨宽 - 柄宽).max(1.0);
+    let 柄左 = |off: usize| {
+        rect.left() + egui::remap_clamp(off as f32, 0.0..=max_off as f32, 0.0..=行程)
+    };
+    let 反解 = |x: f32| {
+        egui::remap_clamp(x - rect.left(), 0.0..=行程, 0.0..=max_off as f32).round() as usize
+    };
+
+    // ⚠️ 下面所有绘制都用这个**帧初的 offset 快照**，不再读 `st.offset`：
+    //    交互段要写 `st.offset`，闭包若还借着 `st` 就是同时可变+不可变借用。
+    let 原点 = st.offset;
+    let fx = |f: f32| rect.left() + (f - 原点 as f32) * ppf;
     let frame_at = |x: f32| -> usize {
-        st.offset + (((x - rect.left()) / ppf).round().max(0.0) as usize)
+        原点 + (((x - rect.left()) / ppf).round().max(0.0) as usize)
     };
 
     // ── 刻度尺 ──
@@ -152,8 +246,8 @@ pub fn show(
     while sec_px * (step as f32) < 58.0 {
         step += 1;
     }
-    let first_sec = (st.offset as f32 / fps).floor() as usize;
-    let last_sec = ((st.offset as f32 + rect.width() / ppf) / fps).ceil() as usize;
+    let first_sec = (原点 as f32 / fps).floor() as usize;
+    let last_sec = ((原点 as f32 + rect.width() / ppf) / fps).ceil() as usize;
     for s in first_sec..=last_sec {
         let x = fx(s as f32 * fps);
         if x < rect.left() - 1.0 || x > rect.right() + 1.0 {
@@ -185,8 +279,8 @@ pub fn show(
     let cols = (width.ceil() as usize).max(1);
     let mut agg = vec![FRAME_NORMAL; cols];
     for c in 0..cols {
-        let f0 = st.offset + (c as f32 / ppf) as usize;
-        let f1 = st.offset + ((c as f32 + 1.0) / ppf).ceil() as usize;
+        let f0 = 原点 + (c as f32 / ppf) as usize;
+        let f1 = 原点 + ((c as f32 + 1.0) / ppf).ceil() as usize;
         let mut cnt = [0usize; 4];
         // ⚠️ 用 get 取：空分析结果（frames=0）时 states 是空切片，
         //    直接下标会 index out of bounds → 整个界面崩掉
@@ -239,7 +333,7 @@ pub fn show(
     if opt.0 && !a.scores.is_empty() {
         let mut pts: Vec<egui::Pos2> = Vec::new();
         for c in 0..cols.min(1600) {
-            let f = st.offset + (c as f32 * (cols as f32 / cols.min(1600) as f32) / ppf) as usize;
+            let f = 原点 + (c as f32 * (cols as f32 / cols.min(1600) as f32) / ppf) as usize;
             if f >= a.scores.len() {
                 break;
             }
@@ -254,7 +348,7 @@ pub fn show(
     if opt.1 && !a.diffs.is_empty() {
         let mut pts: Vec<egui::Pos2> = Vec::new();
         for c in 0..cols.min(1600) {
-            let f = st.offset + (c as f32 * (cols as f32 / cols.min(1600) as f32) / ppf) as usize;
+            let f = 原点 + (c as f32 * (cols as f32 / cols.min(1600) as f32) / ppf) as usize;
             if f >= a.diffs.len() {
                 break;
             }
@@ -267,16 +361,45 @@ pub fn show(
         }
     }
 
-    // ── 交互：定位 / 右键改写 ──
-    // 左键：定位 / 拖动播放头。
+    // ── 交互：定位 / 滚屏 / 右键改写 ──
+    //
+    // 分流规则只有一条：**起拖/点击时指针的 y 落在底边 10 px 内 = 滚动条**，
+    // 其余都是定位。用一个 widget 干两件事，是为了绕开"两个 widget 抢命中"
+    // （见文件头）—— 那版实测拖不动。
+    //
     // ⚠️ 右键不在这里处理 —— 早先用 `resp.secondary_clicked()` 在这里做翻转是错的：
     // `Response::clicked()` 只对主键为真，右键点根本进不了这个分支，
     // 于是"右键翻转"失效，而右键拖动还会被当成拖动去 seek。右键统一交给下面的 context_menu。
-    if let Some(pos) = resp.interact_pointer_pos() {
-        if resp.dragged() || resp.clicked() {
-            act.seek = Some(frame_at(pos.x).min(n - 1));
+    let 在条上 = |y: f32| 有滚动条 && y >= 条上;
+    if resp.drag_started() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            if 在条上(pos.y) {
+                // 锁住"指针相对柄左端的偏移"：否则一按下去柄就跳到指针下面
+                st.拖条中 = true;
+                st.抓偏移 = pos.x - 柄左(st.offset);
+            }
         }
     }
+    if resp.drag_stopped() {
+        st.拖条中 = false;
+    }
+    if let Some(pos) = resp.interact_pointer_pos() {
+        if st.拖条中 && resp.dragged() {
+            // 拖柄：**只滚视图**
+            st.offset = 反解(pos.x - st.抓偏移);
+        } else if resp.dragged() {
+            act.seek = Some(frame_at(pos.x).min(n - 1));
+        } else if resp.clicked() {
+            if 在条上(pos.y) {
+                // 单击轨道：柄**中心**落到点击处（与 egui 的滚动条一致）
+                st.offset = 反解(pos.x - 柄宽 * 0.5);
+            } else {
+                act.seek = Some(frame_at(pos.x).min(n - 1));
+            }
+        }
+    }
+    // ⚠️ 这里**不改鼠标光标**：条区只有底边 10 px，指针扫过就变手型会很吵；
+    //    而且悬停浮层也依赖指针不换形状（这条规矩在数值框那边也踩过一次）。
     if resp.hovered() {
         if let Some(pos) = resp.hover_pos() {
             let f = frame_at(pos.x).min(n - 1);
@@ -292,17 +415,21 @@ pub fn show(
                 }
                 None => String::new(),
             };
-            let text = crate::ui_text::悬停_帧信息(
-                f,
-                (sec as usize) / 60,
-                (sec as usize) % 60,
-                ((sec.fract()) * 100.0) as usize,
-                sc,
-                df,
-                crate::engine::state_name(
-                    a.states.get(f).copied().unwrap_or(FRAME_NORMAL),
-                ),
-            );
+            let text = if 在条上(pos.y) {
+                crate::ui_text::时间轴_滚动条提示.to_owned()
+            } else {
+                crate::ui_text::悬停_帧信息(
+                    f,
+                    (sec as usize) / 60,
+                    (sec as usize) % 60,
+                    ((sec.fract()) * 100.0) as usize,
+                    sc,
+                    df,
+                    crate::engine::state_name(
+                        a.states.get(f).copied().unwrap_or(FRAME_NORMAL),
+                    ),
+                )
+            };
             resp.clone().on_hover_text(format!("{}{}", text, hud_line));
         }
     }
@@ -359,8 +486,77 @@ pub fn show(
         egui::StrokeKind::Inside,
     );
 
+    // ── 水平滚动条（浮在画布底边）──────────────────────────
+    //
+    // ① 位置：**浮着**（`egui::ScrollArea` 里那条也是浮的），不额外占一行 ——
+    //    否则下方面板要高 14 px。
+    // ② 样式：宽度/圆角/配色/透明度/出现时机**整套读 `ScrollStyle` + `WidgetVisuals`**，
+    //    不自己定颜色。这样它就是同一件东西：闲置透明、指针进画布才淡出，
+    //    停在它上面时从 2 px 长到 10 px。
+    // ③ 它**不注册自己的 widget** —— 交互在上面那段里按"指针 y 是否落在底边"分流。
+    if 有滚动条 {
+        let 悬停条 = resp.hovered()
+            && resp.hover_pos().is_some_and(|q| q.y >= 条上)
+            || st.拖条中;
+        let 悬停区 = resp.hovered() || 悬停条;
+        let 条id = resp.id.with("滚动条");
+        let 悬停条_t = ui.ctx().animate_bool_responsive(条id.with("条热"), 悬停条);
+        let 悬停区_t = ui.ctx().animate_bool_responsive(条id.with("区热"), 悬停区);
+        let 出现 = ui.ctx().animate_bool_responsive(条id.with("出现"), true);
+
+        let 粗 = (出现 * egui::lerp(样.floating_width..=样.bar_width, 悬停条_t)).max(0.0);
+        let 槽 = Rect::from_min_max(
+            egui::pos2(rect.left(), 条上 + (条高 - 粗)),
+            egui::pos2(rect.right(), 条上 + 条高),
+        );
+
+        // 配色与 `ScrollArea` 同源
+        let 视 = ui.visuals();
+        let 件 = if resp.is_pointer_button_down_on() && st.拖条中 {
+            &视.widgets.active
+        } else if 悬停条 {
+            &视.widgets.hovered
+        } else {
+            &视.widgets.inactive
+        };
+        let 柄色 = if 样.foreground_color { 件.fg_stroke.color } else { 件.bg_fill };
+        let 圆角 = 件.corner_radius;
+        let 底基色 = 视.extreme_bg_color;
+        let (柄透明, 底透明) = if 样.floating {
+            (
+                if 悬停条 {
+                    样.interact_handle_opacity
+                } else {
+                    egui::lerp(样.dormant_handle_opacity..=样.active_handle_opacity, 悬停区_t)
+                },
+                if 悬停条 {
+                    样.interact_background_opacity
+                } else if 悬停区 {
+                    样.active_background_opacity
+                } else {
+                    样.dormant_background_opacity
+                },
+            )
+        } else {
+            (1.0, 1.0)
+        };
+
+        // ⚠️ 柄的位置要用**本帧交互之后**的 `st.offset`（拖的时候要跟手），
+        //    不能用上面那个绘制快照。
+        let 柄 = Rect::from_min_size(
+            egui::pos2(柄左(st.offset), 槽.top()),
+            Vec2::new(柄宽, 槽.height()),
+        );
+        let 条p = ui.painter_at(Rect::from_min_max(
+            egui::pos2(rect.left(), 条上),
+            egui::pos2(rect.right(), rect.bottom()),
+        ));
+        条p.rect_filled(槽, 圆角, 底基色.gamma_multiply(底透明));
+        条p.rect_filled(柄, 圆角, 柄色.gamma_multiply(柄透明));
+    }
+
     // 图元统计（自检用）
-    crate::selftest::note_shapes(cols + a.segments.len() * 2 + 4);
+    crate::selftest::note_shapes(cols + a.segments.len() * 2 + 6);
     act
 }
 
@@ -371,9 +567,20 @@ fn it_seek(ui: &mut egui::Ui, act: &mut TimelineAction, f: usize) {
     }
 }
 
-/// 把时间轴可视范围拉到包含某帧
-pub fn reveal(st: &mut TimelineState, frame: usize, width: f32) {
-    let visible = width / st.px_per_frame;
+/// 把时间轴可视范围拉到包含某帧（只在**播放头真的动过**的时候调，见下）。
+///
+/// ⚠️ **不能每帧无条件调。** 这一条是血亏换来的：
+///    调用方原来在 `hotkeys()` 末尾每帧调一次 `reveal(cur)`，而 `cur` 停在 0、
+///    用户刚把视图滚到别处（`offset > 0`）——于是下一帧判定"0 不在可视区"，
+///    反手把 `offset` 拉回 0。表现就是**滚了立刻弹回去，看起来"滚不动"**。
+///    现在只在"播放中 / 按了 ←→ End / 段表定位"这些**播放头被主动移动**的帧才调。
+///
+/// 一屏多少帧用 `st.视宽`（`show()` 每帧写入的真实画布宽度），不再由调用方塞常数。
+pub fn reveal(st: &mut TimelineState, frame: usize) {
+    if st.视宽 <= 0.0 {
+        return;
+    }
+    let visible = st.视宽 / st.px_per_frame;
     if (frame as f32) < st.offset as f32 || (frame as f32) > st.offset as f32 + visible {
         st.offset = (frame as f32 - visible * 0.4).max(0.0) as usize;
     }

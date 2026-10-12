@@ -43,7 +43,10 @@ impl 面板 {
             面板::参数 => 280.0,
             面板::预览 => 330.0,
             面板::操作 => 300.0,
-            面板::时间 => 232.0,
+            // ⚠️ 时间面板 = 面板头 + 工具条 + 画布。画布高度的真源在
+            //    `timeline.rs::画布高`，别在这里写死数字 —— 两边对不上会被压出
+            //    一条没用的竖向滚动条。水平滚动条是**浮**在画布底边上的，不占行高。
+            面板::时间 => 46.0 + crate::timeline::画布高,
         }
     }
 
@@ -160,8 +163,9 @@ pub struct App {
 
     // ── 浮窗 ──
     show_selftest: bool,
-    show_about: bool,
-    show_modal: bool,
+    /// 「关于」三个窗各自的开合（索引同 `ui_text::帮助_条目`）。
+    /// ⚠️ 是**三个独立窗**，不是"一个窗切换页" —— 用户明确要求别共用。
+    show_about: [bool; 3],
     show_picker: bool,
     picker_dir: std::path::PathBuf,
     picker_sel: Option<std::path::PathBuf>,
@@ -339,8 +343,7 @@ impl App {
             // `ZT_NOSELFTEST=1` 则连"不通过也不弹"（抓屏/自动化用）。
             // `ZT_SELFTEST=1` 强制弹出（调试自检本身用）。
             show_selftest: std::env::var("ZT_SELFTEST").is_ok(),
-            show_about: false,
-            show_modal: false,
+            show_about: [false; 3],
             show_picker: false,
             picker_dir: std::env::current_dir().unwrap_or_else(|_| ".".into()),
             picker_sel: None,
@@ -408,28 +411,19 @@ impl App {
         }
     }
 
-    fn start(&mut self) {
-        {
-            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            s.result = None;
-            s.log.clear();
-        }
-        self.analysis = None;
-        self.cur = 0;
-        // 模拟数据没有真实视频可比对，不需要按需预览器
-        self.previewer = None;
-        self.live = None;
-        self.video = None;
-        engine::sim::spawn(self.shared.clone(), 2400, 60.0, self.cfg(60.0));
-        self.selftest.mark("后台线程 + 进度回传", "已有任务运行");
-    }
+    // ⚠️ **没有"模拟分析"了。** 原来这里有个 `start()`，用 `engine::sim` 造 2400 帧
+    //    假数据铺满界面，菜单里叫「模拟分析」。它唯一的用处是"开箱就能看 UI 形态"，
+    //    代价是让人分不清界面上那些色块到底是真分析还是假的 —— 已整条删除
+    //    （菜单项、`engine::sim` 模块、`--dump` 的兜底都一起清了）。
+    //    现在**没素材就是空的**：要看数据，必须真的打开一个视频。
 
     fn start_real(&mut self, path: &str) {
         let ff = match engine::decode::resolve_ffmpeg("") {
             Some(p) => p,
             None => {
+                // 没有 ffmpeg 就到此为止 —— 早先会退回模拟数据，等于"假装分析成功"，
+                // 用户接着按导出才发现根本没有片子可编。宁可停在这一条红字上。
                 engine::push_log(&self.shared, T::日志_未找到ffmpeg);
-                self.start();
                 return;
             }
         };
@@ -804,16 +798,16 @@ impl App {
         }
         self.ffmpeg_tick(ctx);
 
-        // 开箱**不自动加载任何素材**：要么用户拖文件 / 用菜单打开，
-        // 要么是显式的 --open / --dump（自检需要跑一次分析来点亮能力项）。
+        // 开箱**不自动加载任何素材**：要么用户拖文件 / 用菜单打开，要么是显式的 `--open`。
+        //
+        // ⚠️ `--dump` 单独出现（没跟 `--open`）现在**什么都不会发生** —— 以前它会去跑
+        //    模拟数据。要看时间轴/曲线那几项自检，得写全：`--dump --open <视频>`。
         if self.frames_drawn == 1
             && self.analysis.is_none()
             && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running
-            && (self.dump || self.open_path.is_some())
         {
-            match self.open_path.clone() {
-                Some(p) => self.start_real(&p),
-                None => self.start(),
+            if let Some(p) = self.open_path.clone() {
+                self.start_real(&p);
             }
         }
 
@@ -900,15 +894,9 @@ impl App {
                         self.show_picker = true;
                         ui.close();
                     }
-                    crate::theme::内部分隔线(ui);
-                    if ui
-                        .button(T::文件_模拟分析)
-                        .on_hover_text(T::文件_模拟分析_提示)
-                        .clicked()
-                    {
-                        self.start();
-                        ui.close();
-                    }
+                    // ⚠️ 「模拟分析」（`engine::sim` 造的假数据）**已删除** ——
+                    //    它只用来撑 UI 形态，却让人分不清"这个界面到底能不能干活"。
+                    //    现在**没素材就是空的**，要看数据必须真的打开一个视频。
                     crate::theme::内部分隔线(ui);
                     if ui.button(T::文件_退出).clicked() {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -977,14 +965,13 @@ impl App {
                     .response
                     .on_hover_text(T::布局_说明);
                 });
+                // 帮助：三项各开**自己那一个**窗（索引与 `帮助_条目` 一一对应）。
                 ui.menu_button(T::菜单_帮助, |ui| {
-                    if ui.button(T::帮助_关于).clicked() {
-                        self.show_about = true;
-                        ui.close();
-                    }
-                    if ui.button(T::帮助_模态示例).clicked() {
-                        self.show_modal = true;
-                        ui.close();
+                    for (i, 名) in T::帮助_条目.iter().enumerate() {
+                        if ui.button(*名).clicked() {
+                            self.show_about[i] = true;
+                            ui.close();
+                        }
                     }
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1782,6 +1769,7 @@ impl App {
             };
             self.selftest.mark("时间轴色块绘制", "按像素列聚合");
             self.selftest.mark("分数/帧差曲线叠加", "");
+            self.selftest.mark("时间轴水平滚动条", "只滚视图 / 不改播放头");
             if act.hovered.is_some() {
                 self.selftest.mark("悬停提示 on_hover_text", "查看帧信息");
             }
@@ -2003,7 +1991,7 @@ impl App {
             });
         if let Some(f) = seek {
             self.cur = f;
-            timeline::reveal(&mut self.timeline, f, 900.0);
+            timeline::reveal(&mut self.timeline, f);
         }
         if let Some(i) = toggle {
             self.toggle_segment(i);
@@ -2041,24 +2029,43 @@ impl App {
             .default_pos(egui::pos2(430.0, 90.0))
             .default_size(egui::vec2(480.0, 540.0))
             .show(ctx, |ui| self.selftest.show(ui));
-        self.selftest.mark("浮窗 Window", "自检 / 关于 / 选择器");
+        self.selftest.mark("浮窗 Window", "自检 / 关于×3 / 文件选择器");
 
-        egui::Window::new(T::关于_窗口标题)
-            .open(&mut self.show_about)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-            .show(ctx, |ui| {
-                ui.heading(T::关于_标题);
-                ui.label(T::关于_副标题);
-                crate::theme::内部分隔线(ui);
-                for line in T::关于_要点 {
-                    ui.label(*line);
-                }
-                crate::theme::内部分隔线(ui);
-                ui.label(T::关于_版本("0.36.2", "0.36.2"));
-                ui.label(T::关于_字体(crate::theme::字体来源()));
-            });
+        // ── 关于：**三个独立窗**，都要能拖 ──
+        //
+        // ⚠️ 两条硬规矩：
+        //   ① **不要 `anchor()`**。`Area` 每帧都会按锚点重设 `left_top_pos`
+        //      （`area.rs` 里 `if let Some((anchor, offset)) = anchor { set_left_top_pos(..) }`），
+        //      结果就是"拖了立刻弹回去"。要定位请用 `default_pos` ——
+        //      它只在第一次生效，之后位置由 egui 记住，拖动才留得住。
+        //   ② 页内容里**只能**用 `theme::内部分隔线` 画横线：`Window` 是 `Area`，
+        //      第一趟是"测量趟"，`max_rect` 是整屏，照它铺线会把窗撑成整屏宽
+        //      （菜单那条 bug 就是这么来的，见 `theme::内部分隔线` 的 `is_sizing_pass`）。
+        for i in 0..T::帮助_条目.len() {
+            if !self.show_about[i] {
+                continue;
+            }
+            let mut 开 = true;
+            egui::Window::new(T::帮助_条目[i])
+                .open(&mut 开)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(560.0)
+                .default_pos(关于窗默认位(i))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(420.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| match i {
+                            0 => 关于_本喵页(ui),
+                            1 => 关于_字体页(ui),
+                            _ => 关于_许可页(ui),
+                        });
+                });
+            if !开 {
+                self.show_about[i] = false;
+            }
+        }
 
         if self.show_picker {
             let mut open = true;
@@ -2137,62 +2144,26 @@ impl App {
             self.show_picker = open;
         }
 
-        if self.show_modal {
-            let screen = ctx.content_rect();
-            ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Background,
-                egui::Id::new("modal_veil"),
-            ))
-            .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(90));
-
-            egui::Window::new(T::导出确认_窗口标题)
-                .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
-                .show(ctx, |ui| {
-                    ui.label(T::导出确认_正文);
-                    ui.add_space(4.0);
-                    // 摘要里报「硬件 · 格式」而不是某个固定的 ffmpeg 编码器名 ——
-                    // 真正的 `-c:v` 要等探测到源视频编码家族才定得下来
-                    // （格式选了「跟随源视频」时它是跟着源走的）。
-                    let 硬 = engine::export::编码硬件表
-                        .get(self.编码硬件)
-                        .map(|h| h.显示名())
-                        .unwrap_or_default();
-                    let 格 = engine::export::编码格式表
-                        .get(self.编码格式)
-                        .map(|f| f.名称())
-                        .unwrap_or("跟随源视频");
-                    ui.label(T::导出确认_摘要(
-                        &format!("{硬} / {格}"),
-                        if self.keyframe_copy { T::导出确认_开 } else { T::导出确认_关 },
-                        &self.out_name,
-                    ));
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(T::导出确认_确认).clicked() {
-                            self.show_modal = false;
-                            self.开始导出();
-                        }
-                        if ui.button(T::导出确认_取消).clicked() {
-                            self.show_modal = false;
-                        }
-                    });
-                    self.selftest.mark("模态对话框 Modal", "遮罩 + 居中窗口");
-                });
-        }
+        // ⚠️ 「确认导出」模态框**已删除**。它的入口本来就只有 帮助 → 对话框
+        //    （一个演示），导出按钮一直是直接开跑的 —— 于是它就是一块**够不到的死代码**，
+        //    顺带把自检项「模态对话框 Modal」也去掉了（见 `selftest.rs`）。
+        //    真要在导出前加一道确认，别复活这块，直接在按钮那里接一个弹窗。
 
         // 导出结果浮窗（成功/失败都弹 —— 用户需要知道写到哪了）
+        //
+        // ⚠️ 同样**不用 `anchor`**（那会让它拖不动，见上面「关于」那段）。用 `default_pos`
+        //    给一个居中偏上的初始位置即可，之后位置由 egui 记住。
         if let Some(报告) = self.export_report.clone() {
             let mut 开 = true;
-            egui::Window::new(T::导出确认_窗口标题)
+            egui::Window::new(T::导出结果_窗口标题)
                 .collapsible(false)
-                .resizable(false)
-                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                .resizable(true)
+                .default_width(520.0)
+                .default_pos(egui::pos2(610.0, 430.0))
                 .show(ctx, |ui| {
                     ui.label(报告);
                     ui.add_space(8.0);
-                    if ui.button(T::导出确认_确认).clicked() {
+                    if ui.button(T::导出结果_确定).clicked() {
                         开 = false;
                     }
                 });
@@ -2219,18 +2190,12 @@ impl App {
                 self.selftest.mark("浅色/深色主题切换", "自检自动触发");
             }
             10 => {
-                self.show_modal = true;
-            }
-            16 => {
-                self.show_modal = false;
-            }
-            20 => {
                 self.tab = 1;
             }
-            30 => {
+            16 => {
                 self.tab = 2;
             }
-            36 => {
+            22 => {
                 self.tab = 0;
             }
             _ => {}
@@ -2272,12 +2237,19 @@ impl App {
         if left || right || home || end || space || ctrl_o {
             self.selftest.mark("快捷键", "空格/←/→/Home/End/Ctrl+O");
         }
-        let n = self.analysis.as_ref().map(|a| a.frames).unwrap_or(2400).max(1);
+        // ⚠️ 没有分析结果时是 1 而不是"某个假帧数" —— 这里的兜底值以前是 2400，
+        //    那正是模拟分析的帧数；模拟分析删掉后它就是个凭空的数字。
+        let n = self.analysis.as_ref().map(|a| a.frames).unwrap_or(1).max(1);
+        // 只有"播放头**被这些操作移动了**"才跟随；否则不动视图 ——
+        // 每帧无条件 follow 会让手动滚屏立刻弹回去（见 timeline.rs::reveal）。
+        let mut 跟随 = false;
         if left {
             self.cur = self.cur.saturating_sub(1);
+            跟随 = true;
         }
         if right {
             self.cur = (self.cur + 1).min(n - 1);
+            跟随 = true;
         }
         if home {
             self.cur = 0;
@@ -2285,14 +2257,18 @@ impl App {
         }
         if end {
             self.cur = n - 1;
+            跟随 = true;
         }
         if self.playing {
             let dt = ctx.input(|i| i.stable_dt);
             let step = (dt * 60.0).max(1.0) as usize;
             self.cur = (self.cur + step) % n;
+            跟随 = true;
             ctx.request_repaint();
         }
-        timeline::reveal(&mut self.timeline, self.cur, 900.0);
+        if 跟随 {
+            timeline::reveal(&mut self.timeline, self.cur);
+        }
     }
 
     fn handle_dropped(&mut self, ctx: &egui::Context) {
@@ -2604,7 +2580,9 @@ impl App {
         .max_size(上限);
         // 返回值只用来确认绘制成功；**不读它的宽高**（见上方文档）。
         let 区 = panel.show(ui, |ui| self.面板体(ui, p));
-        self.面板焦点(ui.ctx(), p, 区.response.rect);
+        // ⚠️ 传**根层**（面板所在的那一层），别另开一层 —— 见 `面板焦点` 的说明。
+        let 根层 = ui.layer_id();
+        self.面板焦点(ui.ctx(), p, 区.response.rect, 根层);
     }
 
     /// 面板焦点：**事后命中判定** + 给聚焦面板描一圈 `#00A1D6`。
@@ -2619,7 +2597,13 @@ impl App {
     ///
     /// ⚠️ 必须在**面板内容画完之后**调用：拖拽分界线时指针在缝隙上，
     ///    那时矩形还未定，提前判定会把焦点给错的面板。
-    fn 面板焦点(&mut self, ctx: &egui::Context, p: 面板, 区: egui::Rect) {
+    fn 面板焦点(
+        &mut self,
+        ctx: &egui::Context,
+        p: 面板,
+        区: egui::Rect,
+        根层: egui::LayerId,
+    ) {
         // 这一帧有没有发生点击、点在哪
         let 点 = ctx.input(|i| {
             if i.pointer.any_click() {
@@ -2629,7 +2613,27 @@ impl App {
             }
         });
         if let Some(pt) = 点 {
-            if 区.contains(pt) {
+            // ⚠️ **光判"点在不在面板矩形里"不够**：浮窗 / 菜单 / 下拉是**盖在面板上面**的，
+            //    点它们的时候指针**同样落在下面那个面板的矩形里** ⇒ 会把焦点判给面板。
+            //    表现就是用户报的"点子窗口会穿透触发下面的焦点"。
+            //
+            //    `Context::layer_id_at()` 只认**可交互的 `Area`**（浮窗 / 菜单 / 下拉），
+            //    返回 `None` 才说明这一下真的打到了面板那一层上。
+            //    （tooltip 是不可交互的，会被它忽略 —— 那正好：tooltip 本来就不该挡点击。）
+            let 顶层 = ctx.layer_id_at(pt);
+            // ⚠️ **不能用 `is_some()`**：根 `Ui`（也就是面板所在的那一层）自己
+            //    就是一个 `Area`（Background），`layer_id_at` 对面板上的点击
+            //    照样返回 `Some(根层)`。得比的是"顶层**是不是**根层"：
+            //    顶层不是根层（浮窗 / 菜单 / 下拉）才算打在浮层上。
+            let 打在浮层上 = 顶层.is_some() && 顶层 != Some(根层);
+            // 调试入口：ZT_FOCUS=1 打印焦点判定的每一步（只读，不改行为）
+            if std::env::var("ZT_FOCUS").is_ok() {
+                eprintln!(
+                    "[焦点] pt={pt:?} 顶层={顶层:?} 根层={根层:?} 区={区:?} 含={}",
+                    区.contains(pt)
+                );
+            }
+            if !打在浮层上 && 区.contains(pt) {
                 // 直接覆盖 —— 这就是"焦点同时只有 1 个"的实现。
                 self.焦点面板 = Some(p);
             }
@@ -2638,12 +2642,21 @@ impl App {
         // 只有聚焦的那个面板描边。用 `StrokeKind::Inside` 让它画在面板自己的
         // 矩形**以内**，不去碰面板之间那条 4px 黑缝（那是停靠分隔条的地盘，
         // 覆盖上去会让人以为分界线被选中了）。
+        //
+        // ★★ **必须画进「根层」，不能另开一层、也不能用 `Foreground`。**（两个 bug 的教训）
+        //
+        //   · `Order::Foreground` 是**弹层的地盘**（菜单/下拉/tooltip），
+        //     这圈框又是在面板画完之后才补的 ⇒ 会**压在弹出来的菜单上面**。
+        //   · 改成 `Order::Middle` 只解决了一半：`Window`（浮窗）**也是 Middle**，
+        //     而同一 `Order` 里不同 layer 的先后是**按 layer id 的哈希排的**，
+        //     不按"谁后创建"——于是框还是会随机压在某几个浮窗上面
+        //     （用户第二次报的"边框压在子窗口"就是这个）。
+        //
+        //   正解：**画进面板自己那一层**（根 `Ui` 的 layer）。同一层内按**绘制先后**
+        //   排序，这一步在所有面板之后 ⇒ 框稳稳盖在面板内容上、又稳稳待在
+        //   所有 `Area`（浮窗/菜单/提示）之下。
         if self.焦点面板 == Some(p) {
-            ctx.layer_painter(egui::LayerId::new(
-                egui::Order::Foreground,
-                egui::Id::new(("面板焦点框", p.序号())),
-            ))
-            .rect_stroke(
+            ctx.layer_painter(根层).rect_stroke(
                 区,
                 0.0,
                 egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
@@ -2688,7 +2701,8 @@ impl App {
                     self.面板体(ui, p)
                 });
                 // 中央面板同样要参与焦点竞争（它在屏幕上最大，点它最自然）
-                self.面板焦点(ui.ctx(), p, 区.response.rect);
+                let 根层 = ui.layer_id();
+                self.面板焦点(ui.ctx(), p, 区.response.rect, 根层);
             }
         }
     }
@@ -2722,6 +2736,15 @@ impl App {
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
+        // 调试入口：ZT_FOCUS=1 时每帧打印指针的点击/位置（只读，不改行为）
+        if std::env::var("ZT_FOCUS").is_ok() {
+            let (ac, ip, lp) = ctx.input(|i| {
+                (i.pointer.any_click(), i.pointer.interact_pos(), i.pointer.latest_pos())
+            });
+            if ac {
+                eprintln!("[帧] any_click={ac} interact_pos={ip:?} latest_pos={lp:?}");
+            }
+        }
 
         // ── 自检：**只在有项不通过时**才自动弹窗 ──
         //
@@ -2951,4 +2974,80 @@ impl eframe::App for App {
         // 不透明 —— 绝不再跟桌面混合。
         visuals.panel_fill.to_normalized_gamma_f32()
     }
+}
+
+// ══════════════════════════ 「关于」三页的正文 ══════════════════════════
+//
+// 都是纯绘制，不碰 `self` —— 所以放成自由函数，别塞进 `impl App` 里占篇幅。
+// ⚠️ 换行/分段一律走 `ui.label` 一行一条：别往 label 里塞 `\n`
+//    （egui 的 Label 默认不换行，多行要靠 `RichText` + `Label::wrap` 或多次 label）。
+
+fn 关于_本喵页(ui: &mut egui::Ui) {
+    use crate::ui_text as T;
+    ui.label(egui::RichText::new(T::关于_本喵_标题).size(19.0).strong());
+    ui.label(T::关于_本喵_副标题);
+    ui.add_space(6.0);
+    crate::theme::内部分隔线(ui);
+    for 行 in T::关于_本喵_要点 {
+        ui.label(*行);
+    }
+    ui.add_space(6.0);
+    crate::theme::内部分隔线(ui);
+    ui.label(T::关于_本喵_署名);
+    ui.hyperlink_to(
+        "liemark/arknight-auto-editing",
+        "https://github.com/liemark/arknight-auto-editing",
+    );
+    ui.add_space(6.0);
+    crate::theme::内部分隔线(ui);
+    ui.label(format!("暂停喵 · beta1 · v{}", env!("CARGO_PKG_VERSION")));
+    ui.label(T::关于_版本("0.36.2", "0.36.2"));
+}
+
+fn 关于_字体页(ui: &mut egui::Ui) {
+    use crate::ui_text as T;
+    ui.label(
+        egui::RichText::new(format!("当前实际使用：{}", crate::theme::字体来源())).strong(),
+    );
+    ui.add_space(6.0);
+    crate::theme::内部分隔线(ui);
+    for 行 in T::关于_字体_要点 {
+        ui.label(*行);
+    }
+}
+
+fn 关于_许可页(ui: &mut egui::Ui) {
+    use crate::ui_text as T;
+    ui.label(T::关于_许可_开头);
+    ui.add_space(3.0);
+    // 可选中：许可证原文是给人复制走的，不能只能看
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(T::LICENSE_原文).monospace().size(11.0),
+        )
+        .selectable(true),
+    );
+    ui.add_space(8.0);
+    crate::theme::内部分隔线(ui);
+    ui.label(T::关于_许可_第三方);
+    ui.add_space(3.0);
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(T::第三方声明_原文).monospace().size(11.0),
+        )
+        .selectable(true),
+    );
+}
+
+/// 「关于」三个窗的**初始**位置（只生效一次，之后由 egui 记住用户拖到哪了）。
+///
+/// ⚠️ 用 `default_pos` 而**不是** `anchor`：`Area` 每帧都按锚点重设位置，
+///    锚定过的窗根本拖不动（拖完下一帧就弹回去）。三个错开一点，
+///    同时开三个也不会完全叠在一起。
+fn 关于窗默认位(i: usize) -> egui::Pos2 {
+    // 错开得**比窗宽的一半还多**：窗默认 560 pt 宽，只错 60 pt 的话三个窗几乎全叠住，
+    // 用户得自己一个个拖开才知道有三个。对角排开一眼就见得到。
+    const 位: [(f32, f32); 3] = [(170.0, 110.0), (390.0, 230.0), (610.0, 350.0)];
+    let (x, y) = 位[i.min(位.len() - 1)];
+    egui::pos2(x, y)
 }

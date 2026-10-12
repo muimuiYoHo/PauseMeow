@@ -55,7 +55,6 @@ impl SelfTest {
             ("布局", "底部面板 TopBottomPanel"),
             ("布局", "中央面板 CentralPanel"),
             ("布局", "浮窗 Window"),
-            ("布局", "模态对话框 Modal"),
             ("布局", "网格 Grid"),
             ("布局", "滚动区 ScrollArea"),
             ("自绘交互", "时间轴色块绘制"),

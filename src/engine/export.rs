@@ -11,17 +11,32 @@
 //!   3) 逐帧管道写入器（兜底，我们暂时不做）
 //! ```
 //!
-//! ## 音频：**完整复用 Python 版的方法**（这是本模块存在的首要理由）
+//! ## ★ 音频（以及其他一切非视频的东西）：**复制流，绝不自动重压**
 //!
-//! Python 版踩出的三条硬结论，全部照搬：
+//! 产品口径（用户原话）：「除了工具改的视频，其他东西应该复制流，不要自动压」。
 //!
-//! 1. **滤镜图里音频分支必须永远存在**。`concat=n=N:v=1:a=0` 在分支多时
-//!    只吐极少帧（实测 100 个单帧分支只出 2 帧）。要丢音频也得用
-//!    `anullsink` 把它吃掉，只是不 `-map [outa]` 而已。
-//! 2. **源没有音频时用 `anullsrc` 补一路静音**（`-f lavfi -i anullsrc=...`），
-//!    此时音频是输入 1，索引要跟着变（`audio_idx = 1`）。
+//! 视频之所以必须重编，只是因为**要删帧**（滤镜 `trim` 要求解码）；
+//! 音频从头到尾只是**被切段再拼回去**，没有任何理由重新压一遍 ——
+//! 重压会白掉一代音质、白丢一次体积、还白等一次编码。
+//!
+//! 所以音频走 `剪音频`：逐区间 `-ss/-t + -c:a copy` 抽片段 → `concat -c copy`
+//! 拼成整条 → 与无声视频 `-c copy` 混流。**全链路零重编码。**
+//! 只有当源音频的编解码/容器组合真装不进目标容器时（例如 Opus 塞进老版本 MP4），
+//! 才回退到 `剪音频_重编`（AAC 192k）—— 能复制就复制，不能才压，并且**明说原因**。
+//!
+//! 界面上的「保留音频」开关只决定「音频要不要 **进成品**」，不再决定「要不要压」。
+//!
+//! ## 音频不再进滤镜图（推翻 Python 版的老经验，实测见 `导出一块` 注释）
+//!
+//! Python 版留下的两条结论，现在**只对「回退到重编」那条路**还成立：
+//!
+//! 1. ~~滤镜图里音频分支必须永远存在~~ —— 老经验说 `concat=n=N:v=1:a=0`
+//!    在分支多时只吐极少帧（100 个单帧分支只出 2 帧）。**在本机 ffmpeg 7.1 上
+//!    复测不成立**：60 个 10 帧区间输出恰好 600 帧。而「补一条音频分支 + `anullsink`」
+//!    反倒会让 ffmpeg 收尾抛断言、返回非 0 退出码。⇒ 视频遍直接 `a=0`。
+//! 2. **源没有音频时用 `anullsrc` 补一路静音** —— 只在 `剪音频_重编`（兜底）里还需要。
 //! 3. **绝不能用 `-shortest` 收尾**。AAC 按包对齐，音频会比视频短零点几秒，
-//!    `-shortest` 会把尾部视频帧砍掉。
+//!    `-shortest` 会把尾部视频帧砍掉。**混流那一步同样不能加**。
 //!
 //! 另外 Python 版还踩了「区间一多，音频滤镜图会慢到几十分钟」，
 //! 所以那边有 `_MAX_RANGES_PER_CHUNK = 200` 的分组。我们这里同样分组。
@@ -33,6 +48,9 @@
 //! * Python 侧有 GPU 能力探测（qsv/amf/videotoolbox）；我们只暴露
 //!   **编码硬件 {CPU, GPU} × 编码格式 {跟随源, H.264, H.265} + 容器**，
 //!   真正的 `-c:v` 靠 `ffmpeg -encoders` 实测过滤 —— 没有就沿回退链降级。
+//! * ★ **Python 侧音频是重编码的**（滤镜 `atrim` 走一遍 → `-c:a aac`，直通路径
+//!   也重新压成 AAC 192k）。我们**不沿用这一条**：音频改走复制流，理由见上。
+//!   这是本模块与 Python 版**唯一一处有意的行为分歧**。
 
 use crate::engine::{push_log, Shared, FRAME_AUTO_DEL, FRAME_MANUAL_DEL};
 use std::io::{BufRead, BufReader};
@@ -311,9 +329,12 @@ pub fn 有音频(ffmpeg: &str, 视频: &str) -> bool {
 ///
 /// ## 参数含义（与 Python 版 `_write_filter_script` 完全一致）
 ///
-/// * `带音频` —— **滤镜图里是否画音频分支**。永远为 true，见模块头结论 ①。
+/// * `带音频` —— **滤镜图里是否画音频分支**。视频遍恒为 `false`
+///   （音频已改走复制流，见模块头）；只有兜底的 `剪音频_重编` 会传 `true`。
 /// * `音频输入序号` —— 0 = 用源里的音频；1 = 用补进来的 `anullsrc` 静音。
-/// * `音频落地` —— 是否把 `[outa]` 真正 map 进输出。false 时接 `anullsink`。
+/// * `音频落地` —— 是否把 `[outa]` 真正 map 进输出。`false` 时接 `anullsink`
+///   —— ⚠️ 这条路现在**只有兜底重编会走到**，而且实测会让 ffmpeg 收尾抛断言；
+///   视频遍已经不用它了。
 /// * `只音频` —— **只画音频分支**（直通路径单独剪音频时用）。
 ///   直通第 ③ 步只 `-map [outa]`，如果这里还画了 `[0:v]trim`+`concat v=1`，
 ///   `[outv]` 就没人接 → ffmpeg 报
@@ -533,7 +554,11 @@ fn 跑(ffmpeg: &str, 参数: &[String], sh: &Arc<Mutex<Shared>>, 总帧: usize) 
     }
 }
 
-/// 单遍滤镜导出一个分块。
+/// 单遍滤镜导出一个分块 —— **只出画面**。
+///
+/// 音频不在这里落地（进 `anullsink`），因为音频统一在编码完成后单独走
+/// 「复制流」剪接再混流（见 `剪音频` / `混流`）。这样音频一次都不会被重压，
+/// 而且多块拼接时也不会出现「只有最后一块有音频」的问题。
 fn 导出一块(
     sh: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
@@ -541,33 +566,26 @@ fn 导出一块(
     块区间: &[(usize, usize)],
     脚本: &Path,
     输出: &Path,
-    源有音频: bool,
-    要音频: bool,
-    落音频: bool,
     编名: &str,
     源码率_kbps: Option<u32>,
 ) -> Result<(), String> {
-    // 结论 ②：滤镜图里的音频分支永远存在；不要音频就用 anullsrc 补静音。
-    let 带音频 = true;
-    let 音频序号 = if 源有音频 { 0 } else { 1 };
-    写滤镜脚本(脚本, 块区间, 参.fps, 带音频, 音频序号, 落音频 && 源有音频 && 要音频)
+    // **这一遍只出画面**：滤镜图里根本不画音频分支（`a=0`）。
+    // 音频统一等编码结束后单独走「复制流」剪接再混流（见 `剪音频` / `混流`）。
+    //
+    // ⚠️ 旧代码在这里画一条音频分支再拿 `anullsink` 吃掉，理由是
+    //    「`concat=n=N:v=1:a=0` 在分支多时只吐极少帧」（Python 版的老经验）。
+    //    **实测在本机 ffmpeg 7.1 上不成立**：60 个 10 帧区间、纯视频 concat
+    //    输出恰好 600 帧，分毫不差。反倒是 `anullsink` 那条路会让 ffmpeg
+    //    收尾时抛 `Assertion best_input >= 0 failed` 并**返回非 0 退出码**
+    //    （产物其实是完整的，但工具按失败处理会把文件删掉）。
+    //    两头一权衡：干脆不出音频分支，也不再需要补 `anullsrc` 输入。
+    写滤镜脚本(脚本, 块区间, 参.fps, false, 0, false)
         .map_err(|e| format!("写滤镜脚本失败：{e}"))?;
 
-    // ── 输入侧 ──
-    // 硬解（可选）→ 主输入 → **源无音频时补一路 anullsrc 静音**。
-    // 结论 ②：滤镜图里的音频分支永远存在，源没音频就必须补一路输入，
-    // 否则 `[1:a]` 找不到流，ffmpeg 直接报错。
+    // ── 输入侧：只有主输入一路 ──
     let mut a: Vec<String> = 输入硬解参数(参.硬解 && 参.硬件().是硬件());
     a.push("-i".to_owned());
     a.push(参.视频.clone());
-    if !源有音频 {
-        a.extend([
-            "-f".to_owned(),
-            "lavfi".to_owned(),
-            "-i".to_owned(),
-            "anullsrc=channel_layout=stereo:sample_rate=48000".to_owned(),
-        ]);
-    }
 
     a.extend([
         "-filter_complex_script".to_owned(),
@@ -575,23 +593,292 @@ fn 导出一块(
         "-map".to_owned(),
         "[outv]".to_owned(),
     ]);
-    if 落音频 && 源有音频 && 要音频 {
-        a.extend(["-map", "[outa]"].map(String::from));
-    }
     a.extend(编码参数(编名, 源码率_kbps));
-    if 落音频 && 源有音频 && 要音频 {
-        // 音频统一转 AAC 192k —— 浏览器/剪辑软件/`-c copy` 二次拼接都认。
-        // ⚠️ 结论 ③：**不加 `-shortest`**，否则尾帧会被音频长度吃掉。
-        a.extend(["-c:a", "aac", "-b:a", "192k"].map(String::from));
-    } else {
-        a.extend(["-an"].map(String::from));
-    }
+    // 视频遍一律 `-an`：音频稍后**单独**剪、单独混流（全链路 `-c:a copy`）。
+    a.extend(["-an"].map(String::from));
     a.extend(["-progress", "pipe:1"].map(String::from));
     a.extend(参.容器().附加.iter().map(|s| s.to_string()));
     a.push(输出.to_string_lossy().into_owned());
 
     let 总帧: usize = 块区间.iter().map(|(s, e)| e - s).sum();
     跑(ffmpeg, &a, sh, 总帧)
+}
+
+// ══════════════════════════ 音频：复制流（默认） ══════════════════════════
+
+/// 音频中间容器。**必须挑一个什么编解码都能装的**：源音频可能是
+/// aac / opus / ac3 / flac / pcm…，`.mka`（Matroska 音频）全都能装，
+/// 而 `.m4a` 只认 AAC 一族 —— 用错了会在抽第一段时就报错。
+const 音频中间容器: &str = "mka";
+
+/// 音频**复制流**剪接：逐区间 `-c:a copy` 抽片段 → `concat -c copy` 拼成整条。
+///
+/// 这是「除了工具改的视频，其他东西一律复制流」的落地点。
+///
+/// ⚠️ 三条要点：
+/// 1. **`-ss` 要放两次**：`-ss (目标−预跑)` 在 `-i` **之前**（输入 seek，便宜），
+///    再补一个 `-ss 预跑` 在 `-i` **之后**（输出 seek，精确）。
+///
+///    只放输入 seek 是**错的**：实测每段会多带约 **2.09 s** —— 因为 `-c:a copy`
+///    的输入 seek 只能落到解复用器给的最近 seek 点上（本素材的粒度就是 ~2.1 s），
+///    到达目标之前那一段**不会**被丢掉，于是 16 段累计多出 24 s 音频，
+///    成品容器时长比视频长 24 s（实测 30:50.5 vs 30:26.7）。
+///    只放输出 seek 是准的（实测 8.000 s 分毫不差），但它必须从文件头读起
+///    逐包丢弃，实测每段 0.22 s —— 区间一多就顶不住。
+///    两个一起用：输入 seek 负责「便宜」，输出 seek 负责「把多带的丢掉」。
+///    实测 `-ss 1500 -t 8` 组合后 **8.000 s / 0.07 s**，两边都拿满。
+/// 2. 用 `-t <时长>` 而**不是** `-to <绝对秒>`：`-ss` 已经把时间轴挪过了，
+///    `-to` 的语义跟着变，`-t` 没有歧义。
+/// 3. **只 `-map 0:a:0`**：与混流端 `-map 1:a:0` 对应。本工具界面没有音轨选择，
+///    多带会让 concat 输出的流数对不上。
+///
+/// 收尾还有一道**自检**（见 `容器时长秒`）：拼好的音频时长与「保留区间应有总长」
+/// 差超过 0.5 s 就报错退回重编 —— 静音轨听不出来，只能靠量。
+///
+/// 返回 `Err(原因)` 表示复制流这条路走不通（编码器/容器不兼容等），
+/// 由 `剪音频` 回退到 AAC 重编 —— **能复制就复制，不能才压**。
+fn 音频复制流剪接(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    目录: &Path,
+    暂: &str,
+) -> Result<PathBuf, String> {
+    let 共 = 参.区间.len();
+    let mut 片段: Vec<PathBuf> = Vec::with_capacity(共);
+    for (i, (s, e)) in 参.区间.iter().enumerate() {
+        if let Ok(mut g) = sh.lock() {
+            g.stage = crate::ui_text::阶段_导出剪音频(i + 1, 共);
+        }
+        let 时长 = (*e - *s) as f64 / 参.fps as f64;
+        if 时长 <= 0.0 {
+            continue;
+        }
+        let 起 = *s as f64 / 参.fps as f64;
+        // 输入 seek 提前量：要盖过解复用器的 seek 粒度（本素材实测 ~2.1 s）。
+        // 提前量本身不花钱（输入 seek 是常数开销），给足一点更稳。
+        let 预跑 = 起.min(10.0);
+        let p = 目录.join(format!("{暂}.zca{i:04}.{音频中间容器}"));
+        跑(
+            ffmpeg,
+            &[
+                "-ss".into(),
+                format!("{:.6}", 起 - 预跑),
+                "-i".into(),
+                参.视频.clone(),
+                // ★ 输出 seek：把输入 seek 多带进来的那段丢掉。少了这一行，
+                //   每段会多出约 2.1 s（见函数头第 1 条）。
+                "-ss".into(),
+                format!("{预跑:.6}"),
+                "-t".into(),
+                format!("{时长:.6}"),
+                "-vn".into(),
+                "-map".into(),
+                "0:a:0".into(),
+                "-c:a".into(),
+                "copy".into(),
+                p.to_string_lossy().into_owned(),
+            ],
+            sh,
+            1,
+        )?;
+        片段.push(p);
+    }
+    if 片段.is_empty() {
+        return Err("没有可剪的音频区间".into());
+    }
+    // 期望总长 = 保留区间应有的音频秒数（自检基准）
+    let 期望时长: f64 = 参.区间.iter().map(|(s, e)| (*e - *s) as f64 / 参.fps as f64).sum();
+    // 只有一段就不用 concat 了（常见于短素材）
+    if 片段.len() == 1 {
+        let 单 = 片段.remove(0);
+        核时长(ffmpeg, &单, 期望时长)?;
+        return Ok(单);
+    }
+
+    let mut 行 = String::new();
+    for p in &片段 {
+        行.push_str(&format!(
+            "file '{}'\n",
+            p.to_string_lossy().replace('\'', "'\\''")
+        ));
+    }
+    let 列表 = 目录.join(format!("{暂}.zcal.txt"));
+    std::fs::write(&列表, 行).map_err(|e| format!("写音频列表失败：{e}"))?;
+    let 全 = 目录.join(format!("{暂}.zca.{音频中间容器}"));
+    let r = 跑(
+        ffmpeg,
+        &[
+            "-f".into(),
+            "concat".into(),
+            "-safe".into(),
+            "0".into(),
+            "-i".into(),
+            列表.to_string_lossy().into_owned(),
+            "-c".into(),
+            "copy".into(),
+            全.to_string_lossy().into_owned(),
+        ],
+        sh,
+        1,
+    );
+    let _ = std::fs::remove_file(&列表);
+    for p in &片段 {
+        let _ = std::fs::remove_file(p);
+    }
+    r?;
+    核时长(ffmpeg, &全, 期望时长)?;
+    Ok(全)
+}
+
+/// 探一个媒体文件的**容器时长**（秒）。只读头部、不解码 —— 一次约 50 ms。
+///
+/// ffmpeg 在「没有指定输出」时会返回非 0 退出码，但信息都在 stderr 里，
+/// 所以这里不看退出码，只看 `Duration: HH:MM:SS.ss` 那一行。
+fn 容器时长秒(ffmpeg: &str, p: &Path) -> Option<f64> {
+    let out = Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-i"])
+        .arg(p)
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stderr);
+    let i = s.find("Duration:")?;
+    let 时刻 = s[i + "Duration:".len()..].split(',').next()?.trim();
+    let v: Vec<f64> = 时刻
+        .split(':')
+        .filter_map(|x| x.trim().parse().ok())
+        .collect();
+    if v.len() != 3 {
+        return None;
+    }
+    Some(v[0] * 3600.0 + v[1] * 60.0 + v[2])
+}
+
+/// 复制流剪接的**自检**：音频总长跟「保留区间应有的总长」对不上就报错。
+///
+/// 为什么非要有这一步：音轨可能是**纯静音**（本仓库的测试素材就是），
+/// 时长错了耳朵听不出来、波形也看不出来，只能靠量。
+/// 对不上就返回 Err，让 `剪音频` 退回 AAC 重编（那条路是采样精确的）。
+fn 核时长(ffmpeg: &str, p: &Path, 期望: f64) -> Result<(), String> {
+    let Some(实) = 容器时长秒(ffmpeg, p) else {
+        return Ok(()); // 探不到就别拦着，宁可放过
+    };
+    if (实 - 期望).abs() > 0.5 {
+        return Err(format!(
+            "复制流剪接后音频 {实:.2}s，与保留区间应有的 {期望:.2}s 差 {:.2}s（>0.5s）",
+            实 - 期望
+        ));
+    }
+    Ok(())
+}
+
+/// 音频**重编**剪接（**只用作出错兜底**）：`atrim` 逐区间切 → concat → AAC 192k。
+///
+/// 这就是改造前的默认行为，现在只在 `音频复制流剪接` 失败时才走。
+/// 保留它是为了「宁可压一下也别导不出来」—— 但那不该是常态，所以调用方会打日志。
+fn 剪音频_重编(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    目录: &Path,
+    暂: &str,
+) -> Result<PathBuf, String> {
+    let 脚本 = 目录.join(format!("{暂}.zaud.txt"));
+    // ⚠️ 必须用「只音频」脚本：这一步只 `-map [outa]`，
+    //    若脚本里还画了视频分支，`concat` 的 `[outv]` 没人接 →
+    //    `Filter concat has an unconnected output`（实测踩过，整段直通白跑）。
+    写滤镜脚本_只音频(&脚本, &参.区间, 参.fps, 0)
+        .map_err(|e| format!("写音频脚本失败：{e}"))?;
+    let 音频 = 目录.join(format!("{暂}.zaud.m4a"));
+    let r = 跑(
+        ffmpeg,
+        &[
+            "-i".into(),
+            参.视频.clone(),
+            "-filter_complex_script".into(),
+            脚本.to_string_lossy().into_owned(),
+            "-map".into(),
+            "[outa]".into(),
+            "-c:a".into(),
+            "aac".into(),
+            "-b:a".into(),
+            "192k".into(),
+            音频.to_string_lossy().into_owned(),
+        ],
+        sh,
+        1,
+    );
+    let _ = std::fs::remove_file(&脚本);
+    r?;
+    Ok(音频)
+}
+
+/// 剪出整条音频：**先试复制流，不行才重编**。
+///
+/// 返回 `(音频文件, 是否走了复制流)`；`是否复制流` 只用来写日志与结果说明。
+fn 剪音频(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    目录: &Path,
+    暂: &str,
+) -> Result<(PathBuf, bool), String> {
+    match 音频复制流剪接(sh, ffmpeg, 参, 目录, 暂) {
+        Ok(p) => {
+            push_log(sh, crate::ui_text::日志_音频复制流.to_owned());
+            Ok((p, true))
+        }
+        Err(e) => {
+            push_log(sh, crate::ui_text::日志_音频复制流回退(e));
+            // 复制流会在半路留下残片，重编前先扫干净（同一个 `暂` 前缀）
+            for i in 0..参.区间.len() {
+                let _ = std::fs::remove_file(目录.join(format!("{暂}.zca{i:04}.{音频中间容器}")));
+            }
+            let _ = std::fs::remove_file(目录.join(format!("{暂}.zca.{音频中间容器}")));
+            剪音频_重编(sh, ffmpeg, 参, 目录, 暂).map(|p| (p, false))
+        }
+    }
+}
+
+/// 把「视频（无声） + 音频」合成最终产物。**两端都是 `-c copy`。**
+///
+/// `音频 = None`（源本来就没音频，或用户关了「保留音频」）时直接把视频搬过去，
+/// 同样**不重编**。跨盘时 `rename` 会失败，退化成复制。
+fn 混流(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    视频: &Path,
+    音频: Option<&Path>,
+) -> Result<(), String> {
+    let Some(音) = 音频 else {
+        if 视频 != 参.输出 {
+            if std::fs::rename(视频, &参.输出).is_err() {
+                std::fs::copy(视频, &参.输出).map_err(|e| format!("搬运视频失败：{e}"))?;
+            }
+        }
+        return Ok(());
+    };
+    if let Ok(mut g) = sh.lock() {
+        g.stage = crate::ui_text::阶段_导出混流.into();
+    }
+    let mut a: Vec<String> = vec![
+        "-i".into(),
+        视频.to_string_lossy().into_owned(),
+        "-i".into(),
+        音.to_string_lossy().into_owned(),
+        "-map".into(),
+        "0:v:0".into(),
+        "-map".into(),
+        "1:a:0".into(),
+        // ★ 视频在编码那一步已经压完了、音频从头到尾没动过 —— 这里只做封装。
+        // ⚠️ 结论 ③：**不加 `-shortest`**，否则尾帧会被音频长度吃掉。
+        "-c".into(),
+        "copy".into(),
+    ];
+    a.extend(参.容器().附加.iter().map(|s| s.to_string()));
+    a.push(参.输出.to_string_lossy().into_owned());
+    跑(ffmpeg, &a, sh, 1)
 }
 
 // ══════════════════════════ 主入口 ══════════════════════════
@@ -663,14 +950,23 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     if 参.区间.is_empty() {
         return 失败(crate::ui_text::导出失败_无保留区间.into());
     }
+    // ★ 进度归零 —— 分析刚跑完时 `progress` 还是 1.0，导出前几个阶段
+    //   （查关键帧、读源参数）又没有进度可报，于是进度条会**顶着 100% 干半天活**。
+    //   实测采集日志里第一条导出进度就是 `检查关键帧是否对齐… · 100.0%`，
+    //   在曲线图上表现为导出曲线从 100 掉到 0 的假竖线。
+    if let Ok(mut g) = sh.lock() {
+        g.progress = 0.0;
+    }
     let 总帧: usize = 参.区间.iter().map(|(s, e)| e - s).sum();
 
     // ── 临时文件全部放在输出文件旁边（exe 侧），绝不碰 %TEMP% ──
-    let 目录 = 参
-        .输出
-        .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(|| PathBuf::from("."));
+    let 目录 = 绝对路径(
+        &参
+            .输出
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from(".")),
+    );
     if !目录.exists() {
         if let Err(e) = std::fs::create_dir_all(&目录) {
             return 失败(format!("无法创建输出目录：{e}"));
@@ -738,8 +1034,12 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         push_log(sh, crate::ui_text::日志_编码器不可用(期望名, 实际名));
     }
 
+    let 暂 = 暂名(&参.输出);
     let 块数 = 参.区间.len().div_ceil(每块区间上限).max(1);
     let 每块 = 参.区间.len().div_ceil(块数);
+    // 视频遍的产物一律落「无声」中间文件 —— 音频要单独走复制流，最后才混流，
+    // 所以**没有任何一块能直接写最终输出**（否则音频会被后一步的混流覆盖掉）。
+    let 无声 = 目录.join(format!("{暂}.zv.mkv"));
     let mut 产物: Vec<PathBuf> = Vec::new();
 
     for g in 0..块数 {
@@ -751,31 +1051,17 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         let 块 = &参.区间[起..止];
         if let Ok(mut gg) = sh.lock() {
             gg.stage = crate::ui_text::阶段_导出编码块(g + 1, 块数);
-            gg.progress = g as f32 / 块数 as f32;
+            gg.progress = g as f32 / 块数 as f32 * 0.9;
         }
 
-        let 最后一块 = 止 >= 参.区间.len();
-        // 中间块先落临时文件；最后一块直接写最终输出。
-        let 目标: PathBuf = if 最后一块 {
-            参.输出.clone()
+        let 目标: PathBuf = if 块数 == 1 {
+            无声.clone()
         } else {
-            目录.join(format!("{}.part{:02}.mkv", 暂名(&参.输出), g))
+            目录.join(format!("{暂}.part{g:02}.mkv"))
         };
-        let 脚本 = 目录.join(format!("{}.zf{:02}.txt", 暂名(&参.输出), g));
+        let 脚本 = 目录.join(format!("{暂}.zf{g:02}.txt"));
 
-        let r = 导出一块(
-            sh,
-            ffmpeg,
-            参,
-            块,
-            &脚本,
-            &目标,
-            源有音频,
-            参.要音频,
-            最后一块,
-            实际名,
-            源.码率_kbps,
-        );
+        let r = 导出一块(sh, ffmpeg, 参, 块, &脚本, &目标, 实际名, 源.码率_kbps);
         // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
         let _ = std::fs::remove_file(&脚本);
 
@@ -786,18 +1072,18 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
             let _ = std::fs::remove_file(&目标);
             return 失败(e);
         }
-        if !最后一块 {
+        if 块数 > 1 {
             产物.push(目标);
         }
     }
 
     // ── ③ 多块拼接（`-c copy`，块内已经是同编码参数，copy 无损）──
-    if !产物.is_empty() {
+    if 块数 > 1 {
         let mut 行 = String::new();
         for p in &产物 {
             行.push_str(&format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''")));
         }
-        let 列表 = 目录.join(format!("{}.zlist.txt", 暂名(&参.输出)));
+        let 列表 = 目录.join(format!("{暂}.zvlist.txt"));
         if let Err(e) = std::fs::write(&列表, 行) {
             return 失败(format!("写拼接列表失败：{e}"));
         }
@@ -812,7 +1098,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
                 列表.to_string_lossy().into_owned(),
                 "-c".into(),
                 "copy".into(),
-                参.输出.to_string_lossy().into_owned(),
+                无声.to_string_lossy().into_owned(),
             ],
             sh,
             1,
@@ -826,6 +1112,26 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         }
     }
 
+    // ── ④ 音频：**复制流**剪接（不重压），失败才回退 AAC；再与无声视频混流 ──
+    let mut 音频: Option<PathBuf> = None;
+    if 源有音频 {
+        match 剪音频(sh, ffmpeg, 参, &目录, &暂) {
+            Ok((p, _)) => 音频 = Some(p),
+            Err(e) => {
+                let _ = std::fs::remove_file(&无声);
+                return 失败(e);
+            }
+        }
+    }
+    let 混流结果 = 混流(sh, ffmpeg, 参, &无声, 音频.as_deref());
+    let _ = std::fs::remove_file(&无声);
+    if let Some(p) = &音频 {
+        let _ = std::fs::remove_file(p);
+    }
+    if let Err(e) = 混流结果 {
+        return 失败(e);
+    }
+
     if !参.输出.exists() {
         return 失败(crate::ui_text::导出失败_无产出.into());
     }
@@ -836,6 +1142,26 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         实际编码器: 实际名.to_owned(),
         直通: false,
     }
+}
+
+/// 把相对路径钉成绝对路径。
+///
+/// ⚠️ **concat 列表里的路径必须绝对**：ffmpeg 的 concat demuxer 会把列表里的
+/// 相对路径按「**列表文件所在目录**」再解析一次。而列表本身就放在 `目录` 里，
+/// 于是 `tools\x.mkv` 被解析成 `tools\tools\x.mkv`，报
+/// `Impossible to open '...'` + `Error opening input file` ——
+/// 症状长得像"文件不存在"，其实是路径被套了两层（2026-10-11 实测踩到，
+/// 触发条件是 `--out` 给了相对/仅文件名的路径）。
+///
+/// 顺手也修掉「`--out` 只有文件名时 `parent()` 返回空串」这个边界：
+/// 空串 join 出来还是相对路径，`create_dir_all("")` 也会失败。
+fn 绝对路径(p: &Path) -> PathBuf {
+    if p.is_absolute() {
+        return p.to_path_buf();
+    }
+    std::env::current_dir()
+        .map(|c| c.join(p))
+        .unwrap_or_else(|_| p.to_path_buf())
 }
 
 /// 临时名（不含扩展名）。
@@ -883,15 +1209,16 @@ fn 编码器可用(ffmpeg: &str, 名: &str) -> bool {
 
 // ══════════════════════════ 关键帧无损直通 ══════════════════════════
 
-/// 逐区间 `-c copy` 抽片段 → concat 拼起来 → 单独剪音频再混流。
-///
-/// 完全照抄 Python 版 `_copy_one_range` / `_concat_parts` / `_mux_audio_for_ranges`：
+/// 逐区间 `-c copy` 抽片段 → concat → 音频复制流剪接 → 混流。**全程零重编码。**
 ///
 /// 1. 每区间一条 `-ss/-to -c copy -an`（**不带 `-avoid_negative_ts`** ——
 ///    加了它每段 PTS 都从 0 起，concat 反而对不齐；Python 版实测过）
 /// 2. `-f concat -c copy` 拼视频
-/// 3. 音频单独走 `atrim + concat` 出 `.m4a`，最后 `-c copy` 混流
+/// 3. 音频走 `剪音频`（**先试复制流**，不行才回退 AAC 重编），最后 `-c copy` 混流
 ///    （**不用 `-shortest`**，见模块头结论 ③）
+///
+/// 旧版这一步的音频是 `atrim + concat` → 恒定重编 AAC 192k；现在默认也走复制流，
+/// 于是「关键帧直通」这条路径终于是**真正意义上的无损**（视频与音频都没动过）。
 fn 直通导出(
     sh: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
@@ -934,7 +1261,7 @@ fn 直通导出(
     }
 
     // ② concat 拼视频
-    let 无声 = 目录.join(format!("{}.znov.mp4", 暂));
+    let 无声 = 目录.join(format!("{}.znov.mkv", 暂));
     let mut 行 = String::new();
     for p in &片段 {
         行.push_str(&format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''")));
@@ -964,72 +1291,25 @@ fn 直通导出(
     r?;
 
     if !源有音频 {
-        let _ = std::fs::rename(&无声, &参.输出);
+        let r = 混流(sh, ffmpeg, 参, &无声, None);
+        let _ = std::fs::remove_file(&无声);
+        r?;
         return Ok("copy (无音频)".into());
     }
 
-    // ③ 音频：atrim + concat 出整条音频
-    if let Ok(mut g) = sh.lock() {
-        g.stage = crate::ui_text::阶段_导出剪音频.into();
-        g.progress = 0.6;
-    }
-    let 脚本 = 目录.join(format!("{}.zaud.txt", 暂));
-    // ⚠️ 必须用「只音频」脚本：这一步只 `-map [outa]`，
-    //    若脚本里还画了视频分支，`concat` 的 `[outv]` 没人接 →
-    //    `Filter concat has an unconnected output`（实测踩过，整段直通白跑）。
-    写滤镜脚本_只音频(&脚本, &参.区间, 参.fps, 0)
-        .map_err(|e| format!("写音频脚本失败：{e}"))?;
-    let 音频 = 目录.join(format!("{}.zaud.m4a", 暂));
-    let r = 跑(
-        ffmpeg,
-        &[
-            "-hide_banner".into(),
-            "-loglevel".into(),
-            "error".into(),
-            "-nostats".into(),
-            "-nostdin".into(),
-            "-i".into(),
-            参.视频.clone(),
-            "-filter_complex_script".into(),
-            脚本.to_string_lossy().into_owned(),
-            "-map".into(),
-            "[outa]".into(),
-            "-c:a".into(),
-            "aac".into(),
-            "-b:a".into(),
-            "192k".into(),
-            音频.to_string_lossy().into_owned(),
-        ],
-        sh,
-        1,
-    );
-    let _ = std::fs::remove_file(&脚本);
-    r?;
+    // ③ 音频：**复制流**剪接（不行才回退 AAC 重编）
+    let (音频, 复制流) = 剪音频(sh, ffmpeg, 参, 目录, &暂)?;
 
-    // ④ 混流（不用 -shortest）
-    if let Ok(mut g) = sh.lock() {
-        g.stage = crate::ui_text::阶段_导出混流.into();
-        g.progress = 0.9;
-    }
-    let mut a: Vec<String> = vec![
-        "-i".into(),
-        无声.to_string_lossy().into_owned(),
-        "-i".into(),
-        音频.to_string_lossy().into_owned(),
-        "-map".into(),
-        "0:v:0".into(),
-        "-map".into(),
-        "1:a:0".into(),
-        "-c".into(),
-        "copy".into(),
-    ];
-    a.extend(参.容器().附加.iter().map(|s| s.to_string()));
-    a.push(参.输出.to_string_lossy().into_owned());
-    let r = 跑(ffmpeg, &a, sh, 1);
+    // ④ 混流（不用 -shortest；两端都是 `-c copy`）
+    let r = 混流(sh, ffmpeg, 参, &无声, Some(&音频));
     let _ = std::fs::remove_file(&无声);
     let _ = std::fs::remove_file(&音频);
     r?;
-    Ok("copy (音频重编)".into())
+    Ok(if 复制流 {
+        "copy (音视频全复制)".into()
+    } else {
+        "copy (视频复制 / 音频重编)".into()
+    })
 }
 
 // ══════════════════════════ 从 Analysis 算保留区间 ══════════════════════════

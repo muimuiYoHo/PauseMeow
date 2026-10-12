@@ -18,7 +18,8 @@ pub mod ffmpeg_setup;
 pub mod hud;
 pub mod hw;
 pub mod preview;
-pub mod sim;
+// ⚠️ `sim`（造 2400 帧假数据的"模拟分析"）**已删除** —— 它让界面上分不清
+//    哪些色块是真分析出来的。现在没有素材就是空的，要数据必须真打开一个视频。
 
 use std::sync::{Arc, Mutex};
 use std::thread;

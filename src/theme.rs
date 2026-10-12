@@ -55,11 +55,11 @@ use std::sync::OnceLock;
 // 因为汉字字体普遍不带箭头/方框/emoji）：
 //   ZT_FONT=C:/Windows/Fonts/msyh.ttc  ./zanting-miao.exe
 
-/// 实际用上的字体（给「关于」显示）
+/// 实际用上的字体描述（运行时探测，见 [`安装字体`]）—— 「关于字体」浮窗读它。
 static 来源: OnceLock<String> = OnceLock::new();
 
 pub fn 字体来源() -> &'static str {
-    来源.get().map(|s| s.as_str()).unwrap_or("未初始化")
+    来源.get().map(|s| s.as_str()).unwrap_or("（还没初始化）")
 }
 
 pub fn 安装字体(ctx: &egui::Context) -> String {
@@ -471,7 +471,20 @@ pub fn 内部分隔线(ui: &mut egui::Ui) {
     //    完整内容矩形，横线才能从最左铺到最右。
     let 全 = ui.max_rect();
     let 高 = 分内线粗细;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(全.width(), 高), egui::Sense::hover());
+
+    // ★ **测量趟必须报 0 宽，而且不画。**
+    //
+    // 菜单/下拉这类弹层是 `Area`：它**第一趟是"测量趟"**，此时 Ui 的 `max_rect`
+    // 是**整屏**。照 `max_rect` 铺一条线，弹层就被撑成整屏宽 ——
+    // 用户看到的"顶部菜单怎么这么长"就是这个。
+    // （egui 自带的 `Separator` 也是这么躲的：`if ui.is_sizing_pass() { Vec2::ZERO }`。）
+    //
+    // 面板里没有测量趟，所以这一条对面板毫无影响。
+    let 宽 = if ui.is_sizing_pass() { 0.0 } else { 全.width() };
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(宽, 高), egui::Sense::hover());
+    if 宽 <= 0.0 {
+        return;
+    }
     // 起点也拉回这一层的左边，避免 horizontal 布局里被"当前位置"带偏
     let 线 = egui::Rect::from_min_size(
         egui::pos2(全.left(), rect.center().y - 高 * 0.5),
