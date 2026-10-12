@@ -196,10 +196,12 @@ pub const 分析硬件表: [分析硬件; 2] = [
 //   然后**静默回退软解**并把片子解完 —— 逐字节验证：cuda / nvdec / 软解
 //   三者输出 md5 **完全相同**。也就是说**在本机上，选 CUDA 等价于选 CPU**。
 //
-//   但仍然保留，理由：
-//   ① 回退是「本机 + 本 ffmpeg 版本」的行为，换机器 / 换 ffmpeg 可能真的走硬件；
-//   ② 选了没生效时日志会明写「CUDA 硬解我没做，本次按 CPU 跑」，不留黑；
-//   ③ 保留着将来不用重新做 UI。
+//   ⚠️ **2026-10-12 更新**：上面那轮实测的结论**有方法论缺陷** —— 当时没给
+//   `-hwaccel_output_format cuda`，帧以**全尺寸 1080p**回内存才缩放，
+//   所谓「硬解更慢」是这 33× 的多余 PCIe 流量造成的，不是硬解本身。
+//   补上 output_format + `scale_cuda` 后，第 1 遍**快 21%** ⇒ CUDA 档已实装
+//   （见 `解析_cuda` / `帧差滤镜_CUDA`）。
+//   ⚠️ 但「cuda/nvdec 和软解一样快 ⇒ 先怀疑静默回退」这条**仍然有效**。
 //
 //   唯一真能用的硬解是 `d3d11va`（即 `GPU` 档），而它**慢 3.2 倍** —— 因为要裁
 //   右上角那块 360×150 就必须把整帧从显存搬回内存
@@ -227,11 +229,9 @@ impl 分析硬件 {
         match self {
             Self::CPU => 拼("CPU", 紧凑cpu()),
             Self::GPU => 拼("GPU", 紧凑gpu()),
-            // ⚠️ 本机实测会**静默回退软解**（cuvidCreateDecoder 失败），
-            //    所以直接写「我没做」（用户 2026-10-11 定的口径）——
-            //    不写"暂不可用"，后者暗示换台机器就能用，
-            //    实测是这台机器 + 这个 ffmpeg 的行为。
-            Self::CUDA => "CUDA · 我没做".to_owned(),
+            // 2026-10-12 起**真的做了**（此前是「我没做」）：
+            // 第 1 遍（帧差）走「解码 + 缩放全程留在显存」，第 2 遍留 CPU。
+            Self::CUDA => 拼("CUDA", 紧凑gpu()),
             // 两块硬件的型号都塞进按钮太长了（132px 塞不下），
             // 型号写在下面这段说明里（点开下拉就看得见）。
             Self::混合 => "混合 · CPU+GPU".to_owned(),
@@ -255,10 +255,16 @@ impl 分析硬件 {
   本工具的解码**不是**瓶颈（见「混合」那条里的耗时拆分），硬解往往看不到收益"
                 .to_owned(),
             Self::CUDA => "\
-用 CUDA 解码
-· **我没做**：这条路径实测走不通（本机 ffmpeg 的 cuvidCreateDecoder 失败后
-  会静默回退软解），现在选它等于按 CPU 跑
-· 保留这一档是为了以后接上，不用重新改界面"
+用 CUDA 跑第 1 遍（帧差）
+
+· 做法：解码输出留在显存，用 `scale_cuda` 缩到 400×225，
+  只把缩完的小帧传回内存（90 KB/帧，而不是整帧 3 MB）
+· 第 2 遍（NCC）**不受影响**，它是另一个下拉的事
+
+⚠️ 2026-10-12 实测：**单独跑第 1 遍快 21%**（41007 → 32377 ms / 900 秒素材），
+   但**端到端反而慢**（CPU 47.6/53.2 s vs CUDA 60.8/61.2 s）——
+   真实流水线里两遍并行抢 CPU，显存往返 + 同步 + nv12→gray 转换把收益吃了回去。
+   **所以现在还别开它**，留着等换机器 / 换 ffmpeg 再试。"
                 .to_owned(),
             Self::混合 => {
                 let c = 紧凑cpu();
@@ -364,6 +370,16 @@ pub fn 默认线程() -> usize {
 pub struct 解码方案 {
     /// 追加在 `-i` **之前**的参数（`-hwaccel d3d11va` 之类），没有就是空
     pub 参数: Vec<String>,
+    /// **第 2 遍**的输入参数覆盖（`None` = 与第 1 遍相同）。
+    ///
+    /// CUDA 档必须用它：第 1 遍要 `-hwaccel_output_format cuda` 把帧留在显存，
+    /// 而第 2 遍要在**原生分辨率**裁 360×150 —— 这个 ffmpeg 没有 `crop_cuda`/`scale_npp`，
+    /// `scale_cuda` 也没有裁剪参数，帧留显存只能整帧下载再裁（实测 **慢 49%**）。
+    pub hud参数: Option<Vec<String>>,
+    /// **第 1 遍**的 `-vf` 覆盖（`None` = 用默认 [`crate::engine::decode::VF_SMALL`]）。
+    ///
+    /// CUDA 档把它换成 `scale_cuda=400:225,hwdownload,format=nv12,format=gray`。
+    pub 帧差滤镜: Option<String>,
     /// 备注（回退原因等），`None` = 就是要的就是它，没什么好说的
     pub 备注: Option<String>,
 }
@@ -397,11 +413,23 @@ impl 方案 {
         matches!(self, Self::混合 { .. })
     }
 
-    /// (第 1 遍参数, 第 2 遍参数)。单档就是同一套给两遍。
+    /// (第 1 遍参数, 第 2 遍参数)。单档时第 2 遍默认与第 1 遍相同，
+    /// 但 `hud参数` 有覆盖时以覆盖为准（CUDA 档就是靠它把第 2 遍留回 CPU）。
     pub fn 两遍参数(&self) -> (Vec<String>, Vec<String>) {
         match self {
-            Self::单(m) => (m.参数.clone(), m.参数.clone()),
+            Self::单(m) => (
+                m.参数.clone(),
+                m.hud参数.clone().unwrap_or_else(|| m.参数.clone()),
+            ),
             Self::混合 { 帧差, hud } => (帧差.参数.clone(), hud.参数.clone()),
+        }
+    }
+
+    /// 第 1 遍要不要换滤镜（`None` = 用默认 `VF_SMALL`）。
+    pub fn 帧差滤镜(&self) -> Option<&str> {
+        match self {
+            Self::单(m) => m.帧差滤镜.as_deref(),
+            Self::混合 { 帧差, .. } => 帧差.帧差滤镜.as_deref(),
         }
     }
 }
@@ -427,33 +455,130 @@ fn 解析单档(档: 分析硬件, ffmpeg: &str, video: &str) -> 解码方案 {
     match 档 {
         分析硬件::CPU | 分析硬件::混合 => 解码方案 {
             参数: Vec::new(),
+            hud参数: None,
+            帧差滤镜: None,
             备注: None,
         },
-        分析硬件::CUDA => 解码方案 {
-            参数: Vec::new(),
-            备注: Some("CUDA 硬解我没做，本次按 CPU 跑".to_owned()),
-        },
+        分析硬件::CUDA => 解析_cuda(ffmpeg, video),
         分析硬件::GPU => {
             if !支持硬解(ffmpeg, "d3d11va") {
                 return 解码方案 {
                     参数: Vec::new(),
+                    hud参数: None,
+                    帧差滤镜: None,
                     备注: Some("这个 ffmpeg 不带 d3d11va，本次按 CPU 跑".to_owned()),
                 };
             }
             let 参 = vec!["-hwaccel".to_owned(), "d3d11va".to_owned()];
-            if 实测一帧(ffmpeg, video, &参) {
+            if 实测一帧(ffmpeg, video, &参, crate::engine::decode::VF_SMALL) {
                 解码方案 {
                     参数: 参,
+                    hud参数: None,
+                    帧差滤镜: None,
                     备注: None,
                 }
             } else {
                 解码方案 {
                     参数: Vec::new(),
+                    hud参数: None,
+                    帧差滤镜: None,
                     备注: Some("D3D11 硬解在这条视频上解不出帧，本次按 CPU 跑".to_owned()),
                 }
             }
         }
     }
+}
+
+/// 第 1 遍在 CUDA 档下用的滤镜链。
+///
+/// 关键：**解码输出必须留在显存**（靠 `-hwaccel_output_format cuda`），
+/// 这样 `scale_cuda` 才接得上，缩完的 400×225 才回内存（90 KB/帧）。
+/// 若不给 `output_format`，ffmpeg 会把**整帧 1080p（3 MB）**搬回内存再缩
+/// —— 这就是 2026-10-11 那轮「硬解更慢」的真正原因（多了 33× 的 PCIe 流量）。
+///
+/// ⚠️ `hwdownload` **只接受 `nv12`**，不接受 `gray`/`yuv420p`
+/// （会报 `Invalid output format … for hwframe download`），
+/// 所以灰度转换只能放在它**之后**，在 400×225 的小帧上做。
+pub const 帧差滤镜_CUDA: &str = "scale_cuda=400:225,hwdownload,format=nv12,format=gray";
+
+/// CUDA 档：**第 1 遍走 GPU，第 2 遍留 CPU**。
+///
+/// ## 为什么只改第 1 遍（2026-10-12 实测，900 秒素材 / 27000 帧）
+///
+/// | 链 | 耗时 |
+/// |---|---|
+/// | 第 1 遍 CPU（`scale=400:225:flags=area`） | 41007 ms |
+/// | **第 1 遍 CUDA（`scale_cuda=400:225`）** | **32377 ms（−21%）** |
+/// | 第 2 遍 CPU（原生裁 360×150） | 20871 ms |
+/// | 第 2 遍配 GPU 解码（帧回内存再裁） | 31012 ms（**+49%**） |
+/// | 第 2 遍配 `-c:v h264_cuvid` | 38076 ms（**+82%**） |
+///
+/// * 收益来源不是「解码」，而是**把缩放搬上 GPU** —— 纯解码只快 9%。
+/// * 第 2 遍要在原生分辨率裁 360×150，而这个 ffmpeg 没有 CUDA 裁剪滤镜，
+///   帧只要经过显存就得多一次整帧往返 ⇒ **必须留 CPU**。
+///
+/// ## 三道关，任何一关不过就回退 CPU 并写明原因
+fn 解析_cuda(ffmpeg: &str, video: &str) -> 解码方案 {
+    let 回退 = |为什么: &str| 解码方案 {
+        参数: Vec::new(),
+        hud参数: None,
+        帧差滤镜: None,
+        备注: Some(format!("{为什么}，本次按 CPU 跑")),
+    };
+    if !支持硬解(ffmpeg, "cuda") {
+        return 回退("这个 ffmpeg 不带 cuda 硬解");
+    }
+    if !支持滤镜(ffmpeg, "scale_cuda") || !支持滤镜(ffmpeg, "hwdownload") {
+        // 用户自备的 ffmpeg 常常没编 `--enable-cuda-nvcc`
+        return 回退("这个 ffmpeg 没编 CUDA 滤镜（要 scale_cuda + hwdownload）");
+    }
+    let 参 = vec![
+        "-hwaccel".to_owned(),
+        "cuda".to_owned(),
+        "-hwaccel_output_format".to_owned(),
+        "cuda".to_owned(),
+    ];
+    // 拿当前这条视频实测一帧：参数对不对、驱动能不能用，跑一下最实在
+    if !实测一帧(ffmpeg, video, &参, 帧差滤镜_CUDA) {
+        return 回退("CUDA 硬解在这条视频上解不出帧");
+    }
+    解码方案 {
+        参数: 参,
+        // 第 2 遍**不带**硬解参数，回到软解（实测 P2 配硬解慢 49%）
+        hud参数: Some(Vec::new()),
+        帧差滤镜: Some(帧差滤镜_CUDA.to_owned()),
+        备注: None,
+    }
+}
+
+/// `ffmpeg -filters` 里有没有这个滤镜。结果缓存，避免每次分析都起一次进程。
+fn 支持滤镜(ffmpeg: &str, 名: &str) -> bool {
+    static 滤镜表: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> =
+        std::sync::OnceLock::new();
+    let 表 = 滤镜表.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+    if let Ok(g) = 表.lock() {
+        if g.contains(名) {
+            return true;
+        }
+    }
+    let out = std::process::Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filters"])
+        .output();
+    let 有 = match out {
+        Ok(o) => {
+            // 行形如：` T.. scale_cuda        V->V       GPU accelerated video resizer`
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l.split_whitespace().nth(1) == Some(名))
+        }
+        Err(_) => false,
+    };
+    if 有 {
+        if let Ok(mut g) = 表.lock() {
+            g.insert(名.to_owned());
+        }
+    }
+    有
 }
 
 /// 混合档：第 1 遍（帧差）走 **CPU 软解**、第 2 遍（HUD）走 **GPU 硬解**。
@@ -474,6 +599,8 @@ fn 解析混合(ffmpeg: &str, video: &str) -> 方案 {
     if gpu.参数.is_empty() {
         return 方案::单(解码方案 {
             参数: Vec::new(),
+            hud参数: None,
+            帧差滤镜: None,
             备注: Some(format!(
                 "混合档的第二路要 D3D11 硬解，但这台机器上不了（{}）→ 两遍都按 CPU 跑",
                 gpu.备注.unwrap_or_else(|| "原因未知".to_owned())
@@ -483,6 +610,8 @@ fn 解析混合(ffmpeg: &str, video: &str) -> 方案 {
     方案::混合 {
         帧差: 解码方案 {
             参数: Vec::new(),
+            hud参数: None,
+            帧差滤镜: None,
             备注: None,
         },
         hud: gpu,
@@ -518,7 +647,7 @@ fn 支持硬解(ffmpeg: &str, 名: &str) -> bool {
 ///
 /// 用 `-frames:v 1` + 与第 1 遍完全相同的滤镜链（缩到 400×225 灰度），
 /// 这样"能出帧"这个结论对后续两遍扫描直接有效。
-fn 实测一帧(ffmpeg: &str, video: &str, 参: &[String]) -> bool {
+fn 实测一帧(ffmpeg: &str, video: &str, 参: &[String], vf: &str) -> bool {
     let mut 全: Vec<String> = vec!["-hide_banner".into(), "-loglevel".into(), "error".into()];
     全.extend(参.iter().cloned());
     全.extend([
@@ -528,7 +657,7 @@ fn 实测一帧(ffmpeg: &str, video: &str, 参: &[String]) -> bool {
         "-frames:v".to_owned(),
         "1".to_owned(),
         "-vf".to_owned(),
-        crate::engine::decode::VF_SMALL.to_owned(),
+        vf.to_owned(),
         "-f".to_owned(),
         "rawvideo".to_owned(),
         "-pix_fmt".to_owned(),

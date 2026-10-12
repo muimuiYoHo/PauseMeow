@@ -112,6 +112,8 @@ fn main() -> eframe::Result<()> {
             数值("--container", 0),
             !后.iter().any(|a| a == "--no-audio"),
             !后.iter().any(|a| a == "--no-copy"),
+            // `--snap`：切点吸附关键帧（默认关，与 GUI 一致）—— 用于无头验证直通提速
+            后.iter().any(|a| a == "--snap"),
             后.iter()
                 .position(|a| a == "--fps")
                 .and_then(|j| 后.get(j + 1))
@@ -724,6 +726,7 @@ fn run_export(
     container: usize,
     要音频: bool,
     保留原关键帧: bool,
+    吸附关键帧: bool,
     fps: f32,
 ) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
@@ -815,11 +818,32 @@ fn run_export(
         统计.deleted_ratio * 100.0
     );
     println!("  保留区段  : {} 段", 区间.len());
+
+    // `ZT_DUMP_RANGES=1`：把保留区间和「被删掉的空档」逐条打出来。
+    // 诊断用 —— 「切点吸附」能不能生效，取决于每个空档里有没有关键帧。
+    if std::env::var("ZT_DUMP_RANGES").is_ok() {
+        println!("  ── 保留区间与空档（帧号）──");
+        for (i, &(s, e)) in 区间.iter().enumerate() {
+            let 上一终点 = if i == 0 { 0 } else { 区间[i - 1].1 };
+            println!(
+                "  #{i:02} 保留 [{s}, {e}) 长 {} 帧；空档 [{上一终点}, {s}) 删 {} 帧（{:.1}s）",
+                e - s,
+                s - 上一终点,
+                (s - 上一终点) as f32 / fps
+            );
+        }
+    }
     println!(
         "  确定误删  : {} 帧 ({:.3}%)  ← 目标 0",
         统计.misdelete,
         统计.misdelete_ratio * 100.0
     );
+
+    // 诊断模式到此为止（只看区间，不导出）
+    if std::env::var("ZT_DUMP_RANGES").is_ok() {
+        println!("（ZT_DUMP_RANGES 已开：只诊断区间，不导出）");
+        return Ok(());
+    }
 
     // ── 再导出 ──
     let 参 = engine::export::选项 {
@@ -835,16 +859,18 @@ fn run_export(
         容器: container,
         要音频,
         保留原关键帧,
+        吸附关键帧,
         硬解: true,
     };
     println!(
-        "导出 → {}（编码器 {} · 格式 {} · 码率照抄源视频 · 容器 {} · 音频 {} · 直通 {}）",
+        "导出 → {}（编码器 {} · 格式 {} · 码率照抄源视频 · 容器 {} · 音频 {} · 直通 {} · 吸附 {}）",
         参.输出.display(),
         参.硬件().显示名(),
         参.格式档().名称(),
         参.容器().扩展名,
         if 要音频 { "开" } else { "关" },
         if 保留原关键帧 { "开" } else { "关" },
+        if 吸附关键帧 { "开" } else { "关" },
     );
 
     // 导出比分析还长（重编码一趟常见 4~5 分钟），**不能全程静默** ——

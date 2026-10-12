@@ -122,6 +122,9 @@ pub struct App {
     /// 跳帧：每分析 1 帧跳过几帧（0 = 不跳，见 `engine::decode::跳帧器`）
     skip: usize,
     keyframe_copy: bool,
+    /// 切点吸附关键帧（**默认关**）—— 见 `Cfg::吸附关键帧`。
+    /// 开 = 保留区间起点向前吸到关键帧，大部分区间能走零重编码直通（导出快数十倍）。
+    吸附关键帧: bool,
     decode_hw: bool,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
@@ -311,6 +314,8 @@ impl App {
             per_frame: d.per_frame,
             skip: d.skip,
             keyframe_copy: true,
+            // ★ 默认**关**（用户 2026-10-12 定）：开了会移动切点，属行为变更
+            吸附关键帧: false,
             decode_hw: false,
             keep_audio: true,
             // 默认全部走最稳的那一档：CPU 分析 + CPU 编码 + 格式跟随源
@@ -501,6 +506,7 @@ impl App {
             容器: self.container,
             要音频: self.keep_audio,
             保留原关键帧: self.keyframe_copy,
+            吸附关键帧: self.吸附关键帧,
             硬解: self.decode_hw,
         };
 
@@ -1407,6 +1413,7 @@ impl App {
                     self.编码格式 = 0;
                     self.container = 0;
                     self.keyframe_copy = true;
+                    self.吸附关键帧 = false;
                     self.keep_audio = true;
                     self.decode_hw = true;
                     self.out_name = T::参数_输出名默认.to_string();
@@ -1499,6 +1506,27 @@ impl App {
                         T::说明_保留原关键帧,
                     ) {
                         self.keyframe_copy = i == 0;
+                    }
+                    // 切点吸附关键帧 —— 只在「保留原关键帧」开着时才有意义
+                    // （它是让直通真的能生效的手段；直通关了就没有可吸附的东西了）。
+                    {
+                        let 可改 = self.keyframe_copy;
+                        let 行 = crate::theme::属性开关(
+                            ui,
+                            T::参数_切点吸附,
+                            &["开", "关"],
+                            if self.吸附关键帧 { 0 } else { 1 },
+                            if 可改 {
+                                T::说明_切点吸附
+                            } else {
+                                "「保留原关键帧」关着时不生效：没有直通可走，吸附也就无从谈起"
+                            },
+                        );
+                        if 可改 {
+                            if let Some(i) = 行 {
+                                self.吸附关键帧 = i == 0;
+                            }
+                        }
                     }
                     if let Some(i) = crate::theme::属性开关(
                         ui,

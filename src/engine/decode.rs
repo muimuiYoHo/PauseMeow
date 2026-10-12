@@ -468,6 +468,9 @@ pub fn scan_small(
     跳: 跳帧参,
     已分析掩码: &mut Vec<bool>,
     解码参数: &[String],
+    // 第 1 遍的 `-vf` —— 正常就是 [`VF_SMALL`]；
+    // CUDA 档会换成 `scale_cuda=…,hwdownload,…`（见 `hw::帧差滤镜_CUDA`）。
+    滤镜: &str,
     闸门: Option<&帧号闸门>,
     // 流水线模式下的**共享掩码**（`Arc<Mutex<Vec<bool>>>`）。
     //
@@ -480,7 +483,7 @@ pub fn scan_small(
     let skip = 跳.窗口;
     let 步长 = 跳.子步长.max(1);
     let 冻结阈值 = 跳.冻结阈值;
-    let mut child = match spawn(ffmpeg, video, VF_SMALL, 解码参数) {
+    let mut child = match spawn(ffmpeg, video, 滤镜, 解码参数) {
         Ok(c) => c,
         Err(e) => {
             push_log(sh, e);

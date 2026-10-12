@@ -400,7 +400,12 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             }
         }
         let 并行 = 硬件方案.是混合();
-        push_log(
+        // 第 1 遍的滤镜：正常就是 VF_SMALL；CUDA 档换成 scale_cuda 那条链。
+        // 拿到 `String` 是为了避免闭包里借用 `硬件方案`。
+        let 帧差滤镜 = 硬件方案
+            .帧差滤镜()
+            .unwrap_or(decode::VF_SMALL)
+            .to_owned();        push_log(
             &sh,
             crate::ui_text::日志_CPU线程(cfg.cpu线程, 并行),
         );
@@ -474,6 +479,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         跳帧,
                         &mut 已分析,
                         &参数1,
+                        &帧差滤镜,
                         None,
                         None,
                     );
@@ -558,6 +564,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 跳帧,
                 &mut 已分析,
                 &参数1,
+                &帧差滤镜,
                 None,
                 None,
             );
@@ -615,7 +622,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                     let 闸 = 闸门.clone();
                     decode::scan_small(
                         sh_, &ffmpeg, &video, total,
-                        &mut diffs, 跳帧, &mut 已分析, &参数1p, Some(&闸),
+                        &mut diffs, 跳帧, &mut 已分析, &参数1p, &帧差滤镜, Some(&闸),
                         Some(&共享掩码),
                     );
                     push_log(sh_, crate::ui_text::日志_单遍耗时(
