@@ -128,8 +128,13 @@ pub struct App {
     decode_hw: bool,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
-    /// **分析阶段**用谁解画面 —— 2026-10-11 实测后固定为 CPU（GPU 无效，见 hw.rs）
-    分析硬件: usize,
+    /// **冻结分析的解码硬件**（下标进 `hw::解码硬件表`）—— 谁把画面解出来
+    冻结解码: usize,
+    /// **冻结分析的计算硬件**（下标进 `hw::计算硬件表`）—— 谁做缩放
+    ///
+    /// 2026-10-12 从原来的「冻结计算硬件」拆出来：那一个下拉实际管的是**解码**，
+    /// 名字却叫「计算」。拆开后两者各自独立，且有**自动协同**（见 `hw::解析`）。
+    冻结计算: usize,
     /// 分析时喂给 ffmpeg 软解的线程数（1..=hw::全部线程()，默认给满）
     cpu线程: usize,
     /// 第 2 遍（NCC）工作池线程数（0 = 关，默认 hw::默认池()）
@@ -318,8 +323,9 @@ impl App {
             吸附关键帧: false,
             decode_hw: false,
             keep_audio: true,
-            // 默认全部走最稳的那一档：CPU 分析 + CPU 编码 + 格式跟随源
-            分析硬件: 0,
+            // 默认全部走最稳的那一档：CPU 解码 + CPU 缩放 + CPU 编码 + 格式跟随源
+            冻结解码: 0,
+            冻结计算: 0,
             // 用户口径：默认 = 逻辑线程 − 4
             cpu线程: engine::hw::默认线程(),
             工作池: engine::hw::默认池(), // SIMD 后实测无收益，默认关（UI 可开）
@@ -404,10 +410,14 @@ impl App {
             //   两者仍保留在 Cfg 里，供 `--bench --rule/--k` 做同机 A/B。
             跳帧判据: engine::跳帧判据::状态窗口,
             跳帧子步长: 1,
-            分析硬件: engine::hw::分析硬件表
-                .get(self.分析硬件)
+            冻结解码: engine::hw::解码硬件表
+                .get(self.冻结解码)
                 .copied()
-                .unwrap_or(engine::hw::分析硬件::CPU),
+                .unwrap_or(engine::hw::解码硬件::CPU),
+            冻结计算: engine::hw::计算硬件表
+                .get(self.冻结计算)
+                .copied()
+                .unwrap_or(engine::hw::计算硬件::CPU),
             cpu线程: self.cpu线程,
             跳过去块滤波: self.跳过去块滤波,
             流水线: self.流水线,
@@ -1132,7 +1142,8 @@ impl App {
                     self.参数组展开[0] = !self.参数组展开[0];
                 }
                 if 重0 {
-                    self.分析硬件 = 0;
+                    self.冻结解码 = 0;
+                    self.冻结计算 = 0;
                     self.cpu线程 = engine::hw::默认线程();
                     self.工作池 = engine::hw::默认池();
                     self.跳过去块滤波 = true;
@@ -1141,39 +1152,68 @@ impl App {
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
                 if self.参数组展开[0] {
-                    // ── 分析硬件：{CPU, CUDA} ──
+                    // ── 冻结分析·**解码**硬件：{CPU, CUDA} ──
                     //
-                    // ⚠️ `GPU` 与 `混合` 两档已在 2026-10-11 实测后从界面移除：
-                    //   · GPU(d3d11va) 唯一真能用的硬解，但**慢 3.2 倍** ——
-                    //     要裁 360×150 就得把整帧搬回内存；
-                    //   · 混合 的价值就是两遍并行，而**两遍流水线**做得更好
-                    //     （重叠 + 掩码精确，混合档第 2 遍要全帧算 NCC）。
+                    // 2026-10-12 按用户要求把原来的「冻结计算硬件」拆成两个独立下拉 ——
+                    // 那一个下拉实际管的是**解码**，名字却叫「计算」。
                     //
-                    // `CUDA` 按用户要求**保留**：本机实测会静默回退软解
-                    // （cuvidCreateDecoder 失败，cuda/nvdec/软解 输出 md5 相同），
-                    // 但换机器 / 换 ffmpeg 可能真的走硬件；没生效时日志会明写。
+                    // 这一行只管「谁把画面解出来」；缩放/灰度是下面「计算」那一行的事。
+                    // `CUDA` 档实测比 CPU 慢 32%（NVDEC 只有单个固定功能单元，
+                    // 而 32 核 CPU 能同时解多帧），保留是为了换显卡后能一键对比。
                     {
-                        let 名: Vec<String> = engine::hw::分析硬件表
+                        let 名: Vec<String> = engine::hw::解码硬件表
                             .iter()
                             .map(|h| h.显示名())
                             .collect();
                         let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
-                        let 说: Vec<String> = engine::hw::分析硬件表
+                        let 说: Vec<String> = engine::hw::解码硬件表
                             .iter()
                             .map(|h| h.说明())
                             .collect();
                         let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
                         if let Some(i) = crate::theme::属性下拉(
                             ui,
-                            T::参数_分析硬件行,
+                            T::参数_冻结解码行,
                             &名,
-                            self.分析硬件.min(engine::hw::分析硬件表.len() - 1),
+                            self.冻结解码.min(engine::hw::解码硬件表.len() - 1),
                             &说,
-                            T::参数_性能_提示,
+                            T::参数_冻结解码_提示,
                         ) {
-                            self.分析硬件 = i;
+                            self.冻结解码 = i;
                             self.selftest
-                                .mark("分析硬件下拉", engine::hw::分析硬件表[i].短名());
+                                .mark("冻结解码硬件下拉", engine::hw::解码硬件表[i].短名());
+                        }
+                    }
+
+                    // ── 冻结分析·**计算**硬件：{CPU, CUDA} ──
+                    //
+                    // 「计算」= 第 1 遍除解码之外唯一的活：把 1080p 缩到 400×225。
+                    // （帧差本身极便宜。）CPU 的 `flags=area` 只要 0.81 s / 600 秒素材。
+                    //
+                    // ⚠️ 选 CUDA 会**自动把解码也切成 CUDA**（`scale_cuda` 要求帧留在显存），
+                    // 协同结果会写进日志，不让用户莫名其妙。
+                    {
+                        let 名: Vec<String> = engine::hw::计算硬件表
+                            .iter()
+                            .map(|h| h.显示名())
+                            .collect();
+                        let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
+                        let 说: Vec<String> = engine::hw::计算硬件表
+                            .iter()
+                            .map(|h| h.说明())
+                            .collect();
+                        let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_冻结计算行,
+                            &名,
+                            self.冻结计算.min(engine::hw::计算硬件表.len() - 1),
+                            &说,
+                            T::参数_冻结计算_提示,
+                        ) {
+                            self.冻结计算 = i;
+                            self.selftest
+                                .mark("冻结计算硬件下拉", engine::hw::计算硬件表[i].短名());
                         }
                     }
 

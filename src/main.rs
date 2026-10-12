@@ -35,7 +35,7 @@ fn main() -> eframe::Result<()> {
             }
             return run_bench(p);
         }
-        eprintln!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--ahw N] [--pool N] [--cthreads N]");
+        eprintln!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
         std::process::exit(2);
     }
 
@@ -79,7 +79,7 @@ fn main() -> eframe::Result<()> {
     // GUI 里的导出按钮不好自动点，而导出是**最容易出错的一段**
     // （滤镜图拼接 / 音频分支 / 参数拼装），所以必须有一条无头通路。
     //
-    //   --export <视频> [--out名] [--codec N] [--format N] [--ahw N] [--pool N] [--cthreads N]
+    //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
     //          [--container N] [--no-audio] [--no-copy] [--fps N]
     //
     // ⚠️ 原来的 `--preset` / `--quality` 两个开关**已删除**：
@@ -107,7 +107,8 @@ fn main() -> eframe::Result<()> {
                 .unwrap_or_else(|| "导出测试.mp4".to_owned()),
             数值("--codec", 0),
             数值("--format", 0),
-            数值("--ahw", 0),
+            数值("--dhw", 0),
+            数值("--chw", 0),
             数值("--cthreads", engine::hw::默认线程()),
             数值("--container", 0),
             !后.iter().any(|a| a == "--no-audio"),
@@ -571,14 +572,23 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             cfg.跳帧子步长 = v.clamp(1, 3);
         }
     }
-    // `--ahw N` = 分析硬件（0=CPU 1=CUDA 2=混合；GPU 已从界面移除，实测慢 96%）——
-    // 用来无头量"各档到底有没有用"（实测除 CPU 全都更慢，见 README）。
-    if let Some(i) = args.iter().position(|a| a == "--ahw") {
+    // `--dhw N` = **冻结分析的解码硬件**（0=CPU 1=CUDA）；`--chw N` = 计算硬件。
+    // 2026-10-12 从一个 `--ahw` 拆成两个（与界面同步）。
+    // 用来无头量"各档到底有没有用"（实测除 CPU 全都更慢，见 文档/CUDA-调查与选型.md）。
+    if let Some(i) = args.iter().position(|a| a == "--dhw") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
-            cfg.分析硬件 = engine::hw::分析硬件表
+            cfg.冻结解码 = engine::hw::解码硬件表
                 .get(v)
                 .copied()
-                .unwrap_or(engine::hw::分析硬件::CPU);
+                .unwrap_or(engine::hw::解码硬件::CPU);
+        }
+    }
+    if let Some(i) = args.iter().position(|a| a == "--chw") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            cfg.冻结计算 = engine::hw::计算硬件表
+                .get(v)
+                .copied()
+                .unwrap_or(engine::hw::计算硬件::CPU);
         }
     }
     // `--nopipe` = 关闭两遍流水线（用串行跑第1遍→第2遍，做 A/B 对照）
@@ -608,7 +618,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         Err(e) => println!("模板加载失败: {e}"),
     }
     println!(
-        "判据    = 帧差<{} AND 大按钮=▶ AND 倍速图标在（阈值 {}，逐帧={}，跳帧窗口={}，跳帧判据={:?}，抽样步长 k={}，软解线程={}，分析硬件={}，工作池={}）\n",
+        "判据    = 帧差<{} AND 大按钮=▶ AND 倍速图标在（阈值 {}，逐帧={}，跳帧窗口={}，跳帧判据={:?}，抽样步长 k={}，软解线程={}，解码硬件={} · 计算硬件={}，工作池={}）\n",
         cfg.freeze_diff,
         cfg.hud_thresh,
         cfg.per_frame,
@@ -616,9 +626,22 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         cfg.跳帧判据,
         cfg.跳帧子步长,
         cfg.cpu线程,
-        cfg.分析硬件.短名(),
+        cfg.冻结解码.短名(),
+        cfg.冻结计算.短名(),
         if cfg.工作池 >= 2 { cfg.工作池.to_string() } else { "关".to_owned() }
     );
+    {
+        let 实 = engine::hw::解析(cfg.冻结解码, cfg.冻结计算, &ff, path);
+        println!(
+            "  硬件实际落点 = 解码 {} · 计算 {}{}",
+            实.实际解码.短名(),
+            实.实际计算.短名(),
+            match &实.备注 {
+                Some(r) => format!(" —— {r}"),
+                None => String::new(),
+            }
+        );
+    }
 
     let t0 = Instant::now();
     engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg);
@@ -721,7 +744,8 @@ fn run_export(
     输出名: String,
     codec: usize,
     format: usize,
-    分析硬件: usize,
+    冻结解码: usize,
+    冻结计算: usize,
     cpu线程: usize,
     container: usize,
     要音频: bool,
@@ -743,18 +767,41 @@ fn run_export(
     // 分析硬件：0=CPU 1=GPU 2=CUDA（与 `engine::hw::分析硬件表` 同序）
     // 走这条路是为了能**无头**验证 `hw::解析` 的实测/回退逻辑。
     let mut cfg = engine::Cfg::default();
-    cfg.分析硬件 = engine::hw::分析硬件表
-        .get(分析硬件)
+    cfg.冻结解码 = engine::hw::解码硬件表
+        .get(冻结解码)
         .copied()
-        .unwrap_or(engine::hw::分析硬件::CPU);
+        .unwrap_or(engine::hw::解码硬件::CPU);
+    cfg.冻结计算 = engine::hw::计算硬件表
+        .get(冻结计算)
+        .copied()
+        .unwrap_or(engine::hw::计算硬件::CPU);
     // CPU 线程预算（默认 = 逻辑线程 − 4，与 GUI 一致）；0 = 不写 -threads
     cfg.cpu线程 = cpu线程.min(engine::hw::线程上限());
-    println!(
-        "分析硬件 = {} · CPU 线程 = {}（上限 {}）",
-        cfg.分析硬件.短名(),
-        cfg.cpu线程,
-        engine::hw::线程上限()
-    );
+    // ⚠️ 打印**实际生效**的档位，不是用户所选 —— 两者可能不同：
+    //    「计算 = CUDA」会**自动把解码也切到 CUDA**（`scale_cuda` 要求帧留在显存），
+    //    而能力不足时两条会一起回退。只说所选会误导（实测踩过）。
+    {
+        let 实 = engine::hw::解析(cfg.冻结解码, cfg.冻结计算, &ff, 视频);
+        let 标 = |改过: bool, 实际: &str| {
+            if 改过 {
+                format!("（实际 {实际}）")
+            } else {
+                String::new()
+            }
+        };
+        println!(
+            "冻结分析硬件 = 解码 {}{} · 计算 {}{} · CPU 线程 = {}（上限 {}）",
+            cfg.冻结解码.短名(),
+            标(实.实际解码 != cfg.冻结解码, 实.实际解码.短名()),
+            cfg.冻结计算.短名(),
+            标(实.实际计算 != cfg.冻结计算, 实.实际计算.短名()),
+            cfg.cpu线程,
+            engine::hw::线程上限()
+        );
+        if let Some(r) = &实.备注 {
+            println!("  └ {r}");
+        }
+    }
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
     engine::spawn_real(sh.clone(), 视频.to_string(), ff.clone(), fps, cfg);
     // 与导出那段一样：**带进度打印，且只在内容变化时才打**。
