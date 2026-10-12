@@ -7,7 +7,7 @@ Rust + egui，单 exe，ffmpeg 由用户自备。
 
 ---
 
-> 📄 算法本身的完整说明（含 **Python 原版**对照）见 **[`算法说明.md`](docs/算法说明.md)**。
+> 📄 算法本身的完整说明（含 **Python 原版**对照）见 **[`算法说明.md`](文档/算法说明.md)**。
 
 ## 当前进度
 
@@ -101,7 +101,7 @@ zanting-miao --bench <视频> --skip 3 --rule 0 --k 1   # 单跑一组：--rule 
 | 帧状态 n=1~3（**无继承**，反面教材） | 26~53% | — | **0** | **0** | 2569 | 0 |
 
 素材 `明日方舟(282).mp4`：31 分钟 / 57327 帧 / 30 fps（真暂停约 2 分钟）。
-原始输出：`probe_out/矩阵_31min_v3_k扫描.txt`、`矩阵_31min_v2_继承.txt`、`矩阵_31min_v1_无继承.txt`。
+原始输出（`probe_out/` 下的那几个 txt）已随 2026-10-12 仓库整理删除；要复现就跑 `--bench --matrix`。
 
 **三条结论**：
 
@@ -155,7 +155,7 @@ zanting-miao --hudbench <视频> --帧数 1500
 
 ##### 先看瓶颈到底在哪（这才是关键）
 
-新增 `tools/cpu_watch.py`（采样 `GetSystemTimes`，不依赖第三方库）与 `--bench` 的分段耗时输出。
+新增 `开发工具/cpu_watch.py`（采样 `GetSystemTimes`，不依赖第三方库）与 `--bench` 的分段耗时输出。
 31 分钟素材 / 57327 帧 / 软解 32 线程 / n=0：
 
 | 阶段 | 耗时 | 占比 | 并行度 |
@@ -409,10 +409,10 @@ PR 的层次感靠「背景比控件深一点点」拉开，不用纯黑；高�
 
 #### 子集怎么来的（两步）
 
-**① 裁中文字** —— `tools/make_font_subset.py` 从 **Noto Sans SC**（OFL）裁：
+**① 裁中文字** —— `开发工具/make_font_subset.py` 从 **Noto Sans SC**（OFL）裁：
 
 ```bash
-python tools/make_font_subset.py \
+python 开发工具/make_font_subset.py \
   "<你的 Noto Sans SC 路径>/NotoSansSC-Regular.ttf" \
   -o assets/cjk.ttf          # 10.07 MB → 2.32 MB
 ```
@@ -423,10 +423,10 @@ python tools/make_font_subset.py \
 > 收满 GB2312 才耐改。
 
 **② 补图标** —— 汉字字体普遍不带符号（实测微软雅黑/黑体/等线/宋体都缺 18/28，
-连 Noto Sans SC 也缺 11 个），所以用 `tools/merge_icons.py` 从**开源符号字体**抠字形并进来：
+连 Noto Sans SC 也缺 11 个），所以用 `开发工具/merge_icons.py` 从**开源符号字体**抠字形并进来：
 
 ```bash
-python tools/merge_icons.py "NotoSansSymbols2.ttf" "NotoEmoji.ttf" --into assets/cjk.ttf
+python 开发工具/merge_icons.py "NotoSansSymbols2.ttf" "NotoEmoji.ttf" --into assets/cjk.ttf
 # → 2.32 MB + 图标字形 = 2.37 MB
 ```
 
@@ -730,7 +730,7 @@ src/
 
 ## FFmpeg 精简与分发
 
-**详见 [`FFmpeg精简与分发方案.md`](docs/FFmpeg精简与分发方案.md)** —— 结论摘要：
+**详见 [`FFmpeg精简与分发方案.md`](文档/FFmpeg精简与分发方案.md)** —— 结论摘要：
 
 - **「蹭 Edge」走不通**：Edge 154 的 `ffmpeg.dll` 只导出 **53 个符号**，
   没有 `avformat_open_input` / 任何 `avcodec_*` / 任何编码器（Chromium 魔改版，ABI 也不兼容）。

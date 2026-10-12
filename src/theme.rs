@@ -9,7 +9,7 @@
 //!
 //! ## 面板分界与焦点（2026-10-10 按 PR 实测证据调整）
 //!
-//! 从 `dvaui.dll` 里扒到的真实 token（详见 `docs/面板停靠机制-PR实测.md`）：
+//! 从 `dvaui.dll` 里扒到的真实 token（详见 `文档/面板停靠机制-PR实测.md`）：
 //!
 //! ```text
 //!   dvaworkspace-layoutmanager-border-thickness   = 1px   ← 面板外框
@@ -43,9 +43,9 @@ use std::sync::OnceLock;
 // ## 现在的做法：完全自包含，零系统字体依赖
 //
 // `assets/cjk.ttf` 两步合成，两条命令都记在 README 里：
-//   ① `tools/make_font_subset.py` 从 **Noto Sans SC**（OFL）裁出
+//   ① `开发工具/make_font_subset.py` 从 **Noto Sans SC**（OFL）裁出
 //      ASCII + GB2312 全部（6763 汉字 + 标点）+ 界面用到的全部符号
-//   ② `tools/merge_icons.py` 从 **Noto Sans Symbols 2 / Noto Emoji**（都是 OFL）
+//   ② `开发工具/merge_icons.py` 从 **Noto Sans Symbols 2 / Noto Emoji**（都是 OFL）
 //      把 ⠿⬛⏮⏭⏸✔⭮⭯📂📁🎬 这些图标字形抠进来
 //
 // ⚠️ 微软的 Segoe UI Symbol 虽然也有这些符号，但**不允许再分发字形**，
