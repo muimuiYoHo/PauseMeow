@@ -603,7 +603,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     if args.iter().any(|a| a == "--skiplf") {
         cfg.跳过去块滤波 = true;
     }
-    // `--pool N` = 第 2 遍工作池线程数（0 = 关）
+    // `--pool N` = NCC 工作池线程数（0 = 自动、1 = 关、≥2 = 指定）
     if let Some(i) = args.iter().position(|a| a == "--pool") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
             cfg.工作池 = v;
@@ -632,7 +632,16 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         cfg.cpu线程,
         cfg.冻结解码.短名(),
         cfg.冻结计算.短名(),
-        if cfg.工作池 >= 2 { cfg.工作池.to_string() } else { "关".to_owned() }
+        if cfg.工作池 >= 2 {
+            cfg.工作池.to_string()
+        } else if cfg.工作池 == 1 {
+            "关（手动）".to_owned()
+        } else if cfg.合并链 && cfg.use_hud {
+            // 0 = 自动：合并链下按 CPU 线程数启池（见 hw::自动池线程）
+            format!("自动({})", engine::hw::自动池线程(cfg.cpu线程))
+        } else {
+            "关".to_owned()
+        }
     );
     {
         let 实 = engine::hw::解析(cfg.冻结解码, cfg.冻结计算, &ff, path);
@@ -671,10 +680,14 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &cfg);
 
     // 两遍各自的耗时 —— 优化性能时先看是哪一遍在吃时间（别再靠猜）
+    // 「细分」= 合并链的次瓶颈拆分（帧差/拆帧/NCC）；「退回」= 静默降级留痕。
     let 耗时行: Vec<&String> = g
         .log
         .iter()
-        .filter(|l| l.contains("用时") || l.contains("工作池") || l.contains("分析硬件"))
+        .filter(|l| {
+            l.contains("用时") || l.contains("工作池") || l.contains("分析硬件")
+                || l.contains("细分") || l.contains("退回")
+        })
         .collect();
     if !耗时行.is_empty() {
         println!("\n[分段耗时]");

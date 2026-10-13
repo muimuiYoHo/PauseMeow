@@ -10,7 +10,7 @@ use crate::engine::{
 use std::collections::VecDeque;
 use std::io::{BufReader, Read};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -692,6 +692,14 @@ fn 拆_hud(帧: &[u8], dst: &mut [u8]) {
     }
 }
 
+/// 把 HUD 结果写进**帧号槽**（池化结果乱序返回，统一按帧号落位）。
+fn 填槽(槽: &mut Vec<Option<HudState>>, j: usize, h: HudState) {
+    if 槽.len() <= j {
+        槽.resize(j + 1, None);
+    }
+    槽[j] = Some(h);
+}
+
 /// 合并链一次扫描的全部产出。
 #[derive(Default)]
 pub struct 合并产物 {
@@ -705,6 +713,17 @@ pub struct 合并产物 {
     pub 读秒: f64,
     /// 插桩：拆帧 + 帧差 + NCC 总时长
     pub 算秒: f64,
+    /// 插桩细分：帧差状态机（含环管理/回补/继承）
+    pub 差秒: f64,
+    /// 插桩细分：拆帧（拆_hud）
+    pub 拆秒: f64,
+    /// 插桩细分：NCC 检测时间（串行 = detect 墙钟；池化 = 各 worker 累计 CPU）
+    pub ncc秒: f64,
+    pub ncc次: usize,
+    /// 插桩细分（池化）：任务管道背压等待（send 阻塞）
+    pub 池等秒: f64,
+    /// 插桩细分（池化）：收尾等待（等 worker 算完剩余任务）
+    pub 池尾秒: f64,
     /// 实际读到的帧数
     pub 帧数: usize,
 }
@@ -738,6 +757,8 @@ pub fn scan_合并(
     跳: 跳帧参,
     要hud: bool,
     det: Option<&Detector>,
+    ncc档: crate::engine::hud::计算硬件,
+    池线程: usize,
     解码参数: &[String],
     继承: bool,
     out: &mut 合并产物,
@@ -747,6 +768,8 @@ pub fn scan_合并(
     let 冻结阈值 = 跳.冻结阈值;
     // 要 HUD 但没给检测器 = 调用方配置错误 → 降级为只算帧差（不静默半算）
     let 要hud = 要hud && det.is_some();
+    // NCC 池化：≥2 线程才开（1 个 worker 比不开更慢 —— 实测口径）
+    let 池化 = 要hud && 池线程 >= 2;
 
     let mut child = match spawn(ffmpeg, video, VF_合并, 解码参数) {
         Ok(c) => c,
@@ -772,124 +795,233 @@ pub fn scan_合并(
     let mut 掩码: Vec<bool> = Vec::new();
     let mut 读计数: usize = 0;
     // HUD：延迟队列（帧号 + 拆好的 HUD 区）
-    let 延迟 = 4usize;
+    //
+    // 延迟 = skip + 2：被跳过的帧要等**下一个采样帧**裁决（最晚 j+skip），
+    // 延迟必须覆盖它，否则出队时掩码还是「未定」态。skip=2 时 = 4（原硬编码值）。
+    let 延迟 = skip + 2;
     let mut p2队列: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
-    let mut hud: Vec<HudState> = Vec::new();
-    let mut 上次 = HudState::default();
+    // HUD 结果槽：**先落槽、后回填**（所有模式统一）。
+    //
+    // 池化时结果乱序返回，必须按帧号重排；回填的语义与原来「出队即 push」
+    // 逐位一致：要算帧用检测值并刷新「上次」，跳过帧照抄（继承）或清零。
+    let mut 槽: Vec<Option<HudState>> = Vec::new();
     let mut 读秒 = 0.0f64;
     let mut 算秒 = 0.0f64;
+    // 细分插桩：定位次瓶颈用（帧差状态机 / 拆帧 / NCC）
+    let mut 差秒 = 0.0f64;
+    let mut 拆秒 = 0.0f64;
+    let mut ncc秒 = 0.0f64;
+    let mut ncc次 = 0usize;
+    let mut 池等秒 = 0.0f64;
+    let mut 池尾秒 = 0.0f64;
+    let mut 池尾起点: Option<Instant> = None;
+    let mut ncc纳秒: Option<Arc<AtomicU64>> = None;
+    let mut rx果: Option<std::sync::mpsc::Receiver<(usize, HudState)>> = None;
 
-    loop {
-        let t读 = Instant::now();
-        if r.read_exact(&mut buf).is_err() {
-            break;
-        }
-        读秒 += t读.elapsed().as_secs_f64();
-        let t算 = Instant::now();
-        let i = 读计数;
-        读计数 += 1;
+    // ── 池化管道（任务有界 = 背压；结果无界 = worker 永不因结果通道阻塞）──
+    let mut tx任务: Option<std::sync::mpsc::SyncSender<(usize, Vec<u8>)>> = None;
+    let mut tx果: Option<std::sync::mpsc::Sender<(usize, HudState)>> = None;
+    let mut rx任务: Option<Arc<Mutex<std::sync::mpsc::Receiver<(usize, Vec<u8>)>>>> = None;
+    if 池化 {
+        use std::sync::mpsc::{channel, sync_channel};
+        let (t, r2) = sync_channel::<(usize, Vec<u8>)>(256);
+        let (t2, r3) = channel::<(usize, HudState)>();
+        tx任务 = Some(t);
+        rx任务 = Some(Arc::new(Mutex::new(r2)));
+        tx果 = Some(t2);
+        rx果 = Some(r3);
+        ncc纳秒 = Some(Arc::new(AtomicU64::new(0)));
+    }
 
-        // ── 帧差路（与 `scan_small` 同一套状态机，逐行同构）──
-        环.push((i, buf[..PX].to_vec()));
-        if 环.len() > 环容 {
-            环.remove(0);
-        }
-        if 时钟.喂() {
-            let d = match &基准 {
-                None => 0.0,
-                Some((_, px)) => 帧差(&buf[..PX], px),
-            };
-            差.push(d);
-            掩码.push(true);
-            基准 = Some((i, buf[..PX].to_vec()));
-            let 本状态 = d < 冻结阈值;
-            let 中间 = 时钟.取走待补();
-            let 上一差 = 基准差;
-            let 要查 = 要回补(跳.判据, 上一状态, 本状态);
-            上一状态 = Some(本状态);
-            if 要查 {
-                let 找 = |k: usize| 环.iter().find(|(kk, _)| *kk == k).map(|(_, p)| p);
-                for (位置, j) in 中间.iter().enumerate() {
-                    let j = *j;
-                    if 位置 % 步长 == 0 {
-                        if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
-                            差[j] = 帧差(a, b);
-                            掩码[j] = true;
+    // ── 主循环（scope 内：池化时与 workers 并发）──
+    std::thread::scope(|s| {
+        if 池化 {
+            for _ in 0..池线程 {
+                let rx任务 = Arc::clone(rx任务.as_ref().unwrap());
+                let tx果 = tx果.as_ref().unwrap().clone();
+                let ncc纳秒 = Arc::clone(ncc纳秒.as_ref().unwrap());
+                let sh = &sh;
+                s.spawn(move || {
+                    let det = match Detector::载(ncc档) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            push_log(sh, format!("NCC 工作池载入失败（该 worker 退出）：{e}"));
+                            return;
                         }
-                    } else if 跳.继承未分析() {
-                        差[j] = 上一差;
-                    }
-                }
-            } else if 跳.继承未分析() {
-                for j in &中间 {
-                    差[*j] = 上一差;
-                }
-            }
-            基准差 = d;
-        } else {
-            差.push(未知帧差);
-            掩码.push(false);
-        }
-
-        // ── HUD 路：入队 + 到期出队（延迟 = 等掩码结算，见函数文档）──
-        if 要hud {
-            let mut p2 = vec![0u8; HUD_BYTES];
-            拆_hud(&buf, &mut p2);
-            p2队列.push_back((i, p2));
-            while p2队列.front().map_or(false, |(j, _)| *j + 延迟 <= i) {
-                if let Some((j, p2d)) = p2队列.pop_front() {
-                    let 要算 = 掩码.get(j).copied().unwrap_or(false);
-                    if 要算 {
-                        if let Some(det) = det {
-                            上次 = det.detect(&p2d, 360, 150);
+                    };
+                    loop {
+                        let 活 = rx任务.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok((j, p2d)) = 活 else { break };
+                        let t = Instant::now();
+                        let h = det.detect(&p2d, 360, 150);
+                        ncc纳秒.fetch_add(t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        if tx果.send((j, h)).is_err() {
+                            break;
                         }
                     }
-                    hud.push(if 要算 {
-                        上次
-                    } else if 继承 {
-                        上次
-                    } else {
-                        HudState::default()
-                    });
-                }
-            }
-        }
-
-        // ── 进度 / 预览（单遍 = 整条进度 0..1）──
-        let n = 差.len();
-        if let Ok(mut g) = sh.lock() {
-            g.tick += 1;
-            写进度(&mut g, n, total, 0.0, 1.0, 0);
-            if n % 30 == 0 {
-                g.stage = crate::ui_text::阶段_合并分析(n, total);
-                g.preview = Some(PreviewFrame {
-                    w: PROC_W,
-                    h: PROC_H,
-                    gray: buf[..PX].to_vec(),
-                    seq: g.tick,
-                    frame: n.saturating_sub(1),
                 });
             }
         }
-        算秒 += t算.elapsed().as_secs_f64();
-    }
+        // 主线程不留结果 sender 的副本（否则下面遍历 rx果 永不结束）
+        drop(tx果.take());
 
-    // ── 收尾：把延迟队列里剩下的帧全部处理掉 ──
-    if 要hud {
-        while let Some((j, p2d)) = p2队列.pop_front() {
-            let 要算 = 掩码.get(j).copied().unwrap_or(false);
-            if 要算 {
-                if let Some(det) = det {
-                    上次 = det.detect(&p2d, 360, 150);
+        loop {
+            let t读 = Instant::now();
+            if r.read_exact(&mut buf).is_err() {
+                break;
+            }
+            读秒 += t读.elapsed().as_secs_f64();
+            let t算 = Instant::now();
+            let i = 读计数;
+            读计数 += 1;
+
+            // ── 帧差路（与 `scan_small` 同一套状态机，逐行同构）──
+            let t差 = Instant::now();
+            环.push((i, buf[..PX].to_vec()));
+            if 环.len() > 环容 {
+                环.remove(0);
+            }
+            if 时钟.喂() {
+                let d = match &基准 {
+                    None => 0.0,
+                    Some((_, px)) => 帧差(&buf[..PX], px),
+                };
+                差.push(d);
+                掩码.push(true);
+                基准 = Some((i, buf[..PX].to_vec()));
+                let 本状态 = d < 冻结阈值;
+                let 中间 = 时钟.取走待补();
+                let 上一差 = 基准差;
+                let 要查 = 要回补(跳.判据, 上一状态, 本状态);
+                上一状态 = Some(本状态);
+                if 要查 {
+                    let 找 = |k: usize| 环.iter().find(|(kk, _)| *kk == k).map(|(_, p)| p);
+                    for (位置, j) in 中间.iter().enumerate() {
+                        let j = *j;
+                        if 位置 % 步长 == 0 {
+                            if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
+                                差[j] = 帧差(a, b);
+                                掩码[j] = true;
+                            }
+                        } else if 跳.继承未分析() {
+                            差[j] = 上一差;
+                        }
+                    }
+                } else if 跳.继承未分析() {
+                    for j in &中间 {
+                        差[*j] = 上一差;
+                    }
+                }
+                基准差 = d;
+            } else {
+                差.push(未知帧差);
+                掩码.push(false);
+            }
+            差秒 += t差.elapsed().as_secs_f64();
+
+            // ── HUD 路：入队 + 到期出队（延迟 = 等掩码结算，见函数文档）──
+            if 要hud {
+                let t拆 = Instant::now();
+                let mut p2 = vec![0u8; HUD_BYTES];
+                拆_hud(&buf, &mut p2);
+                p2队列.push_back((i, p2));
+                拆秒 += t拆.elapsed().as_secs_f64();
+                while p2队列.front().map_or(false, |(j, _)| *j + 延迟 <= i) {
+                    if let Some((j, p2d)) = p2队列.pop_front() {
+                        let 要算 = 掩码.get(j).copied().unwrap_or(false);
+                        if 要算 {
+                            if let Some(tx) = &tx任务 {
+                                // 池化：送池（send 阻塞 = 池子背压，计入「池等秒」）
+                                let t发 = Instant::now();
+                                let _ = tx.send((j, p2d));
+                                池等秒 += t发.elapsed().as_secs_f64();
+                                ncc次 += 1;
+                            } else if let Some(det) = det {
+                                let t检 = Instant::now();
+                                let h = det.detect(&p2d, 360, 150);
+                                ncc秒 += t检.elapsed().as_secs_f64();
+                                ncc次 += 1;
+                                填槽(&mut 槽, j, h);
+                            }
+                        }
+                    }
                 }
             }
-            hud.push(if 要算 {
-                上次
-            } else if 继承 {
-                上次
-            } else {
-                HudState::default()
-            });
+
+            // ── 进度 / 预览（单遍 = 整条进度 0..1）──
+            let n = 差.len();
+            if let Ok(mut g) = sh.lock() {
+                g.tick += 1;
+                写进度(&mut g, n, total, 0.0, 1.0, 0);
+                if n % 30 == 0 {
+                    g.stage = crate::ui_text::阶段_合并分析(n, total);
+                    g.preview = Some(PreviewFrame {
+                        w: PROC_W,
+                        h: PROC_H,
+                        gray: buf[..PX].to_vec(),
+                        seq: g.tick,
+                        frame: n.saturating_sub(1),
+                    });
+                }
+            }
+            算秒 += t算.elapsed().as_secs_f64();
+        }
+
+        // ── 收尾：把延迟队列里剩下的帧全部处理掉 ──
+        if 要hud {
+            while let Some((j, p2d)) = p2队列.pop_front() {
+                let 要算 = 掩码.get(j).copied().unwrap_or(false);
+                if 要算 {
+                    if let Some(tx) = &tx任务 {
+                        let t发 = Instant::now();
+                        let _ = tx.send((j, p2d));
+                        池等秒 += t发.elapsed().as_secs_f64();
+                        ncc次 += 1;
+                    } else if let Some(det) = det {
+                        let t检 = Instant::now();
+                        let h = det.detect(&p2d, 360, 150);
+                        ncc秒 += t检.elapsed().as_secs_f64();
+                        ncc次 += 1;
+                        填槽(&mut 槽, j, h);
+                    }
+                }
+            }
+        }
+        // 断开任务管道：workers 把剩余任务算完后自然退出
+        drop(tx任务.take());
+        if 池化 {
+            池尾起点 = Some(Instant::now());
+        }
+    });
+
+    // ── 池化结果 → 落槽（按帧号，乱序到达）──
+    if let Some(rx) = rx果.take() {
+        for (j, h) in rx {
+            填槽(&mut 槽, j, h);
+        }
+    }
+    if let Some(ns) = &ncc纳秒 {
+        // 池化口径：各 worker 的 detect 累计 CPU 时长（并行时 > 墙钟）
+        ncc秒 = ns.load(Ordering::Relaxed) as f64 / 1e9;
+    }
+    if let Some(t) = 池尾起点 {
+        池尾秒 = t.elapsed().as_secs_f64();
+    }
+
+    // ── 统一回填：按帧号升序构造 HUD（与「出队即 push」的语义逐位一致）──
+    let mut hud: Vec<HudState> = Vec::new();
+    if 要hud {
+        hud.reserve(读计数);
+        let mut 上次 = HudState::default();
+        for i in 0..读计数 {
+            match 槽.get_mut(i).and_then(|o| o.take()) {
+                Some(h) => {
+                    上次 = h;
+                    hud.push(h);
+                }
+                None if 继承 => hud.push(上次),
+                None => hud.push(HudState::default()),
+            }
         }
     }
 
@@ -903,8 +1035,15 @@ pub fn scan_合并(
     out.hud = hud;
     out.读秒 = 读秒;
     out.算秒 = 算秒;
+    out.差秒 = 差秒;
+    out.拆秒 = 拆秒;
+    out.ncc秒 = ncc秒;
+    out.ncc次 = ncc次;
+    out.池等秒 = 池等秒;
+    out.池尾秒 = 池尾秒;
     out.帧数 = 读计数;
 }
+
 
 // ── 第 2 遍：HUD 状态 ─────────────────────────────────────
 /// 第 2 遍：HUD 状态（**按第 1 遍的掩码跳帧**）

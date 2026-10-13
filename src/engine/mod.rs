@@ -518,6 +518,16 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 None
             };
             let mut 产物 = decode::合并产物::default();
+            // NCC 工作池线程（0 = 自动 / 1 = 关闭 / ≥2 = 指定）：
+            //
+            // 实测（2026-10-13）NCC = 消费侧绝对大头（11.4s / 总 17.0s，
+            // 1.12 ms/次 × 10246 次）—— 按每 4 个 CPU 线程 1 个 worker 启池，
+            // 把 NCC 从主循环摘出去和 ffmpeg 解码并行跑。
+            let 池线程 = match cfg.工作池 {
+                0 => hw::自动池线程(cfg.cpu线程),
+                1 => 0,
+                n => n,
+            };
             decode::scan_合并(
                 &sh,
                 &ffmpeg,
@@ -526,10 +536,26 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 跳帧,
                 det.is_some(),
                 det.as_ref(),
+                ncc档,
+                池线程,
                 &参数1,
                 跳帧.继承未分析(),
                 &mut 产物,
             );
+            if 池线程 >= 2 {
+                push_log(
+                    &sh,
+                    crate::ui_text::日志_合并细分池(
+                        产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次,
+                        池线程, 产物.池等秒, 产物.池尾秒,
+                    ),
+                );
+            } else {
+                push_log(
+                    &sh,
+                    crate::ui_text::日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次),
+                );
+            }
             diffs = 产物.diff;
             已分析 = 产物.掩码;
             hud = 产物.hud;
