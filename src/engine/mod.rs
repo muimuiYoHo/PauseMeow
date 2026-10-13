@@ -297,6 +297,17 @@ pub struct Cfg {
     /// ⚠️ 与「混合」档的区别：混合两遍都开但**第 2 遍拿不到掩码**（全帧算 NCC）；
     ///    流水线两遍都开**而且掩码精确**。
     pub 流水线: bool,
+    /// **单解码双输出（合并链）**：一遍扫描同时产帧差与 HUD。
+    ///
+    /// 两遍结构的本来面目是**两次完整解码**；合并链把「帧差图」与「HUD 区」
+    /// 两路滤镜并进一条管道（`split` + `vstack` 单帧单流输出），解码工作量
+    /// 减半。实测（通用-1，28432 帧）：16T 20.7s ≈ 单链 20.2s（双路几乎免费）、
+    /// 32T 16.3s —— 旧两遍为 30.5s @16T / 23.8s @32T。
+    ///
+    /// 与「流水线」的关系：合并链把两遍**变成了一遍**，单管道内没有可重叠
+    /// 的对象 —— 开着流水线也自动无事可做（不单独留痕：单遍本身就比重叠
+    /// 两遍快，见上）。适用范围：**纯 CPU 档**；CUDA 档自动退回旧两遍路径。
+    pub 合并链: bool,
     /// **NCC 跑在哪个硬件上** —— `hud::计算硬件` 的下标。
     ///
     /// 2026-10-11 用户要求「预留 NCC 计算硬件选择」。CPU 档内部会按
@@ -344,6 +355,7 @@ impl Default for Cfg {
             // 实测三轮判定逐位一致且提速 ~10%，默认开（见字段文档）
             跳过去块滤波: true,
             流水线: true,
+            合并链: true,
             ncc硬件: 0, // CPU（内部自动 AVX2 分派）；CUDA 档已预留但未启用
             工作池: hw::默认池(),
         }
@@ -472,7 +484,71 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let mut 已分析: Vec<bool> = Vec::new();
         let mut hud: Vec<HudState> = Vec::new();
 
-        if 并行 && !cfg.流水线 {
+        // ══════════════ 合并链（单解码双输出）单管道 ══════════════
+        //
+        // 两遍结构的本来面目是**两次完整解码**。合并链把「帧差图」与「HUD 区」
+        // 两路滤镜并进**一条** ffmpeg 管道（`split` + `vstack` 拼成单帧单流），
+        // 客户端读一帧拆两路，在一遍循环里把两遍都算掉 —— 解码工作量减半。
+        // 实测（通用-1，28432 帧）：16T 20.7s ≈ 单链 20.2s（双路几乎免费）、
+        // 32T 16.3s（旧两遍为 30.5s @16T / 23.8s @32T）。
+        //
+        // 适用范围：**纯 CPU 档**。CUDA 档的帧差滤镜是 scale_cuda 链，
+        // 与合并链的 vstack 图不兼容 —— 选 CUDA 时自动走旧两遍路径（留痕）。
+        let 合并链用 = cfg.合并链 && !并行 && 硬件方案.实际解码 == hw::解码硬件::CPU;
+        if cfg.合并链 && !合并链用 && !并行 {
+            push_log(
+                &sh,
+                crate::ui_text::日志_合并链退两遍(
+                    if 并行 { "混合档占着" } else { "CUDA 档与合并链不兼容" },
+                ),
+            );
+        }
+
+        if 合并链用 {
+            let t = Instant::now();
+            let det = if cfg.use_hud {
+                match hud::Detector::载(ncc档) {
+                    Ok(d) => Some(d),
+                    Err(e) => {
+                        push_log(&sh, crate::ui_text::日志_模板失败退回顾(e.to_string()));
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            let mut 产物 = decode::合并产物::default();
+            decode::scan_合并(
+                &sh,
+                &ffmpeg,
+                &video,
+                total,
+                跳帧,
+                det.is_some(),
+                det.as_ref(),
+                &参数1,
+                跳帧.继承未分析(),
+                &mut 产物,
+            );
+            diffs = 产物.diff;
+            已分析 = 产物.掩码;
+            hud = 产物.hud;
+            push_log(
+                &sh,
+                crate::ui_text::日志_单遍耗时("合并链", t.elapsed().as_secs_f32()),
+            );
+            push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+            let 实算 = 已分析.iter().filter(|b| **b).count();
+            if cfg.skip > 0 {
+                push_log(
+                    &sh,
+                    crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
+                );
+            }
+            if cfg.use_hud {
+                push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+            }
+        } else if 并行 && !cfg.流水线 {
             // ══ 混合档：两条 ffmpeg 管道**同时**跑 ══
             //
             // 第 1 遍（帧差）走 CPU 软解、第 2 遍（HUD）走 GPU 硬解。
@@ -609,10 +685,10 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //
         // ⚠️ 与「混合」档的区别：混合两遍都开但**第 2 遍拿不到掩码**（全帧算 NCC）；
         //    流水线两遍都开**而且掩码精确**。本机实测 GPU 硬解更慢，所以两边都软解。
-        let 流水线 = cfg.流水线 && cfg.use_hud && !并行;
+        let 流水线 = cfg.流水线 && cfg.use_hud && !并行 && !合并链用;
         // 开了却没生效 —— 必须留痕。UI 侧已置灰拦住（见 `app::流水线可用`），
         // CLI / 配置差异没有那道界面，走这条兜底。
-        if cfg.流水线 && !流水线 {
+        if cfg.流水线 && !流水线 && !合并链用 {
             let 因 = if !cfg.use_hud {
                 "HUD 检测已关，没有第 2 遍可重叠"
             } else {
@@ -696,6 +772,12 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
 
 
         let frames = diffs.len();
+        // 验收设施：`ZT_DIFFS` 指到哪就把帧差序列落到哪（对照实验用，正常跑不设）。
+        // 「帧差相同 = 判定输入相同」——这是新旧路径对齐的最低门槛。
+        if let Ok(路径) = std::env::var("ZT_DIFFS") {
+            let 文本: String = diffs.iter().map(|d| format!("{d}\n")).collect();
+            std::fs::write(&路径, 文本).ok();
+        }
         // 掩码里 true 的个数 = 真正算过帧差的帧数 = 第 2 遍要跑定点匹配的帧数
         let 实算 = 已分析.iter().filter(|b| **b).count();
 
@@ -705,7 +787,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //    2026-10-11 实现并实测后**删除**：本机分析端到端已 CPU 饱和，池只是
         //    把同样多的计算换几个核跑，墙钟逐项平局（69.4 s vs 69.6 s 等），
         //    抢解码的核反而更慢。详见 README「算法验证」。
-        if cfg.use_hud && !并行 && !流水线 {
+        if cfg.use_hud && !并行 && !流水线 && !合并链用 {
             // 工作池（>=2 线程）：结果与串行逐帧一致，失败自动退回串行
             if cfg.工作池 >= 2 {
                 let t = Instant::now();

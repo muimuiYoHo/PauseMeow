@@ -7,10 +7,12 @@
 use crate::engine::{
     ffmpeg_setup, hud::Detector, hud::HudState, push_log, PreviewFrame, Shared, PROC_H, PROC_W, PX,
 };
+use std::collections::VecDeque;
 use std::io::{BufReader, Read};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 /// 第 1 遍用的滤镜链：整幅缩到分析尺度 + 灰度
 pub const VF_SMALL: &str = "scale=400:225:flags=area,format=gray";
@@ -651,6 +653,259 @@ pub fn scan_small(
     已分析掩码.extend(掩码);
 }
 
+// ── 合并链（单解码双输出）──────────────────────────────────
+//
+// 「两遍」的本来面目是**两次完整解码**：第 1 遍为帧差、第 2 遍为 HUD，
+// 各自开一条 ffmpeg 管道把同一份视频解一遍。合并链把这两次并成**一次**：
+// 单条管道里 `split` 出两路滤镜（帧差图 / HUD 区），再用 `vstack` 拼成
+// **单帧单流**输出 —— 客户端读一帧、拆两路，在一遍循环里把两遍都算掉。
+//
+// ⚠️ 关键：必须是**单输出**。多输出（`-map` 两条流）会破坏 ffmpeg 的帧级
+//    并行（CUDA 文档 §5.6 的 0.33× 老账）；单输出拼接版实测双路几乎免费
+//    （16T：20.7s ≈ 单链 20.2s，28432 帧 / 通用-1 实测）。
+
+/// 合并帧一帧的字节数：上 400×225（帧差图）+ 下 400×150（HUD 区 + 右侧 pad）。
+/// 对应 [`VF_合并`] 的 `vstack` 输出（400×375 灰度）。
+pub const 合并帧字节: usize = 400 * 375;
+
+/// 合并链的滤镜链：一次解码 → `split` 两路 → `vstack` 拼成单帧单流。
+///
+/// * 上半 400×225 = 帧差图（与 [`VF_SMALL`] 逐字节同款：`scale=area`）
+/// * 下半 400×150 = HUD 区（与 [`vf_hud`] 同款 crop，只是右侧 pad 到 400 宽）
+///
+/// pad 的 40 列是拼接的代价（vstack 要求同宽），全片多出的数据量 ≈ 4%。
+pub const VF_合并: &str =
+    "split[a][b];[a]scale=400:225:flags=area,format=gray[a1];[b]crop=360:150:1560:0,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack";
+
+/// 从合并帧里拆出 HUD 区（360×150 连续灰度，共 [`HUD_BYTES`] 字节）写进 `dst`。
+///
+/// vstack 下半区每行 400B、有效只有前 360B（右边 40B 是 pad）——
+/// 150 次按行搬运，把 pad 剔掉拼成连续块（`Detector::detect` 要连续内存）。
+#[inline]
+fn 拆_hud(帧: &[u8], dst: &mut [u8]) {
+    debug_assert_eq!(帧.len(), 合并帧字节);
+    debug_assert_eq!(dst.len(), HUD_BYTES);
+    let 下半起 = PX; // 上半 400×225 = 90000B，下半从这儿开始
+    for r in 0..150 {
+        let 起 = 下半起 + r * 400;
+        dst[r * 360..(r + 1) * 360].copy_from_slice(&帧[起..起 + 360]);
+    }
+}
+
+/// 合并链一次扫描的全部产出。
+#[derive(Default)]
+pub struct 合并产物 {
+    /// 与帧号一一对应的帧差（未分析帧 = [`未知帧差`]）
+    pub diff: Vec<f32>,
+    /// 哪些帧真正分析过（含回补）——判据与统计用
+    pub 掩码: Vec<bool>,
+    /// 与帧号一一对应的 HUD（`要hud=false` 时为空）
+    pub hud: Vec<HudState>,
+    /// 插桩：`read_exact` 阻塞总时长
+    pub 读秒: f64,
+    /// 插桩：拆帧 + 帧差 + NCC 总时长
+    pub 算秒: f64,
+    /// 实际读到的帧数
+    pub 帧数: usize,
+}
+
+/// **合并链扫描**：单遍同时产出帧差、掩码与 HUD。
+///
+/// ## 与两遍结构的两个关键差异
+///
+/// ### ① HUD 延迟 `延迟` 帧出队（等掩码结算）
+///
+/// 第 2 遍的规矩是「掩码 true 的帧算 NCC、false 的继承/填零」。但掩码里
+/// **被跳过的帧**要等下一个采样帧（最坏 +2）才被回补或继承 —— 结算前读它
+/// 会把「未定」当「跳过」。所以 HUD 不是读到就算，而是**延后几帧**出队：
+///
+/// ```text
+/// 帧 j 的掩码在「j 之后第一个采样帧」处结算（最坏 j+2）
+/// ⇒ 读到帧 j+4 时出队 j —— 一定已结算，且出队顺序仍是帧号序
+/// ```
+///
+/// ### ② 没有闸门、没有共享掩码
+///
+/// 读写都在同一个线程里顺序发生（延迟队列只是逻辑上的重排），
+/// 两遍之间不需要任何同步设施 —— 这正是它对「单生产者闸门」那套的替代。
+///
+/// `要hud=false` 时只走帧差路（hud 留空，与两遍路径「HUD 关」等价）。
+pub fn scan_合并(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    total: Option<usize>,
+    跳: 跳帧参,
+    要hud: bool,
+    det: Option<&Detector>,
+    解码参数: &[String],
+    继承: bool,
+    out: &mut 合并产物,
+) {
+    let skip = 跳.窗口;
+    let 步长 = 跳.子步长.max(1);
+    let 冻结阈值 = 跳.冻结阈值;
+    // 要 HUD 但没给检测器 = 调用方配置错误 → 降级为只算帧差（不静默半算）
+    let 要hud = 要hud && det.is_some();
+
+    let mut child = match spawn(ffmpeg, video, VF_合并, 解码参数) {
+        Ok(c) => c,
+        Err(e) => {
+            push_log(sh, e);
+            return;
+        }
+    };
+    let Some(stdout) = child.stdout.take() else {
+        push_log(sh, "ffmpeg 没有给出标准输出");
+        return;
+    };
+    let mut r = BufReader::with_capacity(1 << 20, stdout);
+    let mut buf = vec![0u8; 合并帧字节];
+    // 环形缓冲：留最近 skip+2 帧的**帧差图**（补算用）——与 scan_small 同构
+    let 环容 = skip + 2;
+    let mut 环: Vec<(usize, Vec<u8>)> = Vec::with_capacity(环容);
+    let mut 时钟 = 跳帧器::new(skip);
+    let mut 基准: Option<(usize, Vec<u8>)> = None;
+    let mut 上一状态: Option<bool> = None;
+    let mut 基准差: f32 = 0.0;
+    let mut 差: Vec<f32> = Vec::new();
+    let mut 掩码: Vec<bool> = Vec::new();
+    let mut 读计数: usize = 0;
+    // HUD：延迟队列（帧号 + 拆好的 HUD 区）
+    let 延迟 = 4usize;
+    let mut p2队列: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    let mut hud: Vec<HudState> = Vec::new();
+    let mut 上次 = HudState::default();
+    let mut 读秒 = 0.0f64;
+    let mut 算秒 = 0.0f64;
+
+    loop {
+        let t读 = Instant::now();
+        if r.read_exact(&mut buf).is_err() {
+            break;
+        }
+        读秒 += t读.elapsed().as_secs_f64();
+        let t算 = Instant::now();
+        let i = 读计数;
+        读计数 += 1;
+
+        // ── 帧差路（与 `scan_small` 同一套状态机，逐行同构）──
+        环.push((i, buf[..PX].to_vec()));
+        if 环.len() > 环容 {
+            环.remove(0);
+        }
+        if 时钟.喂() {
+            let d = match &基准 {
+                None => 0.0,
+                Some((_, px)) => 帧差(&buf[..PX], px),
+            };
+            差.push(d);
+            掩码.push(true);
+            基准 = Some((i, buf[..PX].to_vec()));
+            let 本状态 = d < 冻结阈值;
+            let 中间 = 时钟.取走待补();
+            let 上一差 = 基准差;
+            let 要查 = 要回补(跳.判据, 上一状态, 本状态);
+            上一状态 = Some(本状态);
+            if 要查 {
+                let 找 = |k: usize| 环.iter().find(|(kk, _)| *kk == k).map(|(_, p)| p);
+                for (位置, j) in 中间.iter().enumerate() {
+                    let j = *j;
+                    if 位置 % 步长 == 0 {
+                        if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
+                            差[j] = 帧差(a, b);
+                            掩码[j] = true;
+                        }
+                    } else if 跳.继承未分析() {
+                        差[j] = 上一差;
+                    }
+                }
+            } else if 跳.继承未分析() {
+                for j in &中间 {
+                    差[*j] = 上一差;
+                }
+            }
+            基准差 = d;
+        } else {
+            差.push(未知帧差);
+            掩码.push(false);
+        }
+
+        // ── HUD 路：入队 + 到期出队（延迟 = 等掩码结算，见函数文档）──
+        if 要hud {
+            let mut p2 = vec![0u8; HUD_BYTES];
+            拆_hud(&buf, &mut p2);
+            p2队列.push_back((i, p2));
+            while p2队列.front().map_or(false, |(j, _)| *j + 延迟 <= i) {
+                if let Some((j, p2d)) = p2队列.pop_front() {
+                    let 要算 = 掩码.get(j).copied().unwrap_or(false);
+                    if 要算 {
+                        if let Some(det) = det {
+                            上次 = det.detect(&p2d, 360, 150);
+                        }
+                    }
+                    hud.push(if 要算 {
+                        上次
+                    } else if 继承 {
+                        上次
+                    } else {
+                        HudState::default()
+                    });
+                }
+            }
+        }
+
+        // ── 进度 / 预览（单遍 = 整条进度 0..1）──
+        let n = 差.len();
+        if let Ok(mut g) = sh.lock() {
+            g.tick += 1;
+            写进度(&mut g, n, total, 0.0, 1.0, 0);
+            if n % 30 == 0 {
+                g.stage = crate::ui_text::阶段_合并分析(n, total);
+                g.preview = Some(PreviewFrame {
+                    w: PROC_W,
+                    h: PROC_H,
+                    gray: buf[..PX].to_vec(),
+                    seq: g.tick,
+                    frame: n.saturating_sub(1),
+                });
+            }
+        }
+        算秒 += t算.elapsed().as_secs_f64();
+    }
+
+    // ── 收尾：把延迟队列里剩下的帧全部处理掉 ──
+    if 要hud {
+        while let Some((j, p2d)) = p2队列.pop_front() {
+            let 要算 = 掩码.get(j).copied().unwrap_or(false);
+            if 要算 {
+                if let Some(det) = det {
+                    上次 = det.detect(&p2d, 360, 150);
+                }
+            }
+            hud.push(if 要算 {
+                上次
+            } else if 继承 {
+                上次
+            } else {
+                HudState::default()
+            });
+        }
+    }
+
+    let _ = child.wait();
+    push_log(
+        sh,
+        crate::ui_text::日志_耗时分解("合并链", 读秒, 算秒, 读计数),
+    );
+    out.diff = 差;
+    out.掩码 = 掩码;
+    out.hud = hud;
+    out.读秒 = 读秒;
+    out.算秒 = 算秒;
+    out.帧数 = 读计数;
+}
+
 // ── 第 2 遍：HUD 状态 ─────────────────────────────────────
 /// 第 2 遍：HUD 状态（**按第 1 遍的掩码跳帧**）
 ///
@@ -916,6 +1171,33 @@ pub fn scan_hud_池(
 mod tests {
     use super::*;
     use crate::engine::跳帧判据::{定长, 状态窗口};
+
+    /// 拆帧：整帧 → 帧差图（上半连续）+ HUD 区（下半逐行剔除右侧 pad）。
+    /// 用「值 = 行号+1」的构造帧把每个字节的落位钉死，pad 绝对不能漏进来。
+    #[test]
+    fn 拆_hud按行剔掉pad() {
+        let mut 帧 = vec![0u8; 合并帧字节];
+        for b in 帧[..PX].iter_mut() {
+            *b = 1;
+        }
+        for r in 0..150usize {
+            let 起 = PX + r * 400;
+            for c in 0..360 {
+                帧[起 + c] = (r + 1) as u8;
+            }
+            for c in 360..400 {
+                帧[起 + c] = 200; // pad 专用值（与行号值域 1..=150 不重叠）
+            }
+        }
+        let mut dst = vec![0u8; HUD_BYTES];
+        拆_hud(&帧, &mut dst);
+        for r in 0..150usize {
+            for c in 0..360 {
+                assert_eq!(dst[r * 360 + c], (r + 1) as u8, "歪了：行{r} 列{c}");
+            }
+        }
+        assert!(dst.iter().all(|&v| v != 200), "pad 数据漏进了 HUD 区");
+    }
 
     /// **定长（旧）**：只看"当前采样帧画面冻不冻结"，完全不看窗口另一端。
     /// 它有个已知缺口：暂停**结束**那一侧（冻结 → 运动）不会回头细看，

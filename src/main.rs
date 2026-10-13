@@ -595,6 +595,10 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     if args.iter().any(|a| a == "--nopipe") {
         cfg.流水线 = false;
     }
+    // `--nohebing` = 关闭合并链（回到旧两遍路径，做 A/B 对照）
+    if args.iter().any(|a| a == "--nohebing") {
+        cfg.合并链 = false;
+    }
     // `--skiplf` = 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值，见 README）
     if args.iter().any(|a| a == "--skiplf") {
         cfg.跳过去块滤波 = true;
