@@ -1,0 +1,10 @@
+======== 干扰2 23:03:34 ========
+基线1 N=64 | bench: utime=149.641s stime=21.828s rtime=13.308s
+-- copy 干扰（8线程带宽）+ N=64 --
+copy   N=64 | bench: utime=180.234s stime=21.125s rtime=19.827s
+基线2 N=64 | bench: utime=156.234s stime=23.547s rtime=13.493s
+--- qsv 探针 ---
+qsv 裸解码 | [vist#0:0/h264 @ 000001d8343d1cc0] [dec:h264_qsv @ 000001d834bd0780] Hardware device setup failed for decoder: Unknown error occurred
+Error opening output file -.
+Error opening output files: Unknown error occurred
+======== 结束 23:04:52 ========

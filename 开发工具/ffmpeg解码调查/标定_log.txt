@@ -1,0 +1,35 @@
+======== 开始 10-13 22:32:20 · 逻辑核 32 ========
+--- PASS1 单进程线程曲线（带滤镜链 · 全片）---
+单进程 N=8 | bench: utime=120.344s stime=11.578s rtime=32.945s | 墙钟 33.55s | 吞吐 847 fps
+单进程 N=1 | bench: utime=103.156s stime=6.609s rtime=85.659s | 墙钟 86.27s | 吞吐 329 fps
+单进程 N=2 | bench: utime=109.984s stime=8.594s rtime=62.764s | 墙钟 63.36s | 吞吐 448 fps
+单进程 N=4 | bench: utime=113.375s stime=9.781s rtime=52.898s | 墙钟 53.48s | 吞吐 531 fps
+单进程 N=16 | bench: utime=129.328s stime=18.094s rtime=21.014s | 墙钟 21.62s | 吞吐 1315 fps
+单进程 N=24 | bench: utime=125.250s stime=24.797s rtime=16.107s | 墙钟 16.74s | 吞吐 1698 fps
+单进程 N=32 | bench: utime=133.328s stime=27.188s rtime=14.327s | 墙钟 14.98s | 吞吐 1897 fps
+单进程 N=48 | bench: utime=146.219s stime=27.469s rtime=12.752s | 墙钟 13.42s | 吞吐 2118 fps
+单进程 N=64 | bench: utime=156.703s stime=25.547s rtime=10.744s | 墙钟 11.42s | 吞吐 2489 fps
+单进程 N=8 | bench: utime=98.172s stime=17.797s rtime=23.630s | 墙钟 24.26s | 吞吐 1171 fps
+--- PASS2 多进程组合（全片切分 · 与段版同法）---
+多进程 P=2 × T=16 | 墙钟 16.39s | 吞吐 1734 fps
+多进程 P=3 × T=10 | 墙钟 14.59s | 吞吐 1948 fps
+多进程 P=4 × T=8 | 墙钟 13.76s | 吞吐 2066 fps
+多进程 P=4 × T=12 | 墙钟 13.35s | 吞吐 2129 fps
+多进程 P=4 × T=16 | 墙钟 13.20s | 吞吐 2153 fps
+多进程 P=6 × T=5 | 墙钟 13.85s | 吞吐 2052 fps
+多进程 P=8 × T=4 | 墙钟 13.19s | 吞吐 2155 fps
+多进程 P=8 × T=8 | 墙钟 11.48s | 吞吐 2476 fps
+--- PASS3 三层对照（-f null = 丢弃输出）---
+裸解码   N=4 | bench: utime=81.297s stime=5.297s rtime=45.697s
+解码+滤镜 N=4 | bench: utime=101.062s stime=10.047s rtime=40.669s
+裸解码   N=8 | bench: utime=74.656s stime=7.219s rtime=24.205s
+解码+滤镜 N=8 | bench: utime=96.750s stime=14.859s rtime=23.412s
+裸解码   N=16 | bench: utime=92.859s stime=8.906s rtime=17.095s
+解码+滤镜 N=16 | bench: utime=129.984s stime=18.625s rtime=19.362s
+裸解码   N=32 | bench: utime=107.297s stime=9.078s rtime=15.289s
+解码+滤镜 N=32 | bench: utime=142.078s stime=19.188s rtime=18.663s
+--- PASS4 slice 线程与核显探针 ---
+slice线程 N=8 | bench: utime=74.828s stime=2.688s rtime=92.136s
+d3d11va 裸解码 | bench: utime=34.172s stime=20.797s rtime=56.609s
+d3d11va 全链 | bench: utime=82.438s stime=29.203s rtime=76.780s
+======== 结束 10-13 22:52:53 ========

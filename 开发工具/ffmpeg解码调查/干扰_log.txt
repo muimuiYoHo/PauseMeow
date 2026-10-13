@@ -1,0 +1,8 @@
+======== 干扰实验 22:59:59 ========
+基线1 | bench: utime=87.906s stime=4.891s rtime=28.071s
+-- burn（8线程CPU 满负荷）--
+burn  | bench: utime=103.359s stime=5.500s rtime=27.920s
+-- copy（8线程 64MB 拷贝打带宽）--
+copy  | bench: utime=113.406s stime=6.359s rtime=27.858s
+基线2 | bench: utime=86.312s stime=6.422s rtime=29.003s
+======== 结束 23:02:49 ========
