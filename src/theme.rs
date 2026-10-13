@@ -987,7 +987,12 @@ fn 属性行内(
 /// 比 [`属性开关`] 好在**选项数不限**（编码器常有 4~6 个），
 /// 且能在下拉项上挂各自的说明（`说明` 与 `选项` 等长，可省略）。
 ///
-/// 返回被选中的下标（没改返回 `None`）。
+/// `禁用` 的语义与 [`属性开关`] 完全一致：整行置灰、点击递不进来
+/// （`Sense::hover()` 而非 click），**浮层照常弹** —— 原因由调用方拼进 `行提示`；
+/// 且禁用时调用方应传**实际生效值**当 `当前`，别显示「用户存的值」。
+///
+/// 返回被选中的下标（没改、或禁用时返回 `None`）。
+#[allow(clippy::too_many_arguments)]
 pub fn 属性下拉(
     ui: &mut egui::Ui,
     标签: &str,
@@ -995,6 +1000,7 @@ pub fn 属性下拉(
     当前: usize,
     说明: &[&str],
     行提示: &str,
+    禁用: bool,
 ) -> Option<usize> {
     let 宽 = ui.available_width();
     let (rect, 行响应) = ui.allocate_exact_size(egui::vec2(宽, 属性行高), egui::Sense::hover());
@@ -1002,7 +1008,8 @@ pub fn 属性下拉(
     if !行提示.is_empty() {
         行响应.clone().on_hover_text(行提示);
     }
-    if 行响应.hovered() {
+    // 置灰行不画悬停底色 —— 它不该对悬停做反应（但 tooltip 照弹）
+    if 行响应.hovered() && !禁用 {
         ui.painter()
             .rect_filled(rect.expand2(egui::vec2(-2.0, 0.0)), 2.0, 行悬停色(ui));
     }
@@ -1012,7 +1019,7 @@ pub fn 属性下拉(
         egui::Align2::LEFT_CENTER,
         标签,
         egui::FontId::proportional(12.5),
-        弱文字色(ui),
+        if 禁用 { 禁用文字色(ui) } else { 弱文字色(ui) },
     );
 
     let 钮宽 = 132.0;
@@ -1021,13 +1028,21 @@ pub fn 属性下拉(
         egui::vec2(钮宽, 18.0),
     );
     let id = ui.id().with(("下拉", 标签));
-    let 响应 = ui.interact(框, id, egui::Sense::click());
+    // 禁用的行只留 hover 感知（tooltip 用），点击根本递不到这里
+    let 响应 = ui.interact(
+        框,
+        id,
+        if 禁用 { egui::Sense::hover() } else { egui::Sense::click() },
+    );
 
     // 底 + 描边 + 文字 + 右侧小三角
     let 控件底 = 控件色(ui);
     let 悬停底 = if 深(ui) { PR_悬停 } else { LT_悬停 };
-    ui.painter()
-        .rect_filled(框, 3.0, if 响应.hovered() { 悬停底 } else { 控件底 });
+    ui.painter().rect_filled(
+        框,
+        3.0,
+        if 响应.hovered() && !禁用 { 悬停底 } else { 控件底 },
+    );
     ui.painter()
         .rect_stroke(框, 3.0, egui::Stroke::new(1.0, 描边色(ui)), egui::StrokeKind::Inside);
     let cur = 当前.min(选项.len().saturating_sub(1));
@@ -1037,7 +1052,7 @@ pub fn 属性下拉(
         egui::Align2::LEFT_CENTER,
         选项.get(cur).copied().unwrap_or("—"),
         egui::FontId::proportional(12.0),
-        文字色(ui),
+        if 禁用 { 禁用文字色(ui) } else { 文字色(ui) },
     );
     // 下拉三角
     let ax = 框.right() - 12.0;
@@ -1048,7 +1063,7 @@ pub fn 属性下拉(
             egui::pos2(ax + 3.5, ay - 1.6),
             egui::pos2(ax, ay + 2.4),
         ],
-        弱,
+        if 禁用 { 禁用文字色(ui) } else { 弱 },
         egui::Stroke::NONE,
     ));
 

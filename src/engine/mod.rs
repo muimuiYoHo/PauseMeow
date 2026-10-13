@@ -690,6 +690,17 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 ),
             );
         }
+        // 段版（并行分段数）挂在合并链路径下 —— 合并链不生效时它也不会跑。
+        // UI 已按同样条件置灰，但 CLI / 配置差异没有那道界面 —— 绝不静默。
+        if cfg.分片段数 > 1 && !合并链用 {
+            push_log(
+                &sh,
+                crate::ui_text::日志_段版未启用(
+                    cfg.分片段数,
+                    "合并链未生效（段版只在 CPU 解码路径可用）",
+                ),
+            );
+        }
 
         if 合并链用 {
             let t = Instant::now();
@@ -715,10 +726,23 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 n => n,
             };
 
+            // 段版设了段数却没跑成时的留痕：条件不满足（HUD 关 / 池关 / 总帧未知）
+            // 也必须有声 —— 绝不静默降级。UI 侧已按同样条件置灰，这里兜 CLI / 配置差异。
+            if cfg.分片段数 > 1 && !(cfg.use_hud && 池线程 >= 2 && total.is_some()) {
+                let 因 = if !cfg.use_hud {
+                    "HUD 判断已关（段版依赖 NCC 池化）"
+                } else if 池线程 < 2 {
+                    "工作池已关（段版需要池化）"
+                } else {
+                    "总帧数未知（探测失败）"
+                };
+                push_log(&sh, crate::ui_text::日志_段版未启用(cfg.分片段数, 因));
+            }
+
             // ── 段版（多段合并链）优先尝试：见 `decode` 模块头「相位后置」──
             //
-            // 条件：显式开了段数（CLI `--seg`）、HUD 在（NCC 池必需）、
-            // 池线程 ≥2（段内池化是性能前提）。任何失败 → 回退单管道。
+            // 条件：显式开了段数（CLI `--seg` / UI「并行分段数」）、HUD 在
+            // （NCC 池必需）、池线程 ≥2（段内池化是性能前提）。任何失败 → 回退单管道。
             let mut 段版成 = false;
             if cfg.分片段数 > 1 && cfg.use_hud && 池线程 >= 2 {
                 if let Some(总) = total {
