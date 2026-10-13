@@ -781,4 +781,60 @@ mod simd_tests {
             let _ = simd可用();
         }
     }
+
+    /// 手工基准：单次 `detect` 的真实成本（**不进 CI**，按需手动跑）。
+    ///
+    /// ```text
+    /// cargo test --release bench_detect -- --ignored --nocapture
+    /// ```
+    ///
+    /// 需要先在**项目根**裁一帧真实 HUD 数据（`测试帧.raw`，360×150 灰度）：
+    /// ```text
+    /// ffmpeg -i 通用-1.mp4 -frames:v 1 -vf "crop=360:150:1560:0,format=gray" \
+    ///        -f rawvideo -pix_fmt gray 测试帧.raw
+    /// ```
+    ///
+    /// 为什么要有它：`hw::默认池` 的注释说「SIMD 化后 0.013 ms/帧」，
+    /// 但 2026-10-13 的实测里第 2 遍本地计算 = 15.8 s（按全帧平均 0.56 ms/帧）
+    /// —— 两者差 40 倍，必须用真实数据、真实模板量一次，别再靠猜。
+    #[test]
+    #[ignore]
+    fn bench_detect() {
+        let det = match Detector::load() {
+            Ok(d) => d,
+            Err(e) => panic!("模板加载失败: {e}"),
+        };
+        let img =
+            std::fs::read("测试帧.raw").expect("缺 测试帧.raw（见本测试注释里的裁剪命令）");
+        assert_eq!(img.len(), 360 * 150, "测试帧必须是 360×150 灰度");
+        for _ in 0..200 {
+            det.detect(&img, 360, 150); // 预热
+        }
+        let n = 2000u32;
+        let t0 = std::time::Instant::now();
+        for _ in 0..n {
+            det.detect(&img, 360, 150);
+        }
+        let 单次 = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        eprintln!("detect 单次: {单次:.3} ms");
+        eprintln!(
+            "外推全片 28432 帧：每帧全算 {:.1}s · 按 1/3 采样（9477 帧）{:.1}s",
+            单次 * 28432.0 / 1000.0,
+            单次 * 9477.0 / 1000.0
+        );
+        // 8 线程并行（模拟工作池；每个 worker 自己载一份模板）
+        let t0 = std::time::Instant::now();
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    let d2 = Detector::load().unwrap();
+                    for _ in 0..(n / 8) {
+                        d2.detect(&img, 360, 150);
+                    }
+                });
+            }
+        });
+        let 并行 = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        eprintln!("8 线程并行单次等效: {并行:.3} ms（加速比 {:.1}×）", 单次 / 并行);
+    }
 }

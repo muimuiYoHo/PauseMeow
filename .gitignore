@@ -13,3 +13,4 @@ rust_bench.csv
 *.part
 # 测试素材（视频动辄几百 MB，绝不入库）
 测试集/
+测试帧.raw
