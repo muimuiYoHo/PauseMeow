@@ -610,6 +610,16 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         // ⚠️ 与「混合」档的区别：混合两遍都开但**第 2 遍拿不到掩码**（全帧算 NCC）；
         //    流水线两遍都开**而且掩码精确**。本机实测 GPU 硬解更慢，所以两边都软解。
         let 流水线 = cfg.流水线 && cfg.use_hud && !并行;
+        // 开了却没生效 —— 必须留痕。UI 侧已置灰拦住（见 `app::流水线可用`），
+        // CLI / 配置差异没有那道界面，走这条兜底。
+        if cfg.流水线 && !流水线 {
+            let 因 = if !cfg.use_hud {
+                "HUD 检测已关，没有第 2 遍可重叠"
+            } else {
+                "两遍并行占着"
+            };
+            push_log(&sh, crate::ui_text::日志_流水线未生效(因));
+        }
         if 流水线 {
             let 总起 = Instant::now();
             let 闸门 = decode::帧号闸门::new();

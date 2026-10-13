@@ -244,6 +244,19 @@ pub fn 弱文字色(ui: &egui::Ui) -> Color32 {
     if 深(ui) { PR_弱文字 } else { LT_弱文字 }
 }
 
+/// 「置灰」文字色 —— 控件被**结构性限制**（开了也用不了）时用。
+///
+/// 不另写死一个灰：拿当前主题的次要文字色按比例压暗，深浅主题都成立。
+#[inline]
+pub fn 禁用文字色(ui: &egui::Ui) -> Color32 {
+    let c = 弱文字色(ui);
+    Color32::from_rgb(
+        (c.r() as f32 * 0.55) as u8,
+        (c.g() as f32 * 0.55) as u8,
+        (c.b() as f32 * 0.55) as u8,
+    )
+}
+
 /// 正文色
 #[inline]
 pub fn 文字色(ui: &egui::Ui) -> Color32 {
@@ -1086,13 +1099,21 @@ pub fn 属性下拉(
 
 /// PR 风格的**开关行**：`标签` … 右侧一个「填充/适合」那种小胶囊按钮组。
 ///
-/// 返回被点中的选项下标（没点返回 `None`）。
+/// `禁用` = 这一行当前**开了也用不了**（结构性限制，不是性能建议）：
+/// 整行置灰、按钮连点击感知都不给（不是「点了返回 None」，是「点不到」），
+/// 但**浮层照常弹出** —— 用户得知道为什么不能开，原因由调用方拼进 `行提示`。
+///
+/// ⚠️ 禁用时调用方传的 `当前` 应传**实际生效值**而不是「用户存的值」，
+/// 否则置灰行显示「开」而引擎跑的是「关」，那是另一种莫名其妙。
+///
+/// 返回被点中的选项下标（没点、或禁用时返回 `None`）。
 pub fn 属性开关(
     ui: &mut egui::Ui,
     标签: &str,
     选项: &[&str],
     当前: usize,
     行提示: &str,
+    禁用: bool,
 ) -> Option<usize> {
     let 宽 = ui.available_width();
     let (rect, 行响应) = ui.allocate_exact_size(egui::vec2(宽, 属性行高), egui::Sense::hover());
@@ -1101,7 +1122,8 @@ pub fn 属性开关(
         行响应.clone().on_hover_text(行提示);
     }
     // 底色先画（同 `属性行内`：底色画在文字之后会把标签盖住）
-    if 行响应.hovered() {
+    // 置灰行不画悬停底色 —— 它不该对悬停做反应（但 tooltip 照弹）
+    if 行响应.hovered() && !禁用 {
         ui.painter()
             .rect_filled(rect.expand2(egui::vec2(-2.0, 0.0)), 2.0, 行悬停色(ui));
     }
@@ -1111,7 +1133,7 @@ pub fn 属性开关(
         egui::Align2::LEFT_CENTER,
         标签,
         egui::FontId::proportional(12.5),
-        弱文字色(ui),
+        if 禁用 { 禁用文字色(ui) } else { 弱文字色(ui) },
     );
 
     // 从右边往左排按钮
@@ -1128,17 +1150,25 @@ pub fn 属性开关(
     let 描边 = 描边色(ui);
     let 正文 = 文字色(ui);
     let 弱 = 弱文字色(ui);
+    let 禁用字 = 禁用文字色(ui);
 
     for (i, 名) in 选项.iter().enumerate() {
         let 框 = egui::Rect::from_min_size(
             egui::pos2(x, rect.center().y - 9.0),
             egui::vec2(钮宽, 18.0),
         );
-        let 响应 = ui.interact(框, ui.id().with(("开关", 标签, i)), egui::Sense::click());
-        let 选中 = i == 当前;
+        // 禁用的行只留 hover 感知（tooltip 用），点击根本递不到调用方
+        let 响应 = ui.interact(
+            框,
+            ui.id().with(("开关", 标签, i)),
+            if 禁用 { egui::Sense::hover() } else { egui::Sense::click() },
+        );
+        // 置灰时「选中态」也不画 —— 那一抹蓝紫是「可操作」的信号，
+        //  inert 的行不该有。两个钮一样暗，整行读作「用不了」。
+        let 选中 = i == 当前 && !禁用;
         let 底 = if 选中 {
             激活底
-        } else if 响应.hovered() {
+        } else if 响应.hovered() && !禁用 {
             悬停底
         } else {
             控件底
@@ -1153,7 +1183,7 @@ pub fn 属性开关(
             egui::Align2::CENTER_CENTER,
             名,
             egui::FontId::proportional(12.0),
-            if 选中 { 正文 } else { 弱 },
+            if 禁用 { 禁用字 } else if 选中 { 正文 } else { 弱 },
         );
         if 响应.clicked() {
             命中 = Some(i);
@@ -1415,5 +1445,87 @@ mod 参数值点击测试 {
         跑一帧(&ctx, &mut 值, vec![]);
 
         assert!((值 - 1.0).abs() < 1e-4, "99 应被钳到范围上限 1.0，实际 {值}");
+    }
+}
+
+// ══════════════════════════════ 测试：开关行的「置灰」 ══════════════════════════
+//
+// 2026-10-12：流水线 / 切点吸附在结构性不满足时整行置灰。
+// 置灰必须是**点不到**，不是「点了返回 None 但看着还能点」——
+// 后者的体感就是「设了没生效」，正是这次要消灭的东西。
+#[cfg(test)]
+mod 开关置灰测试 {
+    use super::*;
+
+    /// 「开」钮的中点：行宽 300，两钮各 52 宽、间距 6，从右往左排。
+    fn 开钮中点() -> egui::Pos2 {
+        let 总宽 = 52.0 * 2.0 + 6.0;
+        let x = 300.0 - 8.0 - 总宽 + 52.0 / 2.0;
+        egui::pos2(x, 属性行高 / 2.0)
+    }
+
+    // 复刻 `参数值点击测试` 里的鼠标助手（两个 mod 保持独立，不互相拆私有项）
+    fn 鼠标(p: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }
+    }
+
+    fn 跑一帧(
+        ctx: &egui::Context,
+        禁用: bool,
+        当前: usize,
+        事件: Vec<egui::Event>,
+    ) -> Option<usize> {
+        let 输入 = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 300.0),
+            )),
+            events: 事件,
+            ..Default::default()
+        };
+        let mut 选中 = None;
+        let mut 输出 = ctx.run_ui(输入, |ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(300.0, 属性行高), egui::Sense::hover());
+            let mut 子 = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+            选中 = 属性开关(&mut 子, "测试开关", &["开", "关"], 当前, "", 禁用);
+        });
+        // 无头测试没有渲染后端，纹理增量必须自己清掉（否则 drop 时会 panic）
+        输出.textures_delta.clear();
+        选中
+    }
+
+    /// 在指定位置完成一次「移动 → 按下 → 抬起」。
+    fn 点一下(ctx: &egui::Context, 禁用: bool, 当前: usize, p: egui::Pos2) -> Option<usize> {
+        跑一帧(ctx, 禁用, 当前, vec![]); // 布局
+        跑一帧(ctx, 禁用, 当前, vec![egui::Event::PointerMoved(p)]);
+        跑一帧(ctx, 禁用, 当前, vec![鼠标(p, true)]);
+        跑一帧(ctx, 禁用, 当前, vec![鼠标(p, false)]) // 抬起 → clicked()
+    }
+
+    /// 核心断言：置灰 = 点不到（不是点了没反应，是点击感知都没给）。
+    #[test]
+    fn 置灰行点不到() {
+        let ctx = egui::Context::default();
+        assert!(
+            点一下(&ctx, true, 1, 开钮中点()).is_none(),
+            "置灰的开关行不该把点击递给调用方"
+        );
+    }
+
+    /// 回归护栏：新增的 `禁用` 参数不许把正常行的点击弄坏。
+    #[test]
+    fn 正常行照样点得动() {
+        let ctx = egui::Context::default();
+        assert_eq!(
+            点一下(&ctx, false, 1, 开钮中点()),
+            Some(0),
+            "不禁用的行必须照常返回被点中的下标"
+        );
     }
 }

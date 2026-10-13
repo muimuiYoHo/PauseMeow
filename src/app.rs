@@ -1280,12 +1280,23 @@ impl App {
                     }
 
                     // ── 两遍流水线：帧差与 HUD 重叠运行 ──
+                    //
+                    // ⚠️ **不是想开就能开** —— HUD 关着就没有第 2 遍，两遍无从重叠
+                    // （见 `流水线可用`）。不满足就整行置灰 + 浮层解释原因，
+                    // 且显示**实际生效值**（关）—— 别让用户以为设了没生效。
+                    // 引擎侧也有一层兜底 + 留痕（CLI 用）。
+                    let 流水线卡因 = 流水线可用(self.use_hud);
+                    let 流水线浮层 = match 流水线卡因 {
+                        Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_流水线),
+                        None => T::说明_流水线.to_owned(),
+                    };
                     if let Some(i) = crate::theme::属性开关(
                         ui,
                         T::参数_流水线行,
                         &[T::通用_开, T::通用_关],
-                        if self.流水线 { 0 } else { 1 },
-                        T::说明_流水线,
+                        if self.流水线 && 流水线卡因.is_none() { 0 } else { 1 },
+                        &流水线浮层,
+                        流水线卡因.is_some(),
                     ) {
                         self.流水线 = i == 0;
                         self.selftest.mark(
@@ -1327,6 +1338,7 @@ impl App {
                         &[T::通用_开, T::通用_关],
                         if self.跳过去块滤波 { 0 } else { 1 },
                         T::说明_跳过去块滤波,
+                        false,
                     ) {
                         self.跳过去块滤波 = i == 0;
                         self.selftest.mark(
@@ -1413,6 +1425,7 @@ impl App {
                         &["启用", "关闭"],
                         if self.use_hud { 0 } else { 1 },
                         T::参数_HUD判据_提示,
+                        false,
                     ) {
                         self.use_hud = i == 0;
                     }
@@ -1423,6 +1436,7 @@ impl App {
                         &["逐帧", "分段"],
                         if self.per_frame { 0 } else { 1 },
                         T::说明_逐帧分段,
+                        false,
                     ) {
                         self.per_frame = i == 0;
                         self.selftest.mark("属性面板参数行", "判定方式切换");
@@ -1562,29 +1576,28 @@ impl App {
                         &["开", "关"],
                         if self.keyframe_copy { 0 } else { 1 },
                         T::说明_保留原关键帧,
+                        false,
                     ) {
                         self.keyframe_copy = i == 0;
                     }
                     // 切点吸附关键帧 —— 只在「保留原关键帧」开着时才有意义
                     // （它是让直通真的能生效的手段；直通关了就没有可吸附的东西了）。
-                    {
-                        let 可改 = self.keyframe_copy;
-                        let 行 = crate::theme::属性开关(
-                            ui,
-                            T::参数_切点吸附,
-                            &["开", "关"],
-                            if self.吸附关键帧 { 0 } else { 1 },
-                            if 可改 {
-                                T::说明_切点吸附
-                            } else {
-                                "「保留原关键帧」关着时不生效：没有直通可走，吸附也就无从谈起"
-                            },
-                        );
-                        if 可改 {
-                            if let Some(i) = 行 {
-                                self.吸附关键帧 = i == 0;
-                            }
-                        }
+                    // 开不了就**置灰**：不是静默忽略点击，用户看得见、也知道为什么。
+                    let 行 = crate::theme::属性开关(
+                        ui,
+                        T::参数_切点吸附,
+                        &["开", "关"],
+                        if self.吸附关键帧 { 0 } else { 1 },
+                        if self.keyframe_copy {
+                            T::说明_切点吸附
+                        } else {
+                            "「保留原关键帧」关着时不生效：没有直通可走，吸附也就无从谈起"
+                        },
+                        !self.keyframe_copy,
+                    );
+                    // 置灰时 `属性开关` 自己就不返回点击，这里直接收
+                    if let Some(i) = 行 {
+                        self.吸附关键帧 = i == 0;
                     }
                     if let Some(i) = crate::theme::属性开关(
                         ui,
@@ -1592,6 +1605,7 @@ impl App {
                         &["开", "关"],
                         if self.keep_audio { 0 } else { 1 },
                         T::说明_音频,
+                        false,
                     ) {
                         self.keep_audio = i == 0;
                     }
@@ -1601,6 +1615,7 @@ impl App {
                         &["开", "关"],
                         if self.decode_hw { 0 } else { 1 },
                         T::说明_CUDA硬解,
+                        false,
                     ) {
                         self.decode_hw = i == 0;
                     }
@@ -3176,6 +3191,23 @@ fn 联动硬件(动了解码: bool, 新值: usize, 另一个: usize) -> (usize, 
     }
 }
 
+/// 流水线开关的**可用性** —— 纯函数，便于单测。
+///
+/// 返回 `Some(原因)` = 现在开不了：界面整行置灰、浮层解释、显示实际生效值。
+///
+/// 这条约束是**结构性**的，不是性能取舍 —— 所以界面上直接禁掉，
+/// 而不是「让它开着但引擎偷偷忽略」。后者正是「设了没生效」的来源：
+/// 用户看着开关是「开」，跑起来却是串行，还查不出为什么。
+///
+/// 唯一约束：**HUD 关** ⇒ 第 2 遍不存在，两遍无从重叠。
+fn 流水线可用(依据hud: bool) -> Option<&'static str> {
+    if !依据hud {
+        Some(T::流水线_禁用于_HUD关)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod 联动测试 {
     use super::联动硬件;
@@ -3217,5 +3249,24 @@ mod 联动测试 {
     #[test]
     fn 只换解码的组合不被误伤() {
         assert_eq!(联动硬件(true, 1, 0), (1, 0));
+    }
+}
+
+#[cfg(test)]
+mod 流水线测试 {
+    use super::流水线可用;
+
+    /// 默认配置（HUD 开）必须放行 —— 这条不过就是默认体验坏了。
+    #[test]
+    fn 默认配置放行() {
+        assert!(流水线可用(true).is_none());
+    }
+
+    /// HUD 关 ⇒ 没有第 2 遍可重叠，开了也是空转。这是**唯一**约束。
+    #[test]
+    fn hud_关就禁() {
+        assert!(流水线可用(false).is_some());
+        let 因 = 流水线可用(false).unwrap();
+        assert!(因.contains("HUD"), "应报 HUD 原因，实际：{因}");
     }
 }
