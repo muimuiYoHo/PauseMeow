@@ -1122,6 +1122,12 @@ pub struct 段扫描产物 {
     pub hud: Vec<HudState>,
     pub 对齐: 段落点,
     pub 读计数: usize,
+    /// 诊断：读帧累计秒（`read_exact` 阻塞 = 等解码 + 管道传输）
+    pub 读帧秒: f64,
+    /// 诊断：本地计算累计秒（拆帧 + 差分 + NCC 送池）
+    pub 本地秒: f64,
+    /// 诊断：段尾收尾秒（EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚）
+    pub 收尾秒: f64,
 }
 
 /// 段间锚通道：上游发布「全局 S−1 / S−2 的画面」，下游等待取用。
@@ -1364,6 +1370,8 @@ pub fn scan_合并_段(
     }
 
     // ── 流式循环（scope 内：NCC workers 与读取并发）──
+    let mut 读帧累计 = 0.0f64;
+    let mut 本地累计 = 0.0f64;
     std::thread::scope(|s| {
         if 池化 {
             for _ in 0..池线程 {
@@ -1392,9 +1400,12 @@ pub fn scan_合并_段(
         drop(tx果.take());
 
         loop {
+            let 轮起 = Instant::now();
             if r.read_exact(&mut buf).is_err() {
                 break;
             }
+            let 读到 = 轮起.elapsed().as_secs_f64();
+            读帧累计 += 读到;
             let p = 读计数;
             读计数 += 1;
             let p1 = &buf[..PX];
@@ -1442,9 +1453,13 @@ pub fn scan_合并_段(
                 g.tick += 1;
                 写进度(&mut g, p, None, 0.0, 1.0, 0);
             }
+            本地累计 += 轮起.elapsed().as_secs_f64() - 读到;
         }
         drop(tx任务.take());
     });
+
+    // ── 收尾计时：EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚 ──
+    let t收尾 = Instant::now();
 
     // ── EOF 残帧回退 ──
     //
@@ -1593,6 +1608,9 @@ pub fn scan_合并_段(
     out.hud = hud;
     out.对齐 = 对齐;
     out.读计数 = 读计数;
+    out.读帧秒 = 读帧累计;
+    out.本地秒 = 本地累计;
+    out.收尾秒 = t收尾.elapsed().as_secs_f64();
     Ok(())
 }
 

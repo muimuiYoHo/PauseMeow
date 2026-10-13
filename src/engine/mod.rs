@@ -542,8 +542,14 @@ fn 跑段版(
     let mut 差2: Vec<f32> = Vec::new();
     let mut 掩2: Vec<bool> = Vec::new();
     let mut hud2: Vec<HudState> = Vec::new();
+    let mut 读帧和 = 0.0f64;
+    let mut 本地和 = 0.0f64;
+    let mut 收尾和 = 0.0f64;
     for (_, 果) in 结果们 {
         if let Ok(产) = 果 {
+            读帧和 += 产.读帧秒;
+            本地和 += 产.本地秒;
+            收尾和 += 产.收尾秒;
             差2.extend(产.差);
             掩2.extend(产.掩码);
             hud2.extend(产.hud);
@@ -565,6 +571,12 @@ fn 跑段版(
             每段池,
             起.elapsed().as_secs_f32()
         ),
+    );
+    // 段版耗时细分（每段均值）—— 与单管道的「合并链细分」对齐，定位瓶颈用
+    let n = 段数 as f64;
+    push_log(
+        sh,
+        crate::ui_text::日志_段版细分(读帧和 / n, 本地和 / n, 收尾和 / n, 段数),
     );
     true
 }
