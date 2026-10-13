@@ -160,6 +160,29 @@ fn spawn(ffmpeg: &str, video: &str, vf: &str, 解码参数: &[String]) -> Result
         .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
 }
 
+/// 段版 spawn：`-ss` 等在 `-i` **前**，`-frames:v` 在 `-i` **后**（输出选项）。
+///
+/// ⚠️ 与 [`spawn`] 分开是刻意的：`-frames:v` 放错位置会**静默失效**（放前面
+/// 就不是输出选项了），分片时代踩过这个坑，别合并两个函数。
+fn spawn_段(
+    ffmpeg: &str,
+    video: &str,
+    vf: &str,
+    解码参数前: &[String],
+    取帧数: usize,
+) -> Result<Child, String> {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(解码参数前)
+        .args(["-i", video, "-frames:v", &取帧数.to_string()])
+        .args(["-vf", vf])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
+}
+
 fn progress(done: usize, total: Option<usize>, lo: f32, hi: f32) -> f32 {
     let r = match total {
         Some(t) if t > 0 => (done as f32 / t as f32).min(1.0),
@@ -674,8 +697,16 @@ pub const 合并帧字节: usize = 400 * 375;
 /// * 下半 400×150 = HUD 区（与 [`vf_hud`] 同款 crop，只是右侧 pad 到 400 宽）
 ///
 /// pad 的 40 列是拼接的代价（vstack 要求同宽），全片多出的数据量 ≈ 4%。
+///
+/// ## 为什么每条分支都要先 `format=yuv420p`（2026-10-13 夜实证）
+///
+/// **没有它，带 `-ss` 的段会与顺序解码出 ±4 灰阶的像素差**（12% 像素、MAD 0.12，
+/// 与线程数无关）：split 分支的帧缓冲协商存在路径依赖 —— seek 后解码器给的帧
+/// 布局与顺序解码不同，scale/format 的 SIMD 走不同分支。`format=yuv420p`（同
+/// 格式声明）把输入拉齐到规范布局，**seek 输出与顺序输出逐字节一致**；
+/// 且它本身是**无操作声明**（顺序下与原链输出逐字节相同，语义不变）。
 pub const VF_合并: &str =
-    "split[a][b];[a]scale=400:225:flags=area,format=gray[a1];[b]crop=360:150:1560:0,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack";
+    "split[a][b];[a]format=yuv420p,scale=400:225:flags=area,format=gray[a1];[b]format=yuv420p,crop=360:150:1560:0,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack";
 
 /// 从合并帧里拆出 HUD 区（360×150 连续灰度，共 [`HUD_BYTES`] 字节）写进 `dst`。
 ///
@@ -1045,6 +1076,526 @@ pub fn scan_合并(
 }
 
 
+// ══════════════ 段版（多段合并链）══════════════
+//
+// 目标：把单管道合并链拆成 N 段并行（每段一个 ffmpeg），突破单进程帧级
+// 并行上限（≈6.18 核）——骨架实测 4 段×8T ≈ 14.1s vs 单管道 32T 16.3s。
+//
+// ## 相位后置（核心设计）
+//
+// 段的 `-ss` 落点不可预测（历史怪癖 ±2 帧）。分片时代靠「先知道落点才能
+// 喂时钟」——但那样每段都要等对齐才能处理，帧流会被背压卡死。本实现把
+// **相位决策推迟到对齐之后**：
+//
+//   * 读帧时只做**相位无关**的预计算：d1[p]（相邻差）、dP[p]（周期差，
+//     P = skip+1）、NCC **全算**（不等掩码）——全部与「哪帧是采样帧」无关；
+//   * 段尾等到「锚」（上一段给的、全局已知帧号的画面）→ 缩略图 MAD 对齐
+//     测出 L（本段起点在管道中的位置）→ 相位 d = f(X)、产出切片起点 = L−d；
+//   * 用 d1/dP 数组**重放状态机**（与在线扫描位级一致）→ 帧差/掩码；
+//   * HUD 用「全算槽 + 重放掩码」按继承语义构造。
+//
+// 于是**不需要缓存整段像素**（d1/dP 各 4B/帧），也不需要段间串行等待：
+// 各段并行解码/预计算，锚到手后只剩数组重放（微秒级）。
+//
+// ## 锚
+//
+// 段 k−1 在**对齐后**从「末尾保留帧」里挑出「全局 S_k−1 / S_k−2」的 p1 像素，
+// 经 [`锚通道`] 发给段 k——段 1 无锚（X=0 天然已知），链式总延迟 < 1ms。
+
+/// 段的对齐结果（见各字段文档）。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct 段落点 {
+    /// 管道第 0 帧的全局帧号
+    pub 首帧: i64,
+    /// 段起点 S 在管道中的位置
+    pub 起点: usize,
+    /// 时钟相位（喂时钟的起始管道帧号）
+    pub 相位: usize,
+}
+
+/// 段扫描的产出（产出区 = 全局 `[S, S+实产)`）。
+#[derive(Default)]
+pub struct 段扫描产物 {
+    pub 差: Vec<f32>,
+    pub 掩码: Vec<bool>,
+    /// 产出区 HUD（`要hud=false` 时为空）
+    pub hud: Vec<HudState>,
+    pub 对齐: 段落点,
+    pub 读计数: usize,
+}
+
+/// 段间锚通道：上游发布「全局 S−1 / S−2 的画面」，下游等待取用。
+pub struct 锚通道 {
+    槽: Mutex<Option<Result<(Vec<u8>, Vec<u8>), String>>>,
+    变: Condvar,
+}
+
+impl Default for 锚通道 {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl 锚通道 {
+    pub fn new() -> Self {
+        Self {
+            槽: Mutex::new(None),
+            变: Condvar::new(),
+        }
+    }
+
+    pub fn 发布(&self, 锚: (Vec<u8>, Vec<u8>)) {
+        let mut g = self.槽.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(Ok(锚));
+        }
+        self.变.notify_all();
+    }
+
+    /// 上游失败时**必须**调用：下游会立即放弃而不是傻等超时。
+    pub fn 发布失败(&self, 因: String) {
+        let mut g = self.槽.lock().unwrap_or_else(|e| e.into_inner());
+        if g.is_none() {
+            *g = Some(Err(因));
+        }
+        self.变.notify_all();
+    }
+
+    pub fn 等待(&self, 超时: std::time::Duration) -> Result<(Vec<u8>, Vec<u8>), String> {
+        let 起 = Instant::now();
+        let mut g = self.槽.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(v) = g.take() {
+                return v;
+            }
+            let 剩 = 超时.saturating_sub(起.elapsed());
+            if 剩.is_zero() {
+                return Err("等待上游锚超时".into());
+            }
+            let (g2, _) = self
+                .变
+                .wait_timeout(g, 剩)
+                .unwrap_or_else(|e| e.into_inner());
+            g = g2;
+        }
+    }
+}
+
+/// 缩略图：400×225 裁到 220 行后按 10×10 块平均 → 22×40 = 880 维。
+///
+/// 为什么要缩略：`-ss` 的像素与顺序解码有 ±4 灰阶噪声（11 万像素级），
+/// 精确哈希找不到唯一匹配；缩略图 + MAD 最近邻是稳健的（β 离线验证过）。
+fn 缩略图(p1: &[u8]) -> Vec<f32> {
+    let mut out = vec![0f32; 22 * 40];
+    for br in 0..22usize {
+        for bc in 0..40usize {
+            let mut acc = 0u32;
+            for r in 0..10usize {
+                let 行 = br * 10 + r;
+                let 起 = 行 * 400 + bc * 10;
+                for c in 0..10usize {
+                    acc += p1[起 + c] as u32;
+                }
+            }
+            out[br * 40 + bc] = acc as f32 / 100.0;
+        }
+    }
+    out
+}
+
+/// 在缓冲缩略图里为锚缩略图找最近邻（MAD）。返回 `(位置, MAD)`。
+fn 找锚(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
+    let mut 最佳 = (0usize, f32::MAX);
+    for (j, fr) in 缓冲缩.iter().enumerate() {
+        let mut acc = 0f32;
+        for k in 0..锚缩.len() {
+            acc += (锚缩[k] - fr[k]).abs();
+        }
+        let v = acc / 锚缩.len() as f32;
+        if v < 最佳.1 {
+            最佳 = (j, v);
+        }
+    }
+    最佳
+}
+
+/// **状态机重放**（数组版）——把在线帧差状态机的像素操作翻译成查表操作。
+///
+/// 输入按**管道下标**索引：
+/// * `相邻差[p]` = `|帧[p] − 帧[p−1]|`（回补帧 + 首两帧特例用）
+/// * `周期差[p]` = `|帧[p] − 帧[p−周期]|`（采样帧用；周期 = skip+1）
+///
+/// 重放从管道帧 `d` 起（时钟局部下标 0），与 [`scan_小`]/`scan_合并` 的
+/// 在线逻辑**逐位一致**（见 `mod tests` 的等价性单测 + 端到端 cmp 验收）。
+///
+/// ⚠️ 任何逻辑改动必须**同时**同步在线版（两处是镜像）。
+pub fn 重放状态机(
+    局部帧数: usize,
+    相位: usize,
+    相邻差: &[f32],
+    周期差: &[f32],
+    跳: 跳帧参,
+) -> (Vec<f32>, Vec<bool>) {
+    let skip = 跳.窗口;
+    let 步长 = 跳.子步长.max(1);
+    let 冻结阈值 = 跳.冻结阈值;
+    let mut 差: Vec<f32> = vec![未知帧差; 局部帧数];
+    let mut 掩码: Vec<bool> = vec![false; 局部帧数];
+    let mut 跳过剩余 = 0usize;
+    let mut 待补: Vec<usize> = Vec::new();
+    let mut 上一状态: Option<bool> = None;
+    let mut 基准差: f32 = 0.0;
+    for i in 0..局部帧数 {
+        let p = 相位 + i;
+        // ── 采样判决（镜像 跳帧器::喂）──
+        let 采样 = if i == 0 {
+            true
+        } else if 跳过剩余 > 0 {
+            跳过剩余 -= 1;
+            待补.push(i);
+            false
+        } else {
+            跳过剩余 = skip;
+            true
+        };
+        if 采样 {
+            // 采样帧差：局部 0 = 首帧特例（基准 None → 0.0）；
+            // 局部 1 = 与上一帧差（d1）；其余 = 与 P 帧前（上一个采样帧）差（dP）。
+            let cur = if i == 0 {
+                0.0
+            } else if i == 1 {
+                相邻差[p]
+            } else {
+                周期差[p]
+            };
+            差[i] = cur;
+            掩码[i] = true;
+            let 本状态 = cur < 冻结阈值;
+            let 中间 = std::mem::take(&mut 待补);
+            let 上一差 = 基准差;
+            let 要查 = 要回补(跳.判据, 上一状态, 本状态);
+            上一状态 = Some(本状态);
+            if 要查 {
+                for (位置, j) in 中间.iter().enumerate() {
+                    let j = *j;
+                    if 位置 % 步长 == 0 {
+                        // 回补 = 帧[j] 与帧[j−1] 的相邻差。
+                        // 在线版「环里找 j / j−1」在环容 = skip+2 内恒成功
+                        // （待补最深 j−1 ≥ i−skip−1，环恰覆盖），故此处直接查表。
+                        差[j] = 相邻差[相位 + j];
+                        掩码[j] = true;
+                    } else if 跳.继承未分析() {
+                        差[j] = 上一差;
+                    }
+                }
+            } else if 跳.继承未分析() {
+                for j in &中间 {
+                    差[*j] = 上一差;
+                }
+            }
+            基准差 = cur;
+        }
+    }
+    (差, 掩码)
+}
+
+/// 段版合并链扫描：一段一个 ffmpeg，产出全局 `[S, S+实产)` 的帧差/掩码/HUD。
+///
+/// 见模块头「段版（多段合并链）」的设计。要点：
+/// * 全程流式，只存 `d1/dP`（4B/帧）+ 开头 96 帧缩略 + 末尾 32 帧 p1；
+/// * `锚入` 到手后缩略图 MAD 对齐（双校验），失败即 `Err`（调用方回退单管道）；
+/// * 对齐后重放 + 切片；`锚出` 把「全局 S′−1 / S′−2」画面发布给下一段。
+///
+/// `解码参数前` = 放在 `-i` 之前的参数（`-threads`、非首段的 `-ss`）；
+/// `取帧数` = `-frames:v`（放 `-i` 之后，见 [`spawn_段`]）。
+#[allow(clippy::too_many_arguments)]
+pub fn scan_合并_段(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    段起点: usize,
+    段长: usize,
+    下一段起点: Option<usize>,
+    跳: 跳帧参,
+    要hud: bool,
+    ncc档: crate::engine::hud::计算硬件,
+    池线程: usize,
+    解码参数前: &[String],
+    取帧数: usize,
+    继承: bool,
+    锚入: Option<&锚通道>,
+    锚出: Option<&锚通道>,
+    out: &mut 段扫描产物,
+) -> Result<(), String> {
+    let skip = 跳.窗口;
+    let 周期 = skip + 1;
+    let 开头缓冲帧数 = 96usize;
+    let 末尾保留帧数 = 32usize;
+
+    use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
+    let 池化 = 要hud && 池线程 >= 2;
+
+    let mut child = spawn_段(ffmpeg, video, VF_合并, 解码参数前, 取帧数)?;
+    let Some(stdout) = child.stdout.take() else {
+        return Err("ffmpeg 没有给出标准输出".into());
+    };
+    let mut r = BufReader::with_capacity(1 << 20, stdout);
+    let mut buf = vec![0u8; 合并帧字节];
+    let mut 开头缩略: Vec<Vec<f32>> = Vec::with_capacity(开头缓冲帧数);
+    let mut 末尾环: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    let mut 小环: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
+    let mut 相邻差: Vec<f32> = Vec::with_capacity(取帧数);
+    let mut 周期差: Vec<f32> = Vec::with_capacity(取帧数);
+    let mut 读计数 = 0usize;
+    let mut 槽: Vec<Option<HudState>> = Vec::new();
+
+    // NCC 池（任务有界 = 背压；结果无界 = 防死锁；同 `scan_合并`）
+    let mut tx任务: Option<SyncSender<(usize, Vec<u8>)>> = None;
+    let mut tx果: Option<Sender<(usize, HudState)>> = None;
+    let mut rx任务: Option<Arc<Mutex<Receiver<(usize, Vec<u8>)>>>> = None;
+    let mut rx果: Option<Receiver<(usize, HudState)>> = None;
+    if 池化 {
+        let (t, r2) = sync_channel::<(usize, Vec<u8>)>(256);
+        let (t2, r3) = channel::<(usize, HudState)>();
+        tx任务 = Some(t);
+        rx任务 = Some(Arc::new(Mutex::new(r2)));
+        tx果 = Some(t2);
+        rx果 = Some(r3);
+    }
+
+    // ── 流式循环（scope 内：NCC workers 与读取并发）──
+    std::thread::scope(|s| {
+        if 池化 {
+            for _ in 0..池线程 {
+                let rx任务 = Arc::clone(rx任务.as_ref().unwrap());
+                let tx果 = tx果.as_ref().unwrap().clone();
+                let sh = &sh;
+                s.spawn(move || {
+                    let det = match Detector::载(ncc档) {
+                        Ok(d) => d,
+                        Err(e) => {
+                            push_log(sh, format!("段内 NCC 池载入失败（该 worker 退出）：{e}"));
+                            return;
+                        }
+                    };
+                    loop {
+                        let 活 = rx任务.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        let Ok((p, p2d)) = 活 else { break };
+                        let h = det.detect(&p2d, 360, 150);
+                        if tx果.send((p, h)).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        }
+        drop(tx果.take());
+
+        loop {
+            if r.read_exact(&mut buf).is_err() {
+                break;
+            }
+            let p = 读计数;
+            读计数 += 1;
+            let p1 = &buf[..PX];
+
+            // 相邻差[p] = |帧[p] − 帧[p−1]|；周期差[p] = |帧[p] − 帧[p−周期]|
+            // （相位无关的预计算——重放阶段按对齐结果选用）
+            let 邻 = 小环
+                .back()
+                .filter(|(q, _)| *q + 1 == p)
+                .map(|(_, v)| 帧差(p1, v))
+                .unwrap_or(0.0);
+            let 周 = if p >= 周期 {
+                小环
+                    .iter()
+                    .find(|(q, _)| *q + 周期 == p)
+                    .map(|(_, v)| 帧差(p1, v))
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            相邻差.push(邻);
+            周期差.push(周);
+            小环.push_back((p, p1.to_vec()));
+            while 小环.len() > 周期 + 1 {
+                小环.pop_front();
+            }
+
+            if p < 开头缓冲帧数 {
+                开头缩略.push(缩略图(p1));
+            }
+            末尾环.push_back((p, p1.to_vec()));
+            while 末尾环.len() > 末尾保留帧数 {
+                末尾环.pop_front();
+            }
+
+            if 要hud {
+                let mut p2 = vec![0u8; HUD_BYTES];
+                拆_hud(&buf, &mut p2);
+                if let Some(tx) = &tx任务 {
+                    let _ = tx.send((p, p2));
+                }
+            }
+
+            if let Ok(mut g) = sh.lock() {
+                g.tick += 1;
+                写进度(&mut g, p, None, 0.0, 1.0, 0);
+            }
+        }
+        drop(tx任务.take());
+    });
+
+    // ── EOF 残帧回退 ──
+    //
+    // seek 路径到 EOF 会多吐一个**与末帧完全相同的重复残帧**（failed/seg 时代
+    // 的实证现象；单片无 seek 无此现象）。不丢它：① 末段产出会多 1 帧；
+    // ② 残帧（相邻差 0）若落在采样点上，会把末尾本应悬空的窗错误结算成
+    // 「冻结」——与单片不一致（实测末尾 3 行差异 + 冻结 2708 vs 2705）。
+    //
+    // 只在「EOF 截断」（实际读到的 < 请求的 `-frames:v`）时检查，且**只丢最后
+    // 1 帧**：真视频的连续相同帧只可能被误丢最后一帧，方向是「漏分析」= 安全侧。
+    // 丢帧后重放范围自动缩短，末尾悬空窗自然回到 255/false，与单片一致。
+    if 读计数 < 取帧数 && 读计数 >= 2 {
+        let 末帧 = 末尾环
+            .iter()
+            .find(|(q, _)| *q == 读计数 - 1)
+            .map(|(_, v)| v.clone());
+        let 前帧 = 末尾环
+            .iter()
+            .find(|(q, _)| *q == 读计数 - 2)
+            .map(|(_, v)| v.clone());
+        if let (Some(a), Some(b)) = (末帧, 前帧) {
+            if a == b {
+                读计数 -= 1;
+                相邻差.pop();
+                周期差.pop();
+            }
+        }
+    }
+
+    // ── 收 NCC 结果（乱序 → 按帧号落槽）──
+    if 要hud {
+        if let Some(rx) = rx果.take() {
+            for (p, h) in rx {
+                填槽(&mut 槽, p, h);
+            }
+        }
+        let 缺 = (0..读计数)
+            .filter(|p| 槽.get(*p).map_or(true, |o| o.is_none()))
+            .count();
+        if 缺 > 0 {
+            let _ = child.wait();
+            return Err(format!("段内 NCC 结果缺失 {缺} 帧"));
+        }
+    }
+    let _ = child.wait();
+
+    // ── 对齐 ──
+    let 对齐 = if 段起点 == 0 {
+        // 首段从全局帧 0 起（无 -ss）——首帧=0、起点=0、相位=0 天然已知
+        段落点 { 首帧: 0, 起点: 0, 相位: 0 }
+    } else {
+        let 锚 = 锚入
+            .ok_or_else(|| "段需要锚但未提供".to_string())?
+            .等待(std::time::Duration::from_secs(300))?;
+        let 锚1缩 = 缩略图(&锚.0);
+        let 锚2缩 = 缩略图(&锚.1);
+        let (pos, mad) = 找锚(&锚1缩, &开头缩略);
+        let (pos2, mad2) = 找锚(&锚2缩, &开头缩略);
+        if mad > 3.0 {
+            return Err(format!("锚匹配质量过低：MAD {mad:.2}/{mad2:.2}"));
+        }
+        if pos2 + 1 != pos {
+            return Err(format!("锚双校验失败：锚1@{pos}、锚2@{pos2}（应相邻）"));
+        }
+        let 起点 = pos + 1;
+        if !(8..=64).contains(&起点) {
+            return Err(format!("对齐位置 {起点} 超出合理范围 [8,64]"));
+        }
+        let 首帧 = 段起点 as i64 - 起点 as i64;
+        // 相位：让「管道第 相位 帧」扮演全局帧 0 的角色（≡0 mod 周期）——
+        // 即 (首帧 + 相位) ≡ 0 (mod 3)，也即 相位 = (−首帧) mod 3。
+        let 相位 = ((3 - 首帧.rem_euclid(3)) % 3) as usize;
+        段落点 { 首帧, 起点, 相位 }
+    };
+
+    // ── 重放 + 切片 ──
+    let (差v, 掩码v) = 重放状态机(
+        读计数.saturating_sub(对齐.相位),
+        对齐.相位,
+        &相邻差,
+        &周期差,
+        跳,
+    );
+    let 起点局部 = 对齐.起点 as i64 - 对齐.相位 as i64;
+    if 起点局部 < 0 {
+        return Err(format!(
+            "产出起点为负（起点={} 相位={}）",
+            对齐.起点, 对齐.相位
+        ));
+    }
+    let 起点局部 = 起点局部 as usize;
+    if 起点局部 >= 差v.len() {
+        return Err(format!(
+            "产出起点越界（{起点局部} ≥ {}，读 {读计数} 帧）",
+            差v.len()
+        ));
+    }
+    let 实产 = 段长.min(差v.len() - 起点局部);
+    if 实产 < 段长 && 下一段起点.is_some() {
+        return Err(format!("段产出不足：{实产}/{段长}（非末段不允许截断）"));
+    }
+
+    // ── HUD：全算槽 + 重放掩码 → 继承语义（与在线版逐位同构）──
+    let mut hud: Vec<HudState> = Vec::new();
+    if 要hud {
+        let mut h: Vec<HudState> = Vec::with_capacity(差v.len());
+        let mut 上次 = HudState::default();
+        for (i, m) in 掩码v.iter().enumerate() {
+            let p = 对齐.相位 + i;
+            if *m {
+                let v = 槽[p].ok_or_else(|| format!("NCC 结果缺失 @{p}"))?;
+                上次 = v;
+                h.push(v);
+            } else if 继承 {
+                h.push(上次);
+            } else {
+                h.push(HudState::default());
+            }
+        }
+        hud = h[起点局部..起点局部 + 实产].to_vec();
+    }
+
+    // ── 锚发布：把「全局 S′−1 / S′−2」的画面交给下一段 ──
+    if let Some(通道) = 锚出 {
+        let 下一起点 = 下一段起点.ok_or_else(|| "要求发锚但没有下一段".to_string())?;
+        let i1 = (下一起点 as i64 - 1) - 对齐.首帧;
+        let i2 = i1 - 1;
+        let 取 = |下标: i64| -> Option<Vec<u8>> {
+            末尾环
+                .iter()
+                .find(|(q, _)| *q as i64 == 下标)
+                .map(|(_, v)| v.clone())
+        };
+        match (取(i1), 取(i2)) {
+            (Some(a), Some(b)) => 通道.发布((a, b)),
+            _ => {
+                let 起 = 末尾环.front().map(|(q, _)| *q).unwrap_or(0);
+                通道.发布失败(format!("锚帧不在保留区：需要 {i1}，保留自 {起}"));
+                return Err(format!("锚帧 {i1} 不在末尾保留区"));
+            }
+        }
+    }
+
+    out.差 = 差v[起点局部..起点局部 + 实产].to_vec();
+    out.掩码 = 掩码v[起点局部..起点局部 + 实产].to_vec();
+    out.hud = hud;
+    out.对齐 = 对齐;
+    out.读计数 = 读计数;
+    Ok(())
+}
+
 // ── 第 2 遍：HUD 状态 ─────────────────────────────────────
 /// 第 2 遍：HUD 状态（**按第 1 遍的掩码跳帧**）
 ///
@@ -1310,6 +1861,176 @@ pub fn scan_hud_池(
 mod tests {
     use super::*;
     use crate::engine::跳帧判据::{定长, 状态窗口};
+
+    /// **重放状态机 vs 在线参考**：同一帧序列，两条路径必须逐位一致。
+    ///
+    /// 参考实现逐行照抄 `scan_合并`/`scan_small` 主循环的帧差部分（帧像素操作）；
+    /// 重放吃 d1/dP 预计算数组。这是「相位后置」正确性的基石测试 ——
+    /// 两处逻辑互为镜像，任何一侧改动都先让这条红。
+    #[test]
+    fn 重放与在线状态机等价() {
+        // 合成帧序列：覆盖 冻结↔运动 切换（触发回补/继承）、长冻结、随机游走
+        let mut 帧们: Vec<Vec<u8>> = Vec::new();
+        let 尺寸 = 16usize;
+        let mut 值 = vec![100u8; 尺寸];
+        for i in 0..120usize {
+            let 模式 = i / 20; // 每 20 帧一段
+            match 模式 {
+                0 => {}                                   // 冻结（100）
+                1 => 值.iter_mut().for_each(|v| *v = v.wrapping_add(1)), // 慢运动
+                2 => {}                                   // 冻结（承接慢运动后的值）
+                3 => {                                    // 随机游走（小幅抖动）
+                    let mut x = i as u64 * 2654435761;
+                    for v in 值.iter_mut() {
+                        x = x.wrapping_mul(6364136223846793005).wrapping_add(1);
+                        *v = (*v).wrapping_add((x >> 60) as u8 % 2);
+                    }
+                }
+                4 => { if i == 100 { 值.iter_mut().for_each(|v| *v = 250); } } // 一次大切换
+                _ => {}
+            }
+            帧们.push(值.clone());
+        }
+        let 跳 = 跳帧参 {
+            窗口: 2,
+            判据: 状态窗口,
+            子步长: 1,
+            冻结阈值: 0.05,
+        };
+
+        // 在线参考（逐行照抄在线主循环）
+        let 参考 = |帧们: &[Vec<u8>]| -> (Vec<f32>, Vec<bool>) {
+            let skip = 跳.窗口;
+            let 环容 = skip + 2;
+            let mut 环: Vec<(usize, Vec<u8>)> = Vec::new();
+            let mut 时钟 = 跳帧器::new(skip);
+            let mut 基准: Option<(usize, Vec<u8>)> = None;
+            let mut 上一状态: Option<bool> = None;
+            let mut 基准差: f32 = 0.0;
+            let mut 差: Vec<f32> = Vec::new();
+            let mut 掩码: Vec<bool> = Vec::new();
+            for (i, buf) in 帧们.iter().enumerate() {
+                环.push((i, buf.clone()));
+                if 环.len() > 环容 {
+                    环.remove(0);
+                }
+                if 时钟.喂() {
+                    let d = match &基准 {
+                        None => 0.0,
+                        Some((_, px)) => 帧差(buf, px),
+                    };
+                    差.push(d);
+                    掩码.push(true);
+                    基准 = Some((i, buf.clone()));
+                    let 本状态 = d < 跳.冻结阈值;
+                    let 中间 = 时钟.取走待补();
+                    let 上一差 = 基准差;
+                    let 要查 = 要回补(跳.判据, 上一状态, 本状态);
+                    上一状态 = Some(本状态);
+                    if 要查 {
+                        let 找 =
+                            |k: usize| 环.iter().find(|(kk, _)| *kk == k).map(|(_, p)| p);
+                        for (位置, j) in 中间.iter().enumerate() {
+                            let j = *j;
+                            if 位置 % 跳.子步长.max(1) == 0 {
+                                if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
+                                    差[j] = 帧差(a, b);
+                                    掩码[j] = true;
+                                }
+                            } else if 跳.继承未分析() {
+                                差[j] = 上一差;
+                            }
+                        }
+                    } else if 跳.继承未分析() {
+                        for j in &中间 {
+                            差[*j] = 上一差;
+                        }
+                    }
+                    基准差 = d;
+                } else {
+                    差.push(未知帧差);
+                    掩码.push(false);
+                }
+            }
+            (差, 掩码)
+        };
+
+        let 预计算 = |帧们: &[Vec<u8>], P: usize| -> (Vec<f32>, Vec<f32>) {
+            let mut d1 = Vec::new();
+            let mut dP = Vec::new();
+            for (p, f) in 帧们.iter().enumerate() {
+                d1.push(if p >= 1 { 帧差(f, &帧们[p - 1]) } else { 0.0 });
+                dP.push(if p >= P { 帧差(f, &帧们[p - P]) } else { 0.0 });
+            }
+            (d1, dP)
+        };
+
+        let (参考差, 参考掩码) = 参考(&帧们);
+        let (d1, dP) = 预计算(&帧们, 跳.窗口 + 1);
+
+        // d = 0（首段等价：从帧 0 起喂时钟）
+        let (重放差, 重放掩码) = 重放状态机(帧们.len(), 0, &d1, &dP, 跳);
+        assert_eq!(参考掩码, 重放掩码, "掩码必须逐位一致");
+        assert_eq!(参考差.len(), 重放差.len());
+        for (i, (a, b)) in 参考差.iter().zip(重放差.iter()).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "帧 {i}: 参考 {a} vs 重放 {b}（必须 f32 位级一致）"
+            );
+        }
+
+        // 覆盖性：这条序列必须真的走到「跳过（255）」「回补」「继承」三类分支——
+        // 否则测试是假阳性。
+        assert!(参考掩码.iter().any(|m| !*m), "序列必须包含未分析帧");
+        assert!(参考差.iter().any(|d| *d == 未知帧差), "必须出现 255 空洞");
+        assert!(参考掩码.iter().filter(|m| **m).count() > 10, "采样帧太少");
+        // 回补：存在某帧的差 == 与前一帧的相邻差（帧差计算）
+        let mut 有回补 = false;
+        for i in 2..帧们.len() {
+            if 参考掩码[i] && 参考差[i] == 帧差(&帧们[i], &帧们[i - 1]) && 参考差[i] != 帧差(&帧们[i].clone(), &帧们[i].clone()) {
+                有回补 = true;
+                break;
+            }
+        }
+        assert!(有回补, "序列必须触发回补分支");
+
+        // d = 2（段中等价：跳过前 2 帧起喂）
+        let (参考差2, 参考掩码2) = 参考(&帧们[2..]);
+        let (重放差2, 重放掩码2) = 重放状态机(帧们.len() - 2, 2, &d1, &dP, 跳);
+        assert_eq!(参考掩码2, 重放掩码2, "d=2 掩码必须一致");
+        for (i, (a, b)) in 参考差2.iter().zip(重放差2.iter()).enumerate() {
+            assert_eq!(a.to_bits(), b.to_bits(), "d=2 帧 {i} 不一致：{a} vs {b}");
+        }
+    }
+
+    /// 缩略图 + 找锚：带 ±4 灰阶噪声的锚必须在缓冲里正确定位。
+    #[test]
+    fn 找锚抗噪声定位() {
+        // 三帧 400×225：帧 1 是锚的「噪声版」，其余是随机噪声帧
+        let mk = |seed: u8| -> Vec<u8> {
+            (0..400 * 225)
+                .map(|i| seed.wrapping_add((i % 251) as u8))
+                .collect()
+        };
+        let 帧0 = mk(30);
+        let 帧1 = mk(120);
+        let 帧2 = mk(200);
+        // 锚 = 帧 1 + 噪声（-4..+4）
+        let 锚: Vec<u8> = 帧1
+            .iter()
+            .enumerate()
+            .map(|(i, v)| (*v as i32 + ((i * 7 % 9) as i32 - 4)).clamp(0, 255) as u8)
+            .collect();
+        let 缓冲缩: Vec<Vec<f32>> = [&帧0, &帧1, &帧2]
+            .iter()
+            .map(|f| 缩略图(f))
+            .collect();
+        let (pos, mad) = 找锚(&缩略图(&锚), &缓冲缩);
+        assert_eq!(pos, 1, "锚应定位在帧 1（MAD {:.3}）", mad);
+        assert!(mad < 2.0, "带噪声匹配的 MAD 应该很小，实际 {:.3}", mad);
+    }
+
 
     /// 拆帧：整帧 → 帧差图（上半连续）+ HUD 区（下半逐行剔除右侧 pad）。
     /// 用「值 = 行号+1」的构造帧把每个字节的落位钉死，pad 绝对不能漏进来。

@@ -320,6 +320,13 @@ pub struct Cfg {
     /// 而解码阶段 CPU 有富余核 → 这里才是能真正"压榨"的地方。
     /// 但它与 ffmpeg 解码线程**抢同一份 CPU**，开大反而更慢 —— 实测见 README。
     pub 工作池: usize,
+    /// **段版（多段合并链）段数**：`0/1` = 关（单管道），`≥2` = 拆段并行。
+    ///
+    /// 见 `decode` 模块头「段版」——把单管道拆成 N 段（每段一个 ffmpeg）突破
+    /// 单进程帧级并行上限（≈6.18 核）；骨架实测 4 段×8T ≈ 14.1s vs 单管道
+    /// 32T 16.3s。任何一段对齐失败 → 整体回退单管道（宁慢勿错）。
+    /// 目前只有 CLI（`--seg`），不进 UI。
+    pub 分片段数: usize,
 }
 
 impl Default for Cfg {
@@ -358,6 +365,7 @@ impl Default for Cfg {
             合并链: true,
             ncc硬件: 0, // CPU（内部自动 AVX2 分派）；CUDA 档已预留但未启用
             工作池: hw::默认池(),
+            分片段数: 0,
         }
     }
 }
@@ -380,6 +388,185 @@ fn 限线程(参数: &[String], n: usize) -> Vec<String> {
         v.insert(1, n.to_string());
     }
     v
+}
+
+/// 段版（多段合并链）——见 `decode` 模块头的「相位后置」设计。
+///
+/// 成功返回 `true`（`diffs/已分析/hud` 已填好）；任何一段失败 → `false`
+/// （调用方回退单管道；失败原因已逐段留痕，不静默）。
+#[allow(clippy::too_many_arguments)]
+fn 跑段版(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    总帧: usize,
+    fps: f32,
+    跳帧: decode::跳帧参,
+    ncc档: hud::计算硬件,
+    分片段数: usize,
+    cpu线程: usize,
+    跳过去块滤波: bool,
+    diffs: &mut Vec<f32>,
+    已分析: &mut Vec<bool>,
+    hud: &mut Vec<HudState>,
+) -> bool {
+    let 周期 = 跳帧.窗口 + 1;
+    let 继承 = 跳帧.继承未分析();
+    // ── 段表：边界 ≡ 1 (mod 周期)（全局采样网格；首段 S=0 特例）──
+    let 段数预 = 分片段数
+        .clamp(2, 8)
+        .min((总帧 / (周期 * 8).max(1)).max(1));
+    if 段数预 < 2 {
+        return false;
+    }
+    let mut 界: Vec<usize> = vec![0];
+    for k in 1..段数预 {
+        let mut b = (k * 总帧).div_ceil(段数预);
+        while b % 周期 != 1 {
+            b += 1;
+        }
+        if b >= 总帧 || b <= 界.last().copied().unwrap_or(0) + 周期 {
+            continue;
+        }
+        界.push(b);
+    }
+    if 界.len() < 2 {
+        return false;
+    }
+    let 段数 = 界.len();
+    let 每段线程 = (cpu线程 / 段数).max(2);
+    let 每段池 = (每段线程 / 2).clamp(2, 4);
+    let 前缀基准 = (15 + 周期).max(16);
+    let 尾窗 = 2 * 周期 + 2;
+
+    let 锚们: Vec<Arc<decode::锚通道>> =
+        (0..段数 - 1).map(|_| Arc::new(decode::锚通道::new())).collect();
+    let 结果们 = Mutex::new(Vec::<(usize, Result<decode::段扫描产物, String>)>::new());
+    let 起 = Instant::now();
+
+    thread::scope(|s| {
+        for idx in 0..段数 {
+            let 段起点 = 界[idx];
+            let 段长 = 界
+                .get(idx + 1)
+                .copied()
+                .unwrap_or(总帧)
+                .saturating_sub(段起点);
+            let 下一段起点 = 界.get(idx + 1).copied();
+            let 锚入 = if idx > 0 { Some(锚们[idx - 1].as_ref()) } else { None };
+            let 锚出 = if idx + 1 < 段数 { Some(锚们[idx].as_ref()) } else { None };
+            // `-ss` 目标往前退「前缀」帧；前缀自缩防小段取负。
+            let 前缀 = 前缀基准.min(段起点.saturating_sub(1));
+            // 与单管道同源的公共参数（CPU 档参数为空，只剩 skip_lf）——
+            // ⚠️ 两者必须一致：skip_lf 会改像素值，漏了它帧差全对不上（实测踩过）。
+            let mut 解码参数前: Vec<String> = Vec::new();
+            if 跳过去块滤波 {
+                解码参数前.push("-skip_loop_filter".into());
+                解码参数前.push("all".into());
+            }
+            解码参数前.push("-threads".into());
+            解码参数前.push(每段线程.to_string());
+            if 段起点 > 0 {
+                let 秒 = (段起点 - 前缀) as f64 / fps.max(1.0) as f64;
+                解码参数前.push("-ss".into());
+                解码参数前.push(format!("{秒:.6}"));
+            }
+            let 取帧数 = if 段起点 == 0 {
+                段长 + 尾窗
+            } else {
+                前缀 + 段长 + 尾窗 + 4
+            };
+            let 结果们 = &结果们;
+            let sh = sh;
+            let ffmpeg = ffmpeg;
+            let video = video;
+            let 跳帧 = 跳帧;
+            s.spawn(move || {
+                let mut 产物 = decode::段扫描产物::default();
+                let 果 = decode::scan_合并_段(
+                    sh, ffmpeg, video, 段起点, 段长, 下一段起点,
+                    跳帧, true, ncc档, 每段池,
+                    &解码参数前, 取帧数, 继承,
+                    锚入, 锚出, &mut 产物,
+                );
+                if let Err(e) = &果 {
+                    if let Some(通道) = 锚出 {
+                        通道.发布失败(e.clone());
+                    }
+                }
+                结果们
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((idx, 果.map(|_| 产物)));
+            });
+        }
+    });
+
+    // ── 收集 + 校验 + 拼接 ──
+    let mut 结果们 = 结果们.into_inner().unwrap_or_else(|e| e.into_inner());
+    结果们.sort_by_key(|(i, _)| *i);
+    if 结果们.len() != 段数 {
+        push_log(
+            sh,
+            format!("段版：只收到 {}/{} 段结果（回退单管道）", 结果们.len(), 段数),
+        );
+        return false;
+    }
+    let mut 有败 = false;
+    for (idx, 果) in &结果们 {
+        match 果 {
+            Ok(产) => push_log(
+                sh,
+                format!(
+                    "段版：段{} S={} 产出 {} 帧 · 对齐 起点={} 相位={} 首帧={} ✓",
+                    idx + 1,
+                    界[*idx],
+                    产.差.len(),
+                    产.对齐.起点,
+                    产.对齐.相位,
+                    产.对齐.首帧
+                ),
+            ),
+            Err(e) => {
+                push_log(
+                    sh,
+                    format!("段版：段{} 失败——{}（回退单管道）", idx + 1, e),
+                );
+                有败 = true;
+            }
+        }
+    }
+    if 有败 {
+        return false;
+    }
+    let mut 差2: Vec<f32> = Vec::new();
+    let mut 掩2: Vec<bool> = Vec::new();
+    let mut hud2: Vec<HudState> = Vec::new();
+    for (_, 果) in 结果们 {
+        if let Ok(产) = 果 {
+            差2.extend(产.差);
+            掩2.extend(产.掩码);
+            hud2.extend(产.hud);
+        }
+    }
+    let 总产出 = 差2.len();
+    let 实采样 = 掩2.iter().filter(|b| **b).count();
+    *diffs = 差2;
+    *已分析 = 掩2;
+    *hud = hud2;
+    push_log(
+        sh,
+        format!(
+            "段版：{} 段拼接 · {} 帧（采样 {}）· 每段 {} 线程 / NCC 池 {} · 用时 {:.1}s",
+            段数,
+            总产出,
+            实采样,
+            每段线程,
+            每段池,
+            起.elapsed().as_secs_f32()
+        ),
+    );
+    true
 }
 
 pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f32, cfg: Cfg) {
@@ -517,7 +704,6 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             } else {
                 None
             };
-            let mut 产物 = decode::合并产物::default();
             // NCC 工作池线程（0 = 自动 / 1 = 关闭 / ≥2 = 指定）：
             //
             // 实测（2026-10-13）NCC = 消费侧绝对大头（11.4s / 总 17.0s，
@@ -528,51 +714,99 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 1 => 0,
                 n => n,
             };
-            decode::scan_合并(
-                &sh,
-                &ffmpeg,
-                &video,
-                total,
-                跳帧,
-                det.is_some(),
-                det.as_ref(),
-                ncc档,
-                池线程,
-                &参数1,
-                跳帧.继承未分析(),
-                &mut 产物,
-            );
-            if 池线程 >= 2 {
+
+            // ── 段版（多段合并链）优先尝试：见 `decode` 模块头「相位后置」──
+            //
+            // 条件：显式开了段数（CLI `--seg`）、HUD 在（NCC 池必需）、
+            // 池线程 ≥2（段内池化是性能前提）。任何失败 → 回退单管道。
+            let mut 段版成 = false;
+            if cfg.分片段数 > 1 && cfg.use_hud && 池线程 >= 2 {
+                if let Some(总) = total {
+                    段版成 = 跑段版(
+                        &sh,
+                        &ffmpeg,
+                        &video,
+                        总,
+                        fps,
+                        跳帧,
+                        ncc档,
+                        cfg.分片段数,
+                        cfg.cpu线程,
+                        cfg.跳过去块滤波,
+                        &mut diffs,
+                        &mut 已分析,
+                        &mut hud,
+                    );
+                    if !段版成 {
+                        push_log(&sh, crate::ui_text::日志_段版回退单片);
+                    }
+                }
+            }
+            if 段版成 {
                 push_log(
                     &sh,
-                    crate::ui_text::日志_合并细分池(
-                        产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次,
-                        池线程, 产物.池等秒, 产物.池尾秒,
-                    ),
+                    crate::ui_text::日志_单遍耗时("段版合并链", t.elapsed().as_secs_f32()),
                 );
+                push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+                let 实算 = 已分析.iter().filter(|b| **b).count();
+                if cfg.skip > 0 {
+                    push_log(
+                        &sh,
+                        crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
+                    );
+                }
+                if cfg.use_hud {
+                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                }
             } else {
+
+                let mut 产物 = decode::合并产物::default();
+                decode::scan_合并(
+                    &sh,
+                    &ffmpeg,
+                    &video,
+                    total,
+                    跳帧,
+                    det.is_some(),
+                    det.as_ref(),
+                    ncc档,
+                    池线程,
+                    &参数1,
+                    跳帧.继承未分析(),
+                    &mut 产物,
+                );
+                if 池线程 >= 2 {
+                    push_log(
+                        &sh,
+                        crate::ui_text::日志_合并细分池(
+                            产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次,
+                            池线程, 产物.池等秒, 产物.池尾秒,
+                        ),
+                    );
+                } else {
+                    push_log(
+                        &sh,
+                        crate::ui_text::日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次),
+                    );
+                }
+                diffs = 产物.diff;
+                已分析 = 产物.掩码;
+                hud = 产物.hud;
                 push_log(
                     &sh,
-                    crate::ui_text::日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次),
+                    crate::ui_text::日志_单遍耗时("合并链", t.elapsed().as_secs_f32()),
                 );
+                push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+                let 实算 = 已分析.iter().filter(|b| **b).count();
+                if cfg.skip > 0 {
+                    push_log(
+                        &sh,
+                        crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
+                    );
+                }
+                if cfg.use_hud {
+                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
             }
-            diffs = 产物.diff;
-            已分析 = 产物.掩码;
-            hud = 产物.hud;
-            push_log(
-                &sh,
-                crate::ui_text::日志_单遍耗时("合并链", t.elapsed().as_secs_f32()),
-            );
-            push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
-            let 实算 = 已分析.iter().filter(|b| **b).count();
-            if cfg.skip > 0 {
-                push_log(
-                    &sh,
-                    crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
-                );
-            }
-            if cfg.use_hud {
-                push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
             }
         } else if 并行 && !cfg.流水线 {
             // ══ 混合档：两条 ffmpeg 管道**同时**跑 ══

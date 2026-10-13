@@ -603,6 +603,12 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     if args.iter().any(|a| a == "--skiplf") {
         cfg.跳过去块滤波 = true;
     }
+    // `--seg N` = 段版（多段合并链）段数（0/1 = 关，≥2 = 开）
+    if let Some(i) = args.iter().position(|a| a == "--seg") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            cfg.分片段数 = v;
+        }
+    }
     // `--pool N` = NCC 工作池线程数（0 = 自动、1 = 关、≥2 = 指定）
     if let Some(i) = args.iter().position(|a| a == "--pool") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
