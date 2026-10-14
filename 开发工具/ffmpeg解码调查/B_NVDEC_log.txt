@@ -1,0 +1,11 @@
+======== B NVDEC spike 10-14 13:55:29 ========
+--- T1 NVDEC 自动下载 + 全链（-f null · 全片）---
+T1 | bench: utime=48.812s stime=36.609s rtime=31.769s
+--- T2 NVDEC 显式 hwdownload + 全链 ---
+T2 | [vf#0:0 @ 0000023222909640] Error reinitializing filters!
+[vf#0:0 @ 0000023222909640] Task finished with error code: -22 (Invalid argument)
+--- 像素对比材料（前 300 帧 raw）---
+组1 软解+skip_lf 落盘 ✓
+组2 软解+全滤波 落盘 ✓
+组3 NVDEC 落盘 ✓
+======== 结束 13:56:20 ========

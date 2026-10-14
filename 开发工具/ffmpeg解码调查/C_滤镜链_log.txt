@@ -1,0 +1,13 @@
+======== C 滤镜链 10-14 13:40:47 ========
+--- 环节分解（N=32 · -f null · 全片 28432 帧）---
+L0 裸解码      | bench: utime=123.797s stime=13.344s rtime=13.725s
+L1 scale       | bench: utime=180.875s stime=17.656s rtime=19.362s
+L2 scale+gray  | bench: utime=148.781s stime=17.156s rtime=18.325s
+L3 HUD 路      | bench: utime=107.906s stime=13.250s rtime=17.407s
+L4 全链        | bench: utime=131.016s stime=17.266s rtime=23.459s
+--- filter_threads 扫描（L4 全链）---
+L4 ft=1        | bench: utime=106.375s stime=12.375s rtime=21.265s
+L4 ft=4        | bench: utime=127.500s stime=20.625s rtime=16.698s
+L4 ft=8        | bench: utime=131.156s stime=23.828s rtime=15.856s
+L4 ft=16       | bench: utime=143.859s stime=27.719s rtime=16.277s
+======== 结束 13:44:35 ========
