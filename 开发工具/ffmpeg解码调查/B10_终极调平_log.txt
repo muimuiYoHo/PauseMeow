@@ -1,0 +1,16 @@
+======== B10 终极调平 10-14 15:14:20 ========
+A 现状(4×CPU16) | 墙钟 10.65s
+U 终极混合 | 墙钟 9.35s
+  GPU段: bench: utime=7.766s stime=5.938s rtime=8.544s
+  cpu_12335.err: bench: utime=37.719s stime=4.891s rtime=6.477s
+  cpu_17700.err: bench: utime=40.031s stime=4.844s rtime=6.616s
+  cpu_23065.err: bench: utime=36.875s stime=3.906s rtime=5.990s
+  cpu_6970.err: bench: utime=33.562s stime=5.297s rtime=5.685s
+A 现状(4×CPU16) | 墙钟 11.08s
+U 终极混合 | 墙钟 9.53s
+  GPU段: bench: utime=8.047s stime=5.125s rtime=8.742s
+  cpu_12335.err: bench: utime=38.734s stime=4.672s rtime=6.694s
+  cpu_17700.err: bench: utime=42.250s stime=4.391s rtime=6.693s
+  cpu_23065.err: bench: utime=36.781s stime=3.094s rtime=5.903s
+  cpu_6970.err: bench: utime=34.531s stime=4.594s rtime=5.936s
+======== 结束 15:15:36 ========

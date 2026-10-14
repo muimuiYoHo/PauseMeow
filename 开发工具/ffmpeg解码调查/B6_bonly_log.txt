@@ -1,0 +1,10 @@
+======== B6 b-only 10-14 15:00:38 ========
+--- 单跑全片 ---
+b-only 单跑 | bench: utime=6.484s stime=7.031s rtime=28.888s | 墙钟 29.9s
+混合总墙钟: 9.06s
+bonly.err: bench: utime=6.266s stime=4.719s rtime=8.253s
+cpu_12883.err: bench: utime=36.656s stime=4.922s rtime=6.310s
+cpu_18066.err: bench: utime=36.812s stime=3.984s rtime=6.195s
+cpu_23249.err: bench: utime=35.156s stime=3.672s rtime=5.694s
+cpu_7700.err: bench: utime=31.328s stime=5.109s rtime=5.528s
+======== 结束 15:01:37 ========
