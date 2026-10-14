@@ -22,8 +22,20 @@ mod ui_text;
 use eframe::egui;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
+/// 进程启动时刻（bench 计时用：量「墙钟 − 引擎内部耗时」的缺口分布）
+static 启动时刻: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// 距进程启动过了多少秒（没记上就返回 0）
+fn 启动以来() -> f64 {
+    启动时刻
+        .get()
+        .map(|t| t.elapsed().as_secs_f64())
+        .unwrap_or(0.0)
+}
+
 fn main() -> eframe::Result<()> {
     安装崩溃钩子();
+    let _ = 启动时刻.set(std::time::Instant::now());
     let args: Vec<String> = std::env::args().collect();
 
     if let Some(i) = args.iter().position(|a| a == "--bench" || a == "--analyze") {
@@ -33,7 +45,9 @@ fn main() -> eframe::Result<()> {
             if args.iter().any(|a| a == "--matrix") {
                 return run_matrix(p);
             }
-            return run_bench(p);
+            let r = run_bench(p);
+            eprintln!("[计时] 启动→run_bench返回: {:.3}s", 启动以来());
+            return r;
         }
         eprintln!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
         std::process::exit(2);
@@ -545,6 +559,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             std::process::exit(1);
         }
     };
+    eprintln!("[计时] 启动→ffmpeg定位: {:.3}s", 启动以来());
     println!("ffmpeg  = {}", ff);
     println!("video   = {}", path);
 
@@ -664,6 +679,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
 
     let t0 = Instant::now();
     engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg);
+    eprintln!("[计时] 启动→引擎线程派出: {:.3}s", 启动以来());
 
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -680,6 +696,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             break;
         }
     }
+    eprintln!("[计时] 启动→轮询发现完成: {:.3}s", 启动以来());
 
     let g = sh.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return Ok(()) };
@@ -734,8 +751,11 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     );
 
     // 逐帧导出：Python 探针的 frame 是 1-based，Rust 下标 i 对应 frame = i+1
+    // ⚠️ 必须 BufWriter —— 28432 行逐行 writeln! 到裸 File 是 ~5.7 万次写系统调用，
+    //    实测无缓冲要 ~0.7s，缓冲后 ~30ms。
     let out = "rust_bench.csv";
-    if let Ok(mut f) = std::fs::File::create(out) {
+    if let Ok(f) = std::fs::File::create(out) {
+        let mut f = std::io::BufWriter::new(f);
         let _ = writeln!(f, "frame,diff,btn_pause,btn_run,spd1,spd2,state");
         for i in 0..st.frames {
             let h = r.hud.get(i).copied().unwrap_or_default();
@@ -751,8 +771,10 @@ fn run_bench(path: &str) -> eframe::Result<()> {
                 r.states.get(i).copied().unwrap_or(0)
             );
         }
+        let _ = f.flush();
         println!("\n  已导出: {}（{} 行）", out, st.frames);
     }
+    eprintln!("[计时] 启动→CSV落盘: {:.3}s", 启动以来());
     Ok(())
 }
 

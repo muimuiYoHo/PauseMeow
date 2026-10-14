@@ -244,7 +244,92 @@ fn 核查(exe: &str) -> Option<能力> {
 // ── 进程内缓存：同一路径一个进程最多核查一次 ────────────────
 static 缓存: Mutex<Vec<(String, Option<能力>)>> = Mutex::new(Vec::new());
 
-/// 核查并按路径缓存（None = 路径无效或核查不过）
+// ══════════════════ 能力核查的磁盘缓存 ══════════════════
+//
+// 核查一次要 spawn **4 个 ffmpeg 进程**（-version/-filters/-pix_fmts/-decoders），
+// 实测 cat-ffmpeg（83.6MB）共 ~1.3s —— 每次启动都付这笔钱太亏
+// （bench 的墙钟-内部差 1.8s 里它占 1.3s）。
+// 缓存按 **(路径, 大小, mtime)** 失效：ffmpeg 被换掉（升级/替换/重新下载）
+// 自动重核，永不过期误用。
+//
+// ⚠️ 写不进去（程序目录只读）就静默跳过 —— 与 `记住()` 同哲学：
+//    缓存是便利项，不该因为它存不下来就让程序跑不了。
+
+/// 能力缓存文件名（与 `zanting-miao.ini` 同目录）
+const 能力缓存名: &str = "zanting-miao.cap.ini";
+
+/// 缓存文件的候选位置（exe 旁优先，`%APPDATA%` 兜底 —— 与配置一致）
+fn 能力缓存路径们() -> Vec<PathBuf> {
+    let mut v = vec![exe旁().join(能力缓存名)];
+    v.extend(备用配置路径().map(|p| p.with_file_name(能力缓存名)));
+    v
+}
+
+/// 文件指纹（大小 + mtime 秒数）。拿不到元数据就返回 None（那就别用缓存）。
+fn 指纹(exe: &str) -> Option<(u64, u64)> {
+    let m = std::fs::metadata(exe).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((m.len(), t.as_secs()))
+}
+
+/// 读磁盘缓存：路径/大小/mtime 全对上才认账。
+fn 能力缓存_读(exe: &str) -> Option<能力> {
+    let (大小, mtime) = 指纹(exe)?;
+    for p in 能力缓存路径们() {
+        let Ok(s) = std::fs::read_to_string(&p) else { continue };
+        let (mut 路径, mut sz, mut mt) = (String::new(), 0u64, 0u64);
+        let (mut 版本行, mut major) = (String::new(), 0u32);
+        let (mut f, mut g, mut h) = (false, false, false);
+        for 行 in s.lines() {
+            let Some((k, v)) = 行.split_once('=') else { continue };
+            match k.trim() {
+                "path" => 路径 = v.trim().to_string(),
+                "size" => sz = v.trim().parse().unwrap_or(0),
+                "mtime" => mt = v.trim().parse().unwrap_or(0),
+                "ver" => 版本行 = v.trim().to_string(),
+                "major" => major = v.trim().parse().unwrap_or(0),
+                "filters" => f = v.trim() == "1",
+                "gray" => g = v.trim() == "1",
+                "h264" => h = v.trim() == "1",
+                _ => {}
+            }
+        }
+        if 路径 == exe && sz == 大小 && mt == mtime && !版本行.is_empty() {
+            return Some(能力 { 版本行, 主版本: major, 有滤镜: f, 有灰度: g, 有h264: h });
+        }
+    }
+    None
+}
+
+/// 写磁盘缓存（尽力而为，失败静默）。
+fn 能力缓存_写(exe: &str, a: &能力) {
+    let Some((大小, mtime)) = 指纹(exe) else { return };
+    let 正文 = format!(
+        "path={}\nsize={}\nmtime={}\nver={}\nmajor={}\nfilters={}\ngray={}\nh264={}\n",
+        exe,
+        大小,
+        mtime,
+        a.版本行.replace(['\n', '\r'], " "),
+        a.主版本,
+        a.有滤镜 as u8,
+        a.有灰度 as u8,
+        a.有h264 as u8,
+    );
+    for p in 能力缓存路径们() {
+        if let Some(父) = p.parent() {
+            if !父.exists() && std::fs::create_dir_all(父).is_err() {
+                continue;
+            }
+        }
+        if std::fs::write(&p, &正文).is_ok() {
+            return;
+        }
+    }
+}
+
+/// 核查并按路径缓存（None = 路径无效或核查不过）。
+///
+/// 命中顺序：进程内缓存 → **磁盘缓存**（0 spawn）→ 真核查（4 spawn + 回写缓存）。
 pub fn 核查缓存(exe: &str) -> Option<能力> {
     {
         let g = 缓存.lock().unwrap_or_else(|e| e.into_inner());
@@ -254,7 +339,19 @@ pub fn 核查缓存(exe: &str) -> Option<能力> {
             }
         }
     }
+    // 磁盘缓存命中：一个 spawn 都不付
+    if let Some(a) = 能力缓存_读(exe) {
+        let mut g = 缓存.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() > 16 {
+            g.clear();
+        }
+        g.push((exe.to_string(), Some(a.clone())));
+        return Some(a);
+    }
     let r = 核查(exe);
+    if let Some(a) = &r {
+        能力缓存_写(exe, a);
+    }
     let mut g = 缓存.lock().unwrap_or_else(|e| e.into_inner());
     // 同一个 exe 被成功定位后别无限膨胀，够用就行
     if g.len() > 16 {
