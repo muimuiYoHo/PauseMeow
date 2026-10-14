@@ -1,239 +1,248 @@
 # FFmpeg 精简与分发方案
 
-> 结论先行：
-> **①「蹭 Edge」走不通**（已实测，Edge 的 ffmpeg.dll 只导出 53 个符号，没有任何高层 API）。
-> **②「Gitee 白嫖 CDN」也走不通**（你已实测：私有仓 403、jsDelivr 不支持 Gitee、公开要实名且 TOS 禁止）。
-> **③ 真正能省的第一刀不是精简，是「别要 ffprobe」** —— 代码里已经砍掉，**直接省掉一个 87 MB 的二进制**。
-> **④ 而「精简」的真正意义不是省流量，是把「能不能白嫖 CDN」变成「可以」** ——
-> 压到 10 MB 以内就能进 **jsDelivr（GitHub 源，20 MB 限制）**，国内加速白嫖就成立了。
+> **2026-10-14 更新**：导出功能（重编码 / 音频复制流 / 关键帧直通）已全部上线，
+> 旧版「编码器一个都不用带」的结论**已失效**。本次对 `cat-ffmpeg/ffmpeg.exe`
+> （gyan.dev 7.1-essentials，87,638,016 B = 83.58 MiB）做了完整能力盘点与体积实测，
+> 更新了「用到什么 / 装了什么 / 能裁多少」。
+
+结论先行：
+
+- **①「蹭 Edge」走不通**（已实测：Edge 的 ffmpeg.dll 只导出 53 个符号，无 `avformat_open_input`/`avcodec_*`）。
+- **②「Gitee 白嫖 CDN」走不通**（私有仓 403 / jsDelivr 不支持 Gitee / 公开要实名）。唯一活路是**分片源**（已落地，见 `ffmpeg_setup.rs`）。
+- **③ 第一刀「别要 ffprobe」已完成** —— 直接省掉一个 87 MB 的二进制。
+- **④ 本程序对 ffmpeg 的真实用量 ≈ 2–3%**（10 个解码器 / 6 个编码器 / 16 个滤镜 / 6 个解复用器 / 3 个协议 / 1 个硬解），
+  其余 97% 是死重。**重编可到 15–20 MB（裁 76–82%），只留 x264 可到 7–10 MB（裁 88%+）。**
+- **⑤ UPX 只能当过渡**：实测整包 zlib-9 可压到 29.7 MB（.text 压缩率 64.9%），UPX 现实区间 ~25–28 MB，
+  **仍超 jsDelivr 的 20 MB 单文件线**，且有杀软误报。要进 jsDelivr / 单文件分发，必须重编。
 
 ---
 
-## 一、这个程序到底用了 ffmpeg 的什么
+## 一、这个程序到底用了 ffmpeg 的什么（2026-10-14 全量重抓）
 
-把源码里所有调用点抓出来，一共就 4 条命令（第 5 条是还没做的导出）：
+源码里所有 `Command::new(ffmpeg)` 调用点（`decode.rs` / `export.rs` / `preview.rs` / `hw.rs` / `ffmpeg_setup.rs`）：
 
-| # | 用途 | 命令形态 |
+| # | 用途 | 命令形态 | 位置 |
+|---|---|---|---|
+| 1 | 探测时长/fps/源编码/码率 | `-hide_banner -nostdin -i <视频>`（不给输出，读 stderr） | `decode.rs` |
+| 2 | 第 1 遍帧差 | `-i -vf scale=400:225:flags=area,format=gray -f rawvideo -pix_fmt gray -` | `decode.rs` |
+| 3 | 第 2 遍 HUD | `-i -vf crop=360:150:1560:0,format=gray -f rawvideo -pix_fmt gray -` | `decode.rs` |
+| 4 | 合并链（单管道双输出） | `-i -vf split[a][b];[a]format=yuv420p,scale=…,format=gray[a1];[b]format=yuv420p,crop=…,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack -f rawvideo …` | `decode.rs` |
+| 5 | 段版（N 段并行） | ④ + `-ss`（`-i` 前）+ `-frames:v N`（`-i` 后） | `decode.rs` |
+| 6 | 预览取帧 | `-ss t -i -frames:v 1 -vf scale…,format=gray -f rawvideo -pix_fmt gray -` | `preview.rs` |
+| 7 | 关键帧扫描（切点吸附） | `-skip_frame nokey -i -vf showinfo -f null -` | `export.rs` |
+| 8 | 音频轨探测 | `-i -map 0:a:0 -frames:a 1 -f null -` | `export.rs` |
+| 9 | 导出·重编码 | `-i -filter_complex_script <脚本> -map [outv] -c:v <libx264\|libx265\|h264_nvenc\|hevc_nvenc> … -pix_fmt yuv420p -an -progress pipe:1 [-movflags +faststart] <out>` | `export.rs` |
+| 10 | 音频·复制流剪接 | `-ss t1 -i -ss t2 -t d -vn -map 0:a:0 -c:a copy <seg.mka>`，再 `-f concat -safe 0 -i list -c copy <all.mka>` | `export.rs` |
+| 11 | 音频·回退重编 | `-i -filter_complex_script <atrim/asetpts/concat> -map [outa] -c:a aac -b:a 192k <aud.m4a>` | `export.rs` |
+| 12 | 关键帧无损直通 | `-ss -to -i -c copy -an <seg.mkv>` + concat 拼接（零重编码） | `export.rs` |
+| 13 | 混流 | `-i 视频 -i 音频 -map 0:v -map 1:a? -c copy <out>` | `export.rs` |
+
+导出滤镜脚本内容（`写滤镜脚本_模式`）：
+`[0:v]trim=start_frame=s:end_frame=e,setpts=PTS-STARTPTS,fps=<fps>[vN]` → `concat=n=N:v=1:a=0`
+（`fps=` **不能少**，见 MEMORY「NVENC 码率被 setpts 坑掉一个数量级」）。
+
+### 由此推出的最小能力集（白名单）
+
+| 类别 | 需要 | 现在装了多少 |
 |---|---|---|
-| 1 | 探测时长/帧率 | `ffmpeg -hide_banner -nostdin -i <视频>`（只跑不输出，读 stderr） |
-| 2 | 帧差扫描 | `ffmpeg ... -i <视频> -vf scale=400:225:flags=area,format=gray -f rawvideo -pix_fmt gray -` |
-| 3 | HUD 扫描 | `ffmpeg ... -i <视频> -vf crop=360:150:1560:0,format=gray -f rawvideo -pix_fmt gray -` |
-| 4 | 按需取帧 | `ffmpeg -ss <秒> -i <视频> -frames:v 1 -vf <同上> -f rawvideo -pix_fmt gray -` |
-| 5 | （未实现）导出 | `-c copy` 或重编码 |
+| **解码器** | h264（能力核查硬要求）、hevc、mpeg4、aac、opus、mp3、ac3、flac、vorbis、pcm_s16le、alac | **525**（用 10，占 1.9%） |
+| **编码器** | libx264、libx265、h264_nvenc、hevc_nvenc、aac（音频回退）、wrapped_avframe（null 探测用） | **222**（用 6，占 2.7%） |
+| **滤镜** | scale、format、crop、pad、split、vstack、trim、setpts、fps、atrim、asetpts、concat、showinfo、aresample（CUDA 档另需 scale_cuda、hwdownload） | **514**（用 16，占 3.1%） |
+| **解复用器** | mov/mp4/m4a、matroska、flv、mpegts、avi、concat（列表） | **363** |
+| **复用器** | mp4、matroska（mkv/mka）、rawvideo、null | **179** |
+| **协议** | pipe、file、concat | **69** |
+| **bsf** | aac_adtstoasc（mp4→mka 音频复制必须）、h264_mp4toannexb、hevc_mp4toannexb | ~100 |
+| **硬解** | cuda（`-hwaccel cuda` + nvdec/cuvid） | **7**（cuda/vaapi/dxva2/qsv/d3d11va/d3d12va） |
+| **像素格式** | gray、yuv420p、nv12 | **183** |
 
-**由此推出来的「最小能力集」：**
-
-| 类别 | 需要 | 不需要 |
-|---|---|---|
-| **解封装** | mov/mp4、matroska、flv、avi、mpegts | 其余 360 个 |
-| **解码** | h264、hevc、vp8/vp9、av1、mpeg4、mjpeg | **所有音频解码器**、所有图片解码器 |
-| **滤镜** | scale、crop、format | 其余 510 个（含 libass/libfreetype/libfribidi/libharfbuzz 整套字幕栈） |
-| **封装** | rawvideo | 其余所有 |
-| **协议** | file、pipe | 所有网络协议（rtmp/rtsp/srt/http/ssh…） |
-| **编码** | 无（rawvideo 是内置未压缩） | **libx264 / libx265 / NVENC / AMF / QSV / libaom / libvpx…** |
-
-> ⚠️ **两个反直觉的点**：
-> 1. **音频一个都用不上**。我们只出 `-f rawvideo -pix_fmt gray`，音频流从头到尾没被解码。
->    而当前这份 build 塞了 opus/vorbis/flac/mp3lame/libgme/libopenmpt/libspeex/librubberband/libgsm…（光 `librubberband` 就是个几百 KB 的音频时间拉伸库）。
-> 2. **导出如果只用 `-c copy`，连编码器都不需要**。要用 libx264 重编码的话，那是另一个话题（见 §4 GPL）。
+> 两个和旧版不同的点：
+> 1. **音频解码器现在用得上** —— 音频轨探测（`-frames:a 1 -f null`）要真解一帧；
+>    复制流路径不需要解码器，但回退重编需要 `aac` 编码器 + `aresample`。
+> 2. **编码器是刚需** —— 导出四张正交表（CPU/GPU × 跟随源/H.264/H.265）全落在
+>    libx264 / libx265 / h264_nvenc / hevc_nvenc 上。
 
 ---
 
-## 二、第一刀：干掉 ffprobe（已完成，省 87 MB）
+## 二、当前二进制里装了什么（2026-10-14 实测）
 
-原代码用 `ffprobe.exe -count_packets` 拿总帧数，**那要求分发第二个 87 MB 的二进制**。
+`cat-ffmpeg/ffmpeg.exe` = gyan.dev **7.1-essentials_build**，`--enable-gpl --enable-version3 --enable-static`，
+静态链了 **40+ 个第三方库**。
 
-现在改成从 `ffmpeg -i <文件>` 的 stderr 里抠 `Duration:` 和 `<N> fps` 相乘：
+### PE 节区实测（python 解析节表）
 
-```
-Duration: 00:31:51.36  ×  30 fps  =  57341 帧
-```
+| 节 | 文件内 | 说明 |
+|---|---:|---|
+| `.text` | **68.08 MB** | 全部机器码 |
+| `.rdata` | 11.77 MB | 编解码器描述符表 / 滤镜表 / 字符串 |
+| `.pdata`+`.xdata`+`.reloc` | 2.51 MB | 异常表 / 重定位 |
+| 其余 | ~1.2 MB | data / idata / edata |
+| **合计** | **83.58 MB** | = 87,638,016 B |
+
+### 整包压缩率实测（zlib-9）
+
+| 节 | 原始 | zlib-9 后 | 可压缩率 |
+|---|---:|---:|---:|
+| `.text` | 68.08 MB | 23.91 MB | **64.9%** |
+| `.rdata` | 11.77 MB | 4.77 MB | 59.5% |
+| **整包** | 83.58 MB | **29.66 MB** | 64.5% |
+
+UPX 对 x64 代码通常比 zlib 再好 10–20% ⇒ 现实区间 **~25–28 MB**。
+**结论：不重编只靠压缩，压不进 jsDelivr 的 20 MB 单文件线。**
+
+### 本机可用的「量级锚点」
+
+| 参照物 | 大小 | 含义 |
+|---|---:|---|
+| gyan.dev essentials（现状） | 83.58 MB | 全家桶静态构建 |
+| Steam `libavcodec-62.dll` | 7.18 MB | 少量视频解码器的 avcodec（动态库） |
+| VLC `libavcodec_plugin.dll` | 3.14 MB | 静态链 avcodec 的极简插件 |
+| imageio_ffmpeg 自带 ffmpeg.exe | 87,638,016 B | **与 cat-ffmpeg 逐字节相同**（sha256 一致），同一份 gyan 构建 |
+
+---
+
+## 三、第一刀：干掉 ffprobe（已完成，省 87 MB）
+
+原代码用 `ffprobe.exe -count_packets` 拿总帧数，那要求分发**第二个** 87 MB 的二进制。
+改成从 `ffmpeg -i <文件>` 的 stderr 抠 `Duration:` × `<N> fps`：
 
 | 来源 | 帧数 | 误差 |
 |---|---:|---:|
 | ffprobe（旧） | 57323 | — |
-| 我们现在算的 | 57341 | **+0.03%** |
+| 现在（`probe_frames`） | 57341 | +0.03% |
 | 逐帧实测 | 57327 | +0.02% |
 
-**进度条完全够用，且一个 exe 全搞定。** 文件：`src/engine/decode.rs::probe_frames`。
+文件：`src/engine/decode.rs::probe_frames`。**一个 exe 全搞定。**
 
 ---
 
-## 三、「蹭 Edge」为什么不行（实测数据）
+## 四、「蹭 Edge」为什么不行（实测数据）
 
 ```
 Edge 154.0.4258.62\ffmpeg.dll   3.1 MB
-  导出函数总数 53，有名字的 53
-  样例: av_buffer_create, av_dict_get, av_frame_alloc, av_malloc,
-        av_packet_alloc, av_read_frame, av_seek_frame, av_rescale_q ...
-  avformat_open_input / avcodec_find_decoder / avcodec_send_packet
-  / avformat_alloc_context / sws_scale / avcodec_receive_frame   → 【全部没有】
+  导出函数总数 53
+  样例: av_buffer_create, av_dict_get, av_frame_alloc, av_malloc, av_packet_alloc,
+        av_read_frame, av_seek_frame, av_rescale_q ...
+  avformat_open_input / avcodec_find_decoder / avcodec_send_packet / sws_scale → 全部没有
 ```
 
-Chromium 用的是**自己魔改过的 ffmpeg**（`--disable-everything` + 内部私有头文件），
-静态链进 dll 后**只导出它自己需要的那几十个符号**，而且：
+Chromium 用自己魔改的 ffmpeg（`--disable-everything` + 私有头），只导出自己需要的几十个符号。
+**没有 `avformat_open_input` 连文件都打不开，没有 `avcodec_*` 拿不到解码器。**
 
-- **没有 `avformat_open_input`** → 连一个文件都打不开
-- **没有任何 `avcodec_*` 高层 API** → 拿不到解码器
-- **没有任何编码器** → 浏览器不需要编码
-- ABI 跟上游 ffmpeg 不兼容 → 就算强行 `GetProcAddress` 也拼不起来
-
-**结论：这条路不用试了。**（这也和之前 `借DLL与自研可行性评估.md` 的实测一致。）
-
-### 那「蹭系统」呢？—— 这个倒是真的可以
-
-| 能蹭的 | 说明 |
-|---|---|
-| **Media Foundation** | Windows 8+ **系统自带** H.264/H.265 编解码 MFT。<br>用 `--enable-mediafoundation` 编出来的 ffmpeg 可以调 `h264_mf` 解码器和编码器。<br>**省掉 libx264（GPL）+ h264 软解，体积和授权都干净。** |
-| **Direct3D / DXVA2 / D3D11VA** | 硬解路径，同样是系统组件。但我们要的是灰度缩略图，硬解搬回内存反而更慢，**不划算**。 |
-
-MF 的代价：Win7 没有（但 Win10/11 都有），且 `h264_mf` 的兼容性不如 libx264 稳。
+（「蹭系统 Media Foundation」是另一条已评估过的路：Win10/11 自带 H.264/H.265 MFT，
+但 `h264_mf` 兼容性不如 libx264，且放弃 NVENC。留作备选，不作主线。）
 
 ---
 
-## 四、真要瘦身：自己编一次
+## 五、真要瘦身：自己编一次
 
-### 目标配置（只保留 §1 那点能力）
+### 目标配置（`--disable-everything` + 白名单）
 
 ```bash
 ./configure \
-  --disable-everything --disable-autodetect \
-  --disable-doc --disable-debug --disable-network \
-  --disable-avdevice --disable-postproc \
+  --disable-everything --disable-autodetect --disable-doc --disable-debug \
+  --disable-network --disable-avdevice --disable-postproc \
   --enable-static --disable-shared \
-  --enable-protocol=file,pipe \
-  --enable-demuxer=mov,matroska,flv,avi,mpegts,mjpeg \
-  --enable-parser=h264,hevc,av1,vp9,mpeg4video \
-  --enable-decoder=h264,hevc,vp8,vp9,av1,mpeg4,mjpeg \
-  --enable-decoder=rawvideo \
-  --enable-encoder=rawvideo \
-  --enable-muxer=rawvideo \
-  --enable-filter=scale,crop,format,null \
-  --enable-swscale --enable-avfilter \
-  --enable-mediafoundation \        # 导出要用 MF 编码时加
-  --enable-muxer=mp4,matroska       # 导出要用时加
+  --enable-gpl --enable-version3 \
+  --enable-libx264 --enable-libx265 --enable-ffnvcodec \
+  --enable-hwaccel=cuda \
+  --enable-protocol=pipe,file,concat \
+  --enable-demuxer=mov,matroska,flv,mpegts,avi,concat \
+  --enable-parser=h264,hevc,aac,opus,mp3,ac3,vorbis,flac \
+  --enable-decoder=h264,hevc,mpeg4,aac,opus,mp3,ac3,flac,vorbis,pcm_s16le,alac,rawvideo \
+  --enable-encoder=libx264,libx265,h264_nvenc,hevc_nvenc,aac \
+  --enable-muxer=mp4,matroska,rawvideo,null \
+  --enable-filter=scale,format,crop,pad,split,vstack,trim,setpts,fps,atrim,asetpts,concat,showinfo,aresample \
+  --enable-filter=scale_cuda,hwdownload \
+  --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb
 ```
 
-### 体积预估
+⚠️ **四个容易漏的**：
 
-| 方案 | 预计 | 依据 |
+1. **`--enable-parser` 别忘** —— `--disable-everything` 连 bitstream parser 一起关，
+   mp4 的 avcC 轨、裸 h264 流都走 parser。
+2. **`rawvideo` 编解码 + muxer** —— 分析管道的输出就是它（`-f rawvideo -pix_fmt gray -`）。
+3. **`null` muxer + `wrapped_avframe`** —— 关键帧扫描与音频探测用 `-f null -`。
+4. **`concat` demuxer + protocol** —— 直通导出与音频拼接靠它读列表文件。
+   `--enable-cuda-llvm` **不要开**（scale_cuda 用内嵌 PTX，不开能再省一大块 LLVM）。
+
+### 体积预估（按本机锚点 + 典型静态库体积估算，非实测）
+
+| 方案 | 预计 | 相对 83.58 MB | 依据 |
+|---|---:|---:|---|
+| 现状（gyan essentials） | 83.58 MB | — | 实测 |
+| **全功能最小构建**（x264+x265+NVENC+CUDA） | **15–20 MB** | 裁 76–82% | 锚点：少量解码器的 avcodec ≈ 3–7 MB；libx264 ≈ 4.5 MB、libx265 ≈ 7 MB、nvenc/cuda 封装 ≈ 2 MB |
+| **CPU-only**（x264+x265） | **11–15 MB** | 裁 82–87% | 去掉 ffnvcodec + cuda hwcontext |
+| **只 x264**（放弃 HEVC 导出） | **7–10 MB** | 裁 88–92% | 再去掉 libx265 |
+| 现状 + UPX（不重编的过渡） | ~25–28 MB | 裁 66–70% | 实测 zlib 29.7 MB，UPX 通常再好 10–20% |
+
+> ⚠️ 这几个数字是**估算**，不是实测 —— 本机没有任何编译工具链
+> （`gcc/g++/clang/make/nasm` 全无，也没有 MSYS2）。要拿真数字必须编一次。
+> jsDelivr 的 20 MB 单文件线：**全功能最小构建能进（勉强），CPU-only 宽裕。**
+
+---
+
+## 六、分发渠道（Gitee 走不通之后的现状）
+
+| 途径 | 单文件上限 | 现状 |
 |---|---:|---|
-| 现在这份（gyan.dev essentials，静态全量） | **87.6 MB** | 实测 |
-| `--disable-everything` + 上面那套 | **约 8–14 MB** | 主要剩下 libavformat 的 mov/mkv 解封装 + h264/hevc 解码 + swscale |
-| 再去掉 hevc/av1/vp9，只留 h264 | **约 6–8 MB** | 素材确定是 H.264 时可以这么干 |
-| 上面再 UPX 压缩 | **约 3–5 MB** | ⚠️ 杀软误报率大幅上升，不推荐 |
+| ~~Gitee raw~~ | — | ❌ 私有仓 403；jsDelivr 不支持 Gitee |
+| **分片源（轻量云 + 云开发）** | 每片 8.76 MB × 10 | ✅ **当前落地路径**，客户端并行拉片 + 整体 SHA256 强校验 |
+| GitHub Releases | 2 GB | 公开免实名，国内慢 |
+| GitHub Raw + jsDelivr | **20 MB/文件** | 精简到 15–20 MB 后成立 |
 
-> ⚠️ 这几个数字是**按模块估算**，不是实测 —— 本机没有任何编译工具链
-> （`gcc/g++/clang/cl/make/nasm` 全部没有，也没有 MSYS2）。要拿到真数字必须编一次。
+**分片源常量与「精简」强耦合**（`ffmpeg_setup.rs`）：
+`分片数 10` / `分片大小 8_763_802` / `末片大小 8_763_798` / `整体SHA256 2ce797a0…` / `权威文件大小 87_638_016`。
+**换 ffmpeg 二进制 ⇒ 五个常量 + `tests::分片常量自洽` 全要改，分片要重切重传。**
 
-### 怎么编（两条路）
+### GPL 提示（无新增问题）
 
-1. **装 MSYS2 + 编译**（约 2 GB 工具链，首次编译 20–40 分钟）
-   参考 <https://trac.ffmpeg.org/wiki/CompilationGuide/MSVC> 或 MSYS2 的 `mingw-w64-x86_64-ffmpeg` 打包脚本。
-2. **找现成的 minimal/shared build** 先量一下量级（BtbN、gyan 都有 shared 版），
-   确认数字再决定值不值得自己编。
-
----
-
-## 五、分发：Gitee 到底能不能白嫖
-
-### 官方配额（社区版 / 免费）
-
-| 项 | 限额 |
-|---|---|
-| 单仓库容量 | **500 MB** |
-| **仓库内单文件** | **50 MB** ← 83.6 MB 的 ffmpeg.exe **放不进 git 仓库** |
-| **附件 / Release 资产单文件** | **100 MB** ← 87.6 MB 的 ffmpeg **塞得进这里** |
-| 用户总容量 | 5 GB |
-
-所以：**把 ffmpeg.exe 作为 Release 附件挂上去是可行的**，直接 `git push` 进仓库则超限
-（除非用 Gitee LFS，免费额度 1 GB 但同样受"单文件"约束）。
-
-### ⚠️ 但有两个坑必须知道
-
-1. **条款风险**：Gitee 用户协议里明确不欢迎把仓库/附件当"网盘 / 文件分发 / CDN"用途。
-   放一个 ffmpeg.exe 作为项目的配套下载，属于常见做法；**但如果流量被判定为在用 Gitee 当 CDN，账号可能被限流**。
-2. **GPL 传染性**：
-   gyan.dev 的 essentials build 是 `--enable-gpl --enable-libx264`，**整个 ffmpeg.exe 是 GPLv3**。
-   - 你**只是 `Command::new()` 调它**（进程隔离），**你的程序不会被传染**（这是「聚合」不是「衍生」）✅
-   - 但**分发时**要随附：ffmpeg 的 LICENSE + 一份「如何获取对应源码」的说明（指向 <https://ffmpeg.org/> 或 gyan.dev 的源码页）✅
-   - 别掺进你的安装包又不给许可证，那是真违规。
-
-### ❗ 现实是：你已经试过了，这条路被堵死
-
-（本节来自上一次的实操记录）
-
-你在 Gitee 建了 `muimuiYoHo/cat-ffmpeg`，把 83.6 MiB 的 `ffmpeg.exe` 推上去了（commit `373482a`，主线 `main`）。
-结果：
-
-| 想做的事 | 实际结果 |
-|---|---|
-| 匿名拉 `raw/main/ffmpeg.exe` | **403** —— 仓库是**私有**的 |
-| 走 jsDelivr 加速 | **403**，而且 **jsDelivr 早已不支持 Gitee**（只支持 GitHub / npm） |
-| 改成公开仓库 | 需要**实名认证**；且 TOS 禁止当文件分发用（封号风险） |
-
-**结论：Gitee 这条"白嫖 CDN"的路，无论公开还是私有都走不通。**
-
-### 真能走的路
-
-| 途径 | 单文件上限 | 备注 |
-|---|---:|---|
-| **GitHub Releases** | **2 GB** | 公开无需实名，最宽松。国内下载慢（1–4 MB/s 也常有） |
-| **GitHub Raw + jsDelivr** | **20 MB/文件** | jsDelivr 支持 GitHub ✅ → 国内 CDN 加速。<br>**这正是"精简到 10 MB"的最大价值：能进 jsDelivr** |
-| **对象存储默认域直链** | — | 腾讯云 COS 默认域可直接外链（**阿里云 OSS 默认域强制下载，不可用**）。有免费额度 |
-| **免费域名 + Cloudflare R2** | — | `eu.org` / `us.kg` + CF R2（**出口流量免费**），走境外但稳定 |
-| **买域名 + ICP 备案 + 国内 CDN** | — | 唯一"又快又正规"的路，但要钱要备案 |
-| **让用户自备** | — | 现状；`resolve_ffmpeg()` 已会探测同目录 / PATH / 已知路径 |
-
-### 💡 所以「精简」的真正意义不只是省空间
-
-如果 ffmpeg 能压到 **10 MB 以内**：
-
-1. **能进 jsDelivr**（20 MB 限制内）→ 国内 CDN 免费加速就成立了；
-2. 甚至可以**整包塞进 GitHub Raw**，不需要 Release；
-3. exe 本体 10.9 MB + ffmpeg 10 MB ≈ 21 MB，**"先下载 ffmpeg 再启动"的体验成本变得可接受**。
-
-**换句话说：精简不是为了省流量，是为了把"能不能白嫖 CDN"这道选择题变成"可以"。**
+现状就是 `--enable-gpl --enable-libx264` 的 gyan 构建，**整个 ffmpeg.exe 是 GPLv3**。
+本程序只是 `Command::new()` 调它（进程隔离 = 聚合，**不会传染**），
+但分发要随附 ffmpeg LICENSE + 「如何获取对应源码」说明（`THIRD-PARTY-NOTICES.md` 已处理）。
 
 ---
 
-## 六、建议的落地顺序
+## 七、建议的落地顺序
 
-1. **✅ 已完成** —— 干掉 `ffprobe` 依赖（`probe_frames` 改用 `ffmpeg -i`）。**175 MB → 87.6 MB**。
-2. **下一步（半小时）** —— 在 `resolve_ffmpeg()` 旁边加「首次启动引导」：
-   找不到 ffmpeg 时给一个下载地址 + **放到 exe 同目录即自动识别**的说明。
-   地址先用 GitHub Releases（公开、无大小烦恼），不折腾 Gitee 了。
-3. **要真瘦身再做的事** —— 装 MSYS2，按 §4 的 configure 编一份 **≈10 MB** 的版本：
-   - 实测在《明日方舟》素材上跑通 `--bench`（判据结果要和现在**完全一致**）与 `--grab`；
-   - 然后传到 **GitHub Release**，再挂 jsDelivr；
-   - 客户端加个「下载 + SHA256 校验 + 缓存到 `%LOCALAPPDATA%`」的小逻辑。
-4. **导出功能（P1）** —— 如果只做 `-c copy`（无损直切），编码器一个都不用带；
-   若要重编码，优先 `h264_mf`（系统自带，免 GPL），libx264 作为可选回退。
-
-### 一句话取舍
-
-| 你想要 | 代价 |
-|---|---|
-| 现在就分发 | 87.6 MB，只能走 GitHub Release / 对象存储（国内慢） |
-| 精简后分发 | 装一次 MSYS2 + 编一次；换来 10 MB + 能进 jsDelivr |
-| 完全不分发 | 让用户自备（现状），代码已经会自动探测 |
+1. **✅ 已完成** —— 干掉 ffprobe（87.6 MB → 单二进制）；分片源下载 + SHA256 校验落地。
+2. **下一步（要真瘦身时）** —— 装 MSYS2（~2 GB，首次编译 20–40 min），按 §5 configure 编一份。
+   编完过**三道关**，缺一不可：
+   1. **产品能力核查**：`-filters`/`-pix_fmts`/`-decoders` 逐词匹配必须全过（`ffmpeg_setup::核查`）；
+   2. **`cargo test --release`**：`分片常量自洽` 会红 —— 改完五个常量再绿；
+   3. **端到端回归**：31 分钟素材 `--bench` 判定与现状**逐位一致**（漏删可略增、**误删必须 0** —— P0 底线）。
+3. **换二进制后**：重切分片、重传两个源、更新 `整体SHA256` 与 `ALLOW_UNVERIFIED` 收尾。
+4. 若只想快点见到体积下降：先 UPX 顶一阵（~27 MB），但**别当成终点**。
 
 ---
 
-## 附：本次核查用到的命令
+## 附：本次核查用到的命令（2026-10-14）
 
 ```bash
-# Edge 的 ffmpeg.dll 导出了什么（自写 PE 导出表解析）
-python -c "..."      # 见会话记录；结果：53 个符号，无 avformat_/avcodec_
+# 能力盘点（525 解码 / 222 编码 / 514 滤镜 / 363 解复用 / 179 复用 / 69 协议 / 7 硬解）
+ffmpeg -hide_banner -decoders | ...   # 逐类计数 + 与产品白名单交叉核对
 
-# 当前 build 的能力盘点
-ffmpeg -decoders   # 533 个
-ffmpeg -encoders   # 230 个
-ffmpeg -demuxers   # 365 个
-ffmpeg -filters    # 514 个
+# PE 节区 + 压缩率
+python -c "..."      # 解析节表；zlib-9 逐节压缩
 
-# 新旧帧数探测对比
-ffprobe -v error -select_streams v:0 -count_packets \
-        -show_entries stream=nb_read_packets -of csv=p=0 "明日方舟(282).mp4"   # 57323
-ffmpeg -hide_banner -nostdin -i "明日方舟(282).mp4" 2>&1 | grep -E "Duration| fps"  # → 57341
+# 关键项核对（全部命中）
+ffmpeg -filters | grep -E ' (scale|crop|format|pad|split|vstack|trim|setpts|fps|atrim|asetpts|concat|showinfo|aresample) '
+ffmpeg -encoders | grep -E ' (libx264|libx265|h264_nvenc|hevc_nvenc|aac) '
+ffmpeg -bsfs | grep -E '^(aac_adtstoasc|h264_mp4toannexb|hevc_mp4toannexb)$'
 ```
+
+---
+
+## 【实测收官 · 2026-10-14】自编译 ffmpeg_mui 已落地并超预期
+
+- **实际尺寸 12.9 MB**（12,904 KB），比「15–20 MB」预估更优：
+  - vs cat-ffmpeg 83.6 MB = **-84.6%**
+  - vs 本仓库 full 功能自编译版 32.2 MB = **-60%**
+  - **已进入 jsDelivr 20 MB 单文件线内 ✓**（且 12.9 MB 还有进一步压缩空间）
+- 环境与全流程记录：`D:/ProgramData/ffmpeg_mui/BUILD_NOTES.md`
+  （MSYS2 + CUDA 13.4 + ffmpeg 9.0.2 out-of-tree；南大镜像；sm_89 PTX）
+- 配置要点：`--disable-everything` + 精确清单（解码器/滤镜/编码器白名单）
+  + **`--enable-hwaccel=h264_nvdec,...` 不可忘**（否则 GPU 链静默回退软解）
+- 该构建额外携带两项定制（分析侧 GPU 链所需）：
+  1. `scale_cuda` 的 **`interp_algo=area`**（swscale area 核的 bit-exact CUDA 复刻）
+  2. `scale_cuda` 的 **pts 传播修复**（上游缺陷：输出帧 NOPTS → 下游 framesync 错乱）
+- 分发前待办：`--enable-libx264`（导出编码）按需加入评估 + 压缩（UPX/分片）进一步压线
