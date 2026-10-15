@@ -258,10 +258,10 @@ impl 计算硬件 {
     pub fn 说明(self) -> String {
         match self {
             Self::CPU => "\
-用 CPU 做缩放（`scale=400:225:flags=area`）
+用 CPU 做缩放（`scale=400:225:flags=area+accurate_rnd`）
 
-· `flags=area` 是**降采样专用**的快速算法，几乎免费：
-  600 秒素材实测只占 **0.81 s**（同素材纯解码要 14.9 s）"
+· `flags=area` 是**降采样专用**的快速算法，`accurate_rnd` 保证与 GPU 混合段同语义；
+  合计几乎免费：600 秒素材实测只占 **0.81 s**（同素材纯解码要 14.9 s）"
                 .to_owned(),
             Self::CUDA => "\
 用显卡做缩放（`scale_cuda=400:225`）
@@ -401,8 +401,11 @@ pub const 帧差滤镜_CUDA: &str = "scale_cuda=400:225,hwdownload,format=nv12,f
 ///
 /// 这是「我只想换解码、不想动计算」的组合：先 `hwdownload` 把帧拿回内存，
 /// 再用 GPU 解码后仍留在显存的实际格式 `nv12` 去缩。
+///
+/// ⚠️ `accurate_rnd` 与 [`crate::engine::decode::VF_SMALL`] 同步——
+/// 帧差图在任何链上都必须是同一套语义（GPU 混合/模式对照的前提）。
 pub const 帧差滤镜_仅解码CUDA: &str =
-    "hwdownload,format=nv12,scale=400:225:flags=area,format=gray";
+    "hwdownload,format=nv12,scale=400:225:flags=area+accurate_rnd,format=gray";
 
 /// 把两个档位解析成真正可用的 ffmpeg 参数。
 ///

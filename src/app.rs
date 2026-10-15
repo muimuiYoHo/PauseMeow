@@ -436,6 +436,10 @@ impl App {
             // 段版（多段合并链）：UI 的「并行分段数」= 0（关）/ 2 / 4 / 6 / 8。
             // 引擎侧条件不满足（HUD 关 / 池关 / 非 CPU 解码）时会自己留痕不启用。
             分片段数: self.分段数,
+            // GPU 混合（ffmpeg_mui + canvasgrab）目前只有 CLI（`--gpu-seg`）
+            // 与 `ZT_GPUFFMPEG` 环境变量 —— UI 档位后续再暴露。
+            gpu段数: 0,
+            gpu_ffmpeg: std::env::var("ZT_GPUFFMPEG").ok(),
         }
     }
 
@@ -1212,7 +1216,7 @@ impl App {
                     // ── 冻结分析硬件（**计算**）：{CPU, CUDA} ──
                     //
                     // 「计算」= 第 1 遍除解码之外唯一的活：把 1080p 缩到 400×225。
-                    // （帧差本身极便宜。）CPU 的 `flags=area` 只要 0.81 s / 600 秒素材。
+                    // （帧差本身极便宜。）CPU 的 `flags=area+accurate_rnd` 只要 0.81 s / 600 秒素材。
                     //
                     // ⚠️ 选 CUDA 会**自动把解码也切成 CUDA**（`scale_cuda` 要求帧留在显存），
                     // 协同结果会写进日志，不让用户莫名其妙。

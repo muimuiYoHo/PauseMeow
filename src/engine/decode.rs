@@ -15,7 +15,12 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 /// 第 1 遍用的滤镜链：整幅缩到分析尺度 + 灰度
-pub const VF_SMALL: &str = "scale=400:225:flags=area,format=gray";
+///
+/// ⚠️ `accurate_rnd` 别删（2026-10-15）：cat 默认 flags 下 vscale 会走 MMX 近似链
+/// （yuv2yuvX 的 16bit 截断，7.1 x86/yuv2yuvX.asm），与 canvasgrab（GPU 精确数学）
+/// 差 ±1 级像素——GPU 混合段与 CPU 段必须同语义，详见
+/// `文档/a区残差全案告破-2026-10-15.md`。速度无代价（B58 实测微快 ~1%）。
+pub const VF_SMALL: &str = "scale=400:225:flags=area+accurate_rnd,format=gray";
 
 /// 第 2 遍用的滤镜链：只裁右上角 HUD 区（**原生分辨率**，缩了图标就认不出）。
 /// 从 `hud::HUD_CROP` 推导，保证裁剪窗口与锚点坐标系永远一致。
@@ -319,8 +324,11 @@ fn spawn_段(
         .args(["-vf", vf])
         .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .stdout(Stdio::piped())
-        .stderr(if 诊断 { Stdio::piped() } else { Stdio::null() })
-        .spawn()
+        .stderr(if 诊断 { Stdio::piped() } else { Stdio::null() });
+    if std::env::var_os("ZT_SEGDIAG").is_some() {
+        eprintln!("[SPAWN] {} {:?}", ffmpeg, cmd.get_args().collect::<Vec<_>>());
+    }
+    cmd.spawn()
         .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
 }
 
@@ -834,7 +842,7 @@ pub const 合并帧字节: usize = 400 * 375;
 
 /// 合并链的滤镜链：一次解码 → `split` 两路 → `vstack` 拼成单帧单流。
 ///
-/// * 上半 400×225 = 帧差图（与 [`VF_SMALL`] 逐字节同款：`scale=area`）
+/// * 上半 400×225 = 帧差图（与 [`VF_SMALL`] 逐字节同款：`scale=area+accurate_rnd`）
 /// * 下半 400×150 = HUD 区（与 [`vf_hud`] 同款 crop，只是右侧 pad 到 400 宽）
 ///
 /// pad 的 40 列是拼接的代价（vstack 要求同宽），全片多出的数据量 ≈ 4%。
@@ -846,8 +854,9 @@ pub const 合并帧字节: usize = 400 * 375;
 /// 布局与顺序解码不同，scale/format 的 SIMD 走不同分支。`format=yuv420p`（同
 /// 格式声明）把输入拉齐到规范布局，**seek 输出与顺序输出逐字节一致**；
 /// 且它本身是**无操作声明**（顺序下与原链输出逐字节相同，语义不变）。
+/// ⚠️ `area+accurate_rnd` 与 [`VF_SMALL`] 同步（GPU 混合前提，理由见其文档）。
 pub const VF_合并: &str =
-    "split[a][b];[a]format=yuv420p,scale=400:225:flags=area,format=gray[a1];[b]format=yuv420p,crop=360:150:1560:0,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack";
+    "split[a][b];[a]format=yuv420p,scale=400:225:flags=area+accurate_rnd,format=gray[a1];[b]format=yuv420p,crop=360:150:1560:0,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack";
 
 /// 从合并帧里拆出 HUD 区（360×150 连续灰度，共 [`HUD_BYTES`] 字节）写进 `dst`。
 ///
@@ -1460,6 +1469,7 @@ pub fn scan_合并_段(
     sh: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
+    vf: &str,
     段起点: usize,
     段长: usize,
     下一段起点: Option<usize>,
@@ -1490,7 +1500,7 @@ pub fn scan_合并_段(
     let t派出 = Instant::now();
     let mut 首读秒: Option<f64> = None;
 
-    let mut child = spawn_段(ffmpeg, video, VF_合并, 解码参数前, 取帧数)?;
+    let mut child = spawn_段(ffmpeg, video, vf, 解码参数前, 取帧数)?;
     let Some(stdout) = child.stdout.take() else {
         return Err("ffmpeg 没有给出标准输出".into());
     };
@@ -1570,6 +1580,11 @@ pub fn scan_合并_段(
             读计数 += 1;
             if p == 0 {
                 首读秒 = Some(t派出.elapsed().as_secs_f64());
+            }
+            // 诊断（ZT_SEGDIAG=1）：段 4 附近逐帧 hash（定位「Rust 读到的帧」与 CLI 的差异）
+            if 段起点 > 20000 && p < 4 && std::env::var_os("ZT_SEGDIAG").is_some() {
+                let h: u64 = buf.iter().fold(0u64, |a, &b| a.wrapping_mul(31).wrapping_add(b as u64));
+                eprintln!("[FRAMEHASH] 段S={} idx={} hash={:016x} 首16B={:02x?}", 段起点, p, h, &buf[..16]);
             }
             let p1 = &buf[..PX];
 
@@ -1698,6 +1713,19 @@ pub fn scan_合并_段(
         let 相位 = ((3 - 首帧.rem_euclid(3)) % 3) as usize;
         段落点 { 首帧, 起点, 相位 }
     };
+
+    // ── 诊断（ZT_SEGDIAG=1）：对齐参数 + 相邻/周期差关键区（stderr，绕过日志队列）──
+    if std::env::var_os("ZT_SEGDIAG").is_some() {
+        eprintln!(
+            "[SEGDIAG] S={} 读计数={} 起点={} 相位={} 首帧={}",
+            段起点, 读计数, 对齐.起点, 对齐.相位, 对齐.首帧
+        );
+        let 片: Vec<String> = (0..48usize)
+            .filter(|i| *i < 相邻差.len())
+            .map(|i| format!("{}:{:.6}/{:.6}", i, 相邻差[i], 周期差[i]))
+            .collect();
+        eprintln!("[SEGDIAG] S={} 邻/周[0..48]: {}", 段起点, 片.join(" "));
+    }
 
     // ── 重放 + 切片 ──
     let (差v, 掩码v) = 重放状态机(

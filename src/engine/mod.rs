@@ -216,7 +216,7 @@ pub enum 跳帧判据 {
     状态窗口,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Cfg {
     /// ① 帧差低于此值算「画面冻结」
     pub freeze_diff: f32,
@@ -327,6 +327,16 @@ pub struct Cfg {
     /// 32T 16.3s。任何一段对齐失败 → 整体回退单管道（宁慢勿错）。
     /// 目前只有 CLI（`--seg`），不进 UI。
     pub 分片段数: usize,
+    /// **GPU 混合（2026-10-15）**：末尾 N 段改用 GPU 链（`ffmpeg_mui` + `canvasgrab`）。
+    /// `0` = 关（默认）。GPU ffmpeg 路径来自环境变量 `ZT_GPUFFMPEG`——未设 = 不可用
+    /// （回退全 CPU，留痕）。启用时会话**全链像素基线统一为非 skip_lf**（NVDEC 无法
+    /// `skip_loop_filter`；NVDEC == 软解全滤波已全片逐帧验证）。CLI 实测（全片级）：
+    /// 「3C+1G」9.1~9.3s vs 「4C+SL」9.8~10.0s（-0.7s；基线统一的 CPU 代价 ~9% 已被
+    /// GPU 段的吞吐收益抵消）。
+    pub gpu段数: usize,
+    /// GPU 链 ffmpeg 路径（`ZT_GPUFFMPEG` 环境变量；`None` = 不可用）。
+    /// 该 ffmpeg 需带 `canvasgrab` 滤镜（ffmpeg_mui 自编译，见其 BUILD_NOTES §9）。
+    pub gpu_ffmpeg: Option<String>,
 }
 
 impl Default for Cfg {
@@ -366,6 +376,8 @@ impl Default for Cfg {
             ncc硬件: 0, // CPU（内部自动 AVX2 分派）；CUDA 档已预留但未启用
             工作池: hw::默认池(),
             分片段数: 0,
+            gpu段数: 0,
+            gpu_ffmpeg: std::env::var("ZT_GPUFFMPEG").ok(),
         }
     }
 }
@@ -406,6 +418,8 @@ fn 跑段版(
     分片段数: usize,
     cpu线程: usize,
     跳过去块滤波: bool,
+    gpu段数: usize,
+    gpu_ffmpeg: Option<&str>,
     diffs: &mut Vec<f32>,
     已分析: &mut Vec<bool>,
     hud: &mut Vec<HudState>,
@@ -440,7 +454,11 @@ fn 跑段版(
     //   （10.97s/2556 vs 11.97s/2349，三轮交错零波动，帧差逐字节一致）
     // · 生产最优 = 「4 段 × 16 线程」（8 段要多付一倍 Rust 合并开销）
     // · 4 段时 32×2/4 = 16 线程/段（= 生产实测最优）；8 段时 8 线程/段（+5.8%）
-    let 每段线程 = (cpu线程 * 2 / 段数).max(2);
+    // · GPU 混合（2026-10-15）：超订按 **CPU 段数** 分摊（B63：3C+1G 时
+    //   21T 优于 16T，64/3=21 = 「3 个 CPU 段摊全局 2× 超订」）。
+    let gpu段数实 = if gpu_ffmpeg.is_some() { gpu段数.min(段数) } else { 0 };
+    let cpu段数 = 段数.saturating_sub(gpu段数实).max(1);
+    let 每段线程 = (cpu线程 * 2 / cpu段数).max(2);
     let 每段池 = (每段线程 / 2).clamp(2, 4);
     let 前缀基准 = (15 + 周期).max(16);
     let 尾窗 = 2 * 周期 + 2;
@@ -465,17 +483,41 @@ fn 跑段版(
             let 前缀 = 前缀基准.min(段起点.saturating_sub(1));
             // 与单管道同源的公共参数（CPU 档参数为空，只剩 skip_lf）——
             // ⚠️ 两者必须一致：skip_lf 会改像素值，漏了它帧差全对不上（实测踩过）。
+            //
+            // GPU 段（混合会话，末尾 `gpu段数` 段）：ffmpeg 换 ffmpeg_mui、滤镜换
+            // canvasgrab、解码走 NVDEC。输出与 CPU 段逐字节同构（400×375 gray 流，
+            // B59 全片逐帧验证），Rust 侧读循环/本地计算一视同仁。
+            let 用gpu = gpu段数实 > 0 && idx >= 段数 - gpu段数实;
+            let (段ffmpeg, 段vf): (&str, &str) = if 用gpu {
+                (gpu_ffmpeg.unwrap_or(ffmpeg), "canvasgrab")
+            } else {
+                (ffmpeg, decode::VF_合并)
+            };
             let mut 解码参数前: Vec<String> = Vec::new();
-            if 跳过去块滤波 {
-                解码参数前.push("-skip_loop_filter".into());
-                解码参数前.push("all".into());
+            if 用gpu {
+                // NVDEC：硬解 + 全显卡流水线；不需要（也不支持）skip_lf / -threads
+                解码参数前.push("-hwaccel".into());
+                解码参数前.push("cuda".into());
+                解码参数前.push("-hwaccel_output_format".into());
+                解码参数前.push("cuda".into());
+            } else {
+                if 跳过去块滤波 {
+                    解码参数前.push("-skip_loop_filter".into());
+                    解码参数前.push("all".into());
+                }
+                解码参数前.push("-threads".into());
+                解码参数前.push(每段线程.to_string());
             }
-            解码参数前.push("-threads".into());
-            解码参数前.push(每段线程.to_string());
             if 段起点 > 0 {
                 let 秒 = (段起点 - 前缀) as f64 / fps.max(1.0) as f64;
                 解码参数前.push("-ss".into());
                 解码参数前.push(format!("{秒:.6}"));
+            }
+            if 用gpu {
+                push_log(
+                    sh,
+                    format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", idx + 1, 段起点),
+                );
             }
             let 取帧数 = if 段起点 == 0 {
                 段长 + 尾窗
@@ -484,13 +526,12 @@ fn 跑段版(
             };
             let 结果们 = &结果们;
             let sh = sh;
-            let ffmpeg = ffmpeg;
             let video = video;
             let 跳帧 = 跳帧;
             s.spawn(move || {
                 let mut 产物 = decode::段扫描产物::default();
                 let 果 = decode::scan_合并_段(
-                    sh, ffmpeg, video, 段起点, 段长, 下一段起点,
+                    sh, 段ffmpeg, video, 段vf, 段起点, 段长, 下一段起点,
                     跳帧, true, ncc档, 每段池,
                     &解码参数前, 取帧数, 继承,
                     锚入, 锚出, &mut 产物,
@@ -617,6 +658,22 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 硬件方案.备注.as_deref(),
             ),
         );
+        // ── GPU 混合会话（ZT_GPUFFMPEG + `--gpu-seg`）：像素基线统一为非 skip_lf ──
+        //
+        // NVDEC 无法 skip_loop_filter（硬解必经 deblock）；若 CPU 段带 skip_lf 而
+        // GPU 段不带，两类段的像素基线不一致，会干扰段间锚对齐与边界帧差。统一到
+        // 「非 skip_lf」= 与 NVDEC 一致（NVDEC == 软解全滤波：B33/B59 全片逐帧已验证）。
+        // 代价：CPU 解码慢 ~9%（B62：10.16→10.74 系）；收益：GPU 段吞吐（B60：净 -0.7s）。
+        let 混合启用 = cfg.gpu段数 > 0 && cfg.gpu_ffmpeg.is_some();
+        let 有效跳过去块滤波 = cfg.跳过去块滤波 && !混合启用;
+        if cfg.gpu段数 > 0 && cfg.gpu_ffmpeg.is_none() {
+            push_log(
+                &sh,
+                "GPU 混合：设了 --gpu-seg 但 ZT_GPUFFMPEG 未设（不可用）——本会话按全 CPU 跑"
+                    .to_string(),
+            );
+        }
+
         // 第 2 遍（HUD/NCC）的解码**固定 CPU** —— 实测它配硬解慢 49%：
         // 要在原生分辨率裁 360×150，而这个 ffmpeg 没有 crop_cuda，
         // 帧只要过显存就得多一次整帧往返。
@@ -675,12 +732,18 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         // 位置说明：**必须在 `-i` 之前**（它是输入侧解码选项，不是滤镜）。
         // 两遍都加 —— 省下来的时间直接抵掉第 1 遍那 30% 的解码。
         // ⚠️ 会改像素值，详见 `Cfg::跳过去块滤波` 的文档（实测翻转 0.62%、全孤立、只漏删不误删）。
-        if cfg.跳过去块滤波 {
+        if 有效跳过去块滤波 {
             参数1.insert(0, "-skip_loop_filter".into());
             参数1.insert(1, "all".into());
             参数2.insert(0, "-skip_loop_filter".into());
             参数2.insert(1, "all".into());
             push_log(&sh, crate::ui_text::日志_跳过去块滤波);
+        } else if 混合启用 && cfg.跳过去块滤波 {
+            push_log(
+                &sh,
+                "GPU 混合：像素基线统一为「不跳去块滤波」（NVDEC 无法 skip_lf；与软解全滤波逐字节一致）"
+                    .to_string(),
+            );
         }
 
         // ── 第 1 遍：帧差（skip > 0 时走跳帧策略）──
@@ -774,7 +837,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         ncc档,
                         cfg.分片段数,
                         cfg.cpu线程,
-                        cfg.跳过去块滤波,
+                        有效跳过去块滤波,
+                        cfg.gpu段数,
+                        cfg.gpu_ffmpeg.as_deref(),
                         &mut diffs,
                         &mut 已分析,
                         &mut hud,

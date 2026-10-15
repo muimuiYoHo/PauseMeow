@@ -618,10 +618,20 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     if args.iter().any(|a| a == "--skiplf") {
         cfg.跳过去块滤波 = true;
     }
+    // `--noskip` = 强制不跳去块滤波（对照实验用；GPU 混合会话会自动关）
+    if args.iter().any(|a| a == "--noskip") {
+        cfg.跳过去块滤波 = false;
+    }
     // `--seg N` = 段版（多段合并链）段数（0/1 = 关，≥2 = 开）
     if let Some(i) = args.iter().position(|a| a == "--seg") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
             cfg.分片段数 = v;
+        }
+    }
+    // `--gpu-seg N` = 末尾 N 段用 GPU 链（ffmpeg_mui + canvasgrab；需 `ZT_GPUFFMPEG`）
+    if let Some(i) = args.iter().position(|a| a == "--gpu-seg") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            cfg.gpu段数 = v;
         }
     }
     // `--pool N` = NCC 工作池线程数（0 = 自动、1 = 关、≥2 = 指定）
@@ -678,7 +688,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     }
 
     let t0 = Instant::now();
-    engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg);
+    engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg.clone());
     eprintln!("[计时] 启动→引擎线程派出: {:.3}s", 启动以来());
 
     loop {
@@ -848,7 +858,7 @@ fn run_export(
         }
     }
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
-    engine::spawn_real(sh.clone(), 视频.to_string(), ff.clone(), fps, cfg);
+    engine::spawn_real(sh.clone(), 视频.to_string(), ff.clone(), fps, cfg.clone());
     // 与导出那段一样：**带进度打印，且只在内容变化时才打**。
     // 旧的写法每 400 ms 无条件打一次同样的 stage 行，日志里全是重复；
     // 而且不带百分比 —— 外部采集脚本就只能拿到"阶段"，画不出进度曲线。

@@ -123,7 +123,7 @@ pub const 参数_冻结解码_提示: &str = "\
 pub const 参数_冻结计算_提示: &str = "\
 分析侧用谁做缩放（1080p → 400×225 的帧差图）
 
-· CPU：`scale=400:225:flags=area` —— 几乎免费（600 秒素材仅 0.81 s）
+· CPU：`scale=400:225:flags=area+accurate_rnd` —— 几乎免费（600 秒素材仅 0.81 s）
 · CUDA：`scale_cuda` —— **要求帧留在显存**，所以选它时上面的解码会**一起切到 CUDA**
   （这个组合是硬约束，界面已联动，不会让你选出「CPU 解码 + CUDA 计算」）
 
