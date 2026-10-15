@@ -1232,14 +1232,16 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
 
     // 编码器能力实测：`ffmpeg -encoders` 里没有就沿着回退链往下走（不猜）。
     // 合成出来的名字只反映"用户想要什么"，机器上有没有得实测过才算数。
+    //
+    // 2026-10-15「ffmpeg 优先 mui」配套：mui（min 构建）只有 nvenc/rawvideo、
+    // **没有 libx264/libx265** —— 选 CPU 编码时沿回退链全挂。此时自动换用其他
+    // 候选（完整版 ffmpeg）；换不到就维持原降级（让 ffmpeg 报错，信息最清楚）。
     let 期望名 = 参.解析编码器名(源.编码.as_deref());
-    let 实际名: &'static str = std::iter::once(期望名)
-        .chain(回退链(期望名).iter().copied())
-        .find(|n| 编码器可用(ffmpeg, n))
-        .unwrap_or("libx264");
+    let (用ffmpeg, 实际名) = 选编码器(ffmpeg, 期望名, sh);
     if 实际名 != 期望名 {
         push_log(sh, crate::ui_text::日志_编码器不可用(期望名, 实际名));
     }
+    let ffmpeg: &str = &用ffmpeg; // shadow：之后全部走"可能换过"的引擎
 
     let 暂 = 暂名(&参.输出);
     let 块数 = 参.区间.len().div_ceil(每块区间上限).max(1);
@@ -1383,8 +1385,11 @@ fn 编码器可用(ffmpeg: &str, 名: &str) -> bool {
     static 记: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> =
         std::sync::OnceLock::new();
     let 缓存 = 记.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
+    // ⚠️ 缓存键必须带 ffmpeg 路径 —— 「ffmpeg 优先 mui」后同机可能有多个引擎
+    //    （mui 有 nvenc 没 libx264；完整版有全套），按名字混存会互相污染。
+    let 键 = format!("{ffmpeg}|{名}");
     if let Ok(g) = 缓存.lock() {
-        if g.contains(名) {
+        if g.contains(&键) {
             return true;
         }
     }
@@ -1408,10 +1413,39 @@ fn 编码器可用(ffmpeg: &str, 名: &str) -> bool {
     };
     if 有 {
         if let Ok(mut g) = 缓存.lock() {
-            g.insert(名.to_owned());
+            g.insert(键);
         }
     }
     有
+}
+
+/// 在「期望编码器 + 回退链」里选一个**真的存在**的编码器；
+/// 若当前引擎全不可用 → 遍历其他候选 ffmpeg（完整版）换一把再试。
+///
+/// `(使用的 ffmpeg 路径, 选中的编码器名)`；全都不可用时维持原降级
+/// (`libx264`)，让 ffmpeg 自己报「Unknown encoder」——错误信息是最清楚的。
+fn 选编码器(ffmpeg: &str, 期望名: &'static str, sh: &Arc<Mutex<Shared>>) -> (String, &'static str) {
+    let 链: Vec<&'static str> = std::iter::once(期望名)
+        .chain(回退链(期望名).iter().copied())
+        .collect();
+    if let Some(n) = 链.iter().copied().find(|n| 编码器可用(ffmpeg, n)) {
+        return (ffmpeg.to_string(), n);
+    }
+    // 当前引擎连回退链都全挂 → 换其他候选（ffmpeg_setup 的候选链：mui 优先序，
+    // 完整版在后面）里第一个有货的。
+    for c in crate::engine::ffmpeg_setup::候选("") {
+        if c == "ffmpeg" || c == ffmpeg || !std::path::Path::new(&c).exists() {
+            continue;
+        }
+        if let Some(n) = 链.iter().copied().find(|n| 编码器可用(&c, n)) {
+            push_log(
+                sh,
+                format!("所选编码器（{期望名}）当前引擎没有 —— 已切换引擎：{c}"),
+            );
+            return (c, n);
+        }
+    }
+    (ffmpeg.to_string(), "libx264")
 }
 
 // ══════════════════════════ 关键帧无损直通 ══════════════════════════

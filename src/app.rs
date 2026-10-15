@@ -150,6 +150,14 @@ pub struct App {
     gpu混合: bool,
     /// GPU 段位置：0 = 末尾段（通用稳妥）/ 1 = 中后段（倒数第二段，抹平内容慢段）。
     gpu段位置: usize,
+    /// **自动补下载**（2026-10-15，默认关）：ffmpeg_mui 缺失且 GPU 混合曾启用时，
+    /// 启动后自动从云端补下载 —— 见 `恢复性能设置` 末尾的触发。
+    /// 首次安装 / 首次开启 GPU 混合仍需手动（点「开」）触发，不会静默下大文件。
+    自动补下载: bool,
+    /// 性能设置待落盘（合并写：拖拽中的高频变更只会在安静后落一次盘）。
+    设置待落盘: bool,
+    /// 最近一次设置变更时刻（落盘节流用；`None` = 无待写）。
+    上次设置变更: Option<std::time::Instant>,
     /// ffmpeg_mui 路径（启动时探测一次：`ZT_FFMPEG_MUI` → ini `ffmpeg_mui_path` →
     /// 收纳目录下载位置 → exe 旁旧位；无效 = `None`，UI 行可点击触发云端下载）。
     ffmpeg_mui: Option<String>,
@@ -256,7 +264,7 @@ pub struct App {
     // ① 能跟其它设置一起存盘；② 组头要画成 PR 那种"名字 + 右侧重置按钮"，
     // 而 egui 原生折叠头拖不出那个版式。
     /// 参数面板的四个分组头（性能 / 判据 / 导出 / 备用方案）的展开状态
-    参数组展开: [bool; 4],
+    参数组展开: [bool; 5],
 
     /// 系统文件对话框在独立线程里跑，结果用 channel 回传（见 open_system_dialog）
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
@@ -324,7 +332,7 @@ impl App {
         let 尺寸覆盖 = std::env::var("ZT_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok());
-        Self {
+        let mut app = Self {
             shared: Arc::new(Mutex::new(Shared::default())),
             analysis: None,
             timeline: TimelineState::default(),
@@ -350,6 +358,9 @@ impl App {
             分段数: 4, // 段版默认 4 段（2026-10-15 实测 3 段更快，默认暂不变）
             gpu混合: false, // GPU 混合（需 ffmpeg_mui，默认关）
             gpu段位置: 0,   // 0 = 末尾段
+            自动补下载: false, // 默认关（首次下载必须手动同意；见字段文档）
+            设置待落盘: false,
+            上次设置变更: None,
             ffmpeg_mui: 探测ffmpeg_mui(),
             mui下载: None,
             mui下载_rx: None,
@@ -401,7 +412,7 @@ impl App {
             自检已跑过: false,
             自检已因失败弹出: false,
 
-            参数组展开: [true, true, true, false],
+            参数组展开: [true, true, true, true, false],
             ff: None,
             ff_探测中: false,
             ff_rx: None,
@@ -414,7 +425,188 @@ impl App {
             frames_drawn: 0,
             analysis_frames: 0,
             dumped: false,
+        };
+        // ── 恢复持久化的性能设置（2026-10-15）──
+        // 顺序在最后：清缓存/迁移旧位文件等启动动作都在各字段就绪之后。
+        app.恢复性能设置();
+        app
+    }
+
+    /// 从 ini 恢复性能组设置（2026-10-15）。
+    ///
+    /// * 缺失 / 坏值（乱文本、越界数字）→ 保持默认，绝不 panic；
+    /// * 硬件组合做一次**联动纠正**：手改 ini 出现「CPU 解码 + CUDA 计算」这种
+    ///   不成立的组合时，自动拉回合法状态（与界面上两个下拉的联动同一规则）；
+    /// * 恢复出的 GPU 混合 = 用户此前明确同意过 → 若 ffmpeg_mui 缺失且「自动补下载」
+    ///   已开，启动后自动补下载（见方法末尾）。
+    fn 恢复性能设置(&mut self) {
+        let 快照 = engine::ffmpeg_setup::配置快照();
+        let 读 = |键: &str| engine::ffmpeg_setup::查键(&快照, 键);
+        let 取数 = |键: &str, 上限: usize| -> Option<usize> {
+            读(键).parse::<usize>().ok().filter(|v| *v <= 上限)
+        };
+        let 取布 = |键: &str| -> Option<bool> {
+            match 读(键).as_str() {
+                "0" => Some(false),
+                "1" => Some(true),
+                _ => None,
+            }
+        };
+
+        let mut 变了 = false;
+        let 取到 = |字段: &mut usize, 键: &str, 上限: usize, 变了: &mut bool| {
+            if let Some(v) = 取数(键, 上限) {
+                if *字段 != v {
+                    *字段 = v;
+                    *变了 = true;
+                }
+            }
+        };
+        let 取到布 = |字段: &mut bool, 键: &str, 变了: &mut bool| {
+            if let Some(v) = 取布(键) {
+                if *字段 != v {
+                    *字段 = v;
+                    *变了 = true;
+                }
+            }
+        };
+        // 注意闭包捕获冲突：`取数`/`取布` 只借用快照（不可变），上面两个应用闭包
+        // 拿 `&mut` 字段 —— 分开写避开借用打架。
+        取到(&mut self.冻结解码, "set_dec_hw", 1, &mut 变了);
+        取到(&mut self.冻结计算, "set_calc_hw", 1, &mut 变了);
+        {
+            // CPU 线程上限是运行时算的（换台机器就变）
+            let 上限 = engine::hw::全部线程();
+            if let Some(v) = 取数("set_cthreads", 上限) {
+                let v = v.clamp(1, 上限);
+                if self.cpu线程 != v {
+                    self.cpu线程 = v;
+                    变了 = true;
+                }
+            }
         }
+        取到布(&mut self.跳过去块滤波, "set_skiplf", &mut 变了);
+        {
+            // 分段数白名单：只认界面下拉里存在的档位（手改的怪值直接忽略）
+            if let Some(v) = 取数("set_seg", 8) {
+                if [0usize, 2, 3, 4, 6, 8].contains(&v) && self.分段数 != v {
+                    self.分段数 = v;
+                    变了 = true;
+                }
+            }
+        }
+        取到布(&mut self.gpu混合, "set_gpu_mix", &mut 变了);
+        取到(&mut self.gpu段位置, "set_gpu_seg_pos", 1, &mut 变了);
+        取到布(&mut self.自动补下载, "set_auto_dl", &mut 变了);
+        取到(&mut self.skip, "set_skip", 3, &mut 变了);
+        {
+            let 上限 = engine::hw::全部线程();
+            if let Some(v) = 取数("set_pool", 上限) {
+                let v = v.clamp(0, 上限);
+                if self.工作池 != v {
+                    self.工作池 = v;
+                    变了 = true;
+                }
+            }
+        }
+        取到(&mut self.ncc硬件, "set_ncc", 1, &mut 变了);
+        取到布(&mut self.流水线, "set_pipeline", &mut 变了);
+
+        // ── 硬件联动纠正：存档直接把两个下拉的值塞了进来，可能不是它们会产生的组合
+        //    （手改 ini / 版本变化）。跑一遍联动规则，非法组合自动拉回。──
+        let (解, 算) = 联动硬件(false, self.冻结计算, self.冻结解码);
+        if (解, 算) != (self.冻结解码, self.冻结计算) {
+            self.冻结解码 = 解;
+            self.冻结计算 = 算;
+            变了 = true;
+        }
+
+        if 变了 {
+            engine::push_log(
+                &self.shared,
+                "已恢复上次的性能设置（改哪个点哪个，改完自动记住）",
+            );
+        }
+
+        // 诊断出口：ZT_DUMP_SETTINGS=1 → 打印恢复后的设置并退出（自动化验证用，
+        // 与 ZT_THEME / ZT_SIZE 等调试开关同风格）。
+        if std::env::var("ZT_DUMP_SETTINGS").is_ok() {
+            eprintln!(
+                "[设置恢复] 解码={} 计算={} 线程={} 跳SL={} 分段={} GPU混合={} GPU段位={} 自动补下载={} 跳帧={} 工作池={} NCC={} 流水线={}",
+                self.冻结解码,
+                self.冻结计算,
+                self.cpu线程,
+                self.跳过去块滤波 as u8,
+                self.分段数,
+                self.gpu混合 as u8,
+                self.gpu段位置,
+                self.自动补下载 as u8,
+                self.skip,
+                self.工作池,
+                self.ncc硬件,
+                self.流水线 as u8,
+            );
+            std::process::exit(0);
+        }
+
+        // ── 自动补下载（预留机制，默认关）──
+        // 条件：用户开过「自动补下载」+ GPU 混合此前已启用（= 明确同意过该功能）
+        // + ffmpeg_mui 现在缺失（新机器 / 文件被清理）→ 启动后自动补。
+        // 首次安装 / 首次开启 GPU 混合不在此列 —— 仍需手动（点「开」）触发。
+        if self.自动补下载 && self.gpu混合 && self.ffmpeg_mui.is_none() {
+            engine::push_log(
+                &self.shared,
+                "自动补下载：ffmpeg_mui 缺失且 GPU 混合已启用 —— 正在从云端补下载……",
+            );
+            self.开始下载mui();
+        }
+    }
+
+    /// 标记性能设置待落盘（2026-10-15）。
+    ///
+    /// 只标记 + 记时刻；真正的写盘由 [`设置落盘_tick`] 在「安静 220ms」后合并执行 ——
+    /// 属性行拖拽（CPU 线程等）会每帧触发变更，直接写会变成每秒几十次文件 IO。
+    fn 存性能设置(&mut self) {
+        self.设置待落盘 = true;
+        self.上次设置变更 = Some(std::time::Instant::now());
+    }
+
+    /// 落盘 tick（每帧调）：变更安静后一次性写出全部设置键。
+    fn 设置落盘_tick(&mut self, ctx: &egui::Context) {
+        if !self.设置待落盘 {
+            return;
+        }
+        let 安静了 = self
+            .上次设置变更
+            .map(|t| t.elapsed().as_millis() >= 220)
+            .unwrap_or(true);
+        if 安静了 {
+            self.设置待落盘 = false;
+            self.落盘性能设置();
+        } else {
+            // 还没安静 → 保活重绘，保证 220ms 后一定有一次机会落盘
+            ctx.request_repaint_after(std::time::Duration::from_millis(240));
+        }
+    }
+
+    /// 真写：把性能组全部设置（12+1 键）合并落盘（读-改-写，保留其它键；失败静默）。
+    fn 落盘性能设置(&self) {
+        let 布 = |b: bool| if b { "1".to_string() } else { "0".to_string() };
+        let 条目: Vec<(&str, String)> = vec![
+            ("set_dec_hw", self.冻结解码.to_string()),
+            ("set_calc_hw", self.冻结计算.to_string()),
+            ("set_cthreads", self.cpu线程.to_string()),
+            ("set_skiplf", 布(self.跳过去块滤波)),
+            ("set_seg", self.分段数.to_string()),
+            ("set_gpu_mix", 布(self.gpu混合)),
+            ("set_gpu_seg_pos", self.gpu段位置.to_string()),
+            ("set_auto_dl", 布(self.自动补下载)),
+            ("set_skip", self.skip.to_string()),
+            ("set_pool", self.工作池.to_string()),
+            ("set_ncc", self.ncc硬件.to_string()),
+            ("set_pipeline", 布(self.流水线)),
+        ];
+        let _ = engine::ffmpeg_setup::写配置键们(&条目);
     }
 
     /// 把界面上的滑块打包成引擎参数
@@ -837,6 +1029,7 @@ impl App {
                     );
                     self.ffmpeg_mui = Some(p.to_string_lossy().to_string());
                     self.gpu混合 = true; // 用户点开时才触发下载 → 完成即开
+                    self.存性能设置();
                     self.mui下载 = None;
                     清 = true;
                 }
@@ -929,6 +1122,8 @@ impl App {
         }
         self.ffmpeg_tick(ctx);
         self.mui_tick(ctx);
+        // 性能设置落盘（变更安静 220ms 后合并写一次，见 设置落盘_tick）
+        self.设置落盘_tick(ctx);
 
         // 开箱**不自动加载任何素材**：要么用户拖文件 / 用菜单打开，要么是显式的 `--open`。
         //
@@ -1223,16 +1418,61 @@ impl App {
                     self.selftest.mark("ffmpeg 自定义位置", "已清除");
                 }
             });
+
+            // ── 自动补下载（2026-10-15）：ffmpeg_mui 缺失时自动补齐 —— 预留机制 ──
+            //
+            // 默认关（**首次下载必须手动同意**）；开了以后：GPU 混合已启用过
+            // （= 用户明确同意过这个功能）+ ffmpeg_mui 缺失（新机器 / 文件被清理）
+            // → 启动后自动补下载。首次安装 / 首次开启 GPU 混合不在此列。
+            // 触发逻辑在 `恢复性能设置` 末尾。
+            if let Some(i) = crate::theme::属性开关(
+                ui,
+                T::参数_自动补下载行,
+                &[T::通用_开, T::通用_关],
+                if self.自动补下载 { 0 } else { 1 },
+                T::说明_自动补下载,
+                false,
+            ) {
+                self.自动补下载 = i == 0;
+                self.selftest.mark(
+                    "自动补下载",
+                    if self.自动补下载 { "开" } else { "关" },
+                );
+                self.存性能设置();
+            }
         });
         ui.add_space(4.0);
     }
 
     // ── 面板内容：参数 ──────────────────────────────────
     fn 参数面板内容(&mut self, ui: &mut egui::Ui) {
-        self.ffmpeg_状态条(ui);
         ui.scope(|ui| {
                 ui.add_space(2.0);
                 ui.heading(T::参数_标题);
+
+                // ── 组 0：ffmpeg（独立分组 —— 2026-10-15 用户要求）──
+                //
+                // 管「用哪个 ffmpeg / 缺了怎么办」：状态条（就绪/缺失 + 云端下载）、
+                // 重新检测、自定义位置、自动补下载。与性能组分开 —— 这些是**环境依赖**
+                // 的设置；放最上 = 打开面板先确认执行者就绪。
+                //
+                // 「ffmpeg 优先使用 mui」：存在 ffmpeg_mui 时自动优先
+                // （见 `ffmpeg_setup::候选`）；导出缺编码器时会自动换完整版（export.rs）。
+                let (切f, 重f) =
+                    crate::theme::属性组头(ui, T::参数_ffmpeg分组, self.参数组展开[0]);
+                if 切f {
+                    self.参数组展开[0] = !self.参数组展开[0];
+                }
+                if 重f {
+                    // 重置：自动补下载回默认关（其它行各有自己的按钮/入口，无可复位值）
+                    self.自动补下载 = false;
+                    self.存性能设置();
+                    self.selftest
+                        .mark("属性面板重置按钮", "ffmpeg 组已复位");
+                }
+                if self.参数组展开[0] {
+                    self.ffmpeg_状态条(ui);
+                }
 
                 // ══════════════════════════════════════════════════
                 // PR「属性」面板布局
@@ -1252,15 +1492,15 @@ impl App {
                 //    ② 解码微调（线程 → 跳过块滤波）③ 扫描组织（分段数 → GPU 混合
                 //    → GPU 段位置）④ 采样（跳帧间隔）⑤ 段内池化（工作池 → NCC 硬件）
                 //    ⑥（历史）两遍流水线。从上往下读 = 数据从解码到判定的流经顺序。
-                let (切0, 重0) = crate::theme::属性组头(
+                let (切性, 重性) = crate::theme::属性组头(
                     ui,
                     T::参数_性能分组,
-                    self.参数组展开[0],
+                    self.参数组展开[1],
                 );
-                if 切0 {
-                    self.参数组展开[0] = !self.参数组展开[0];
+                if 切性 {
+                    self.参数组展开[1] = !self.参数组展开[1];
                 }
-                if 重0 {
+                if 重性 {
                     self.冻结解码 = 0;
                     self.冻结计算 = 0;
                     self.cpu线程 = engine::hw::默认线程();
@@ -1271,9 +1511,13 @@ impl App {
                     self.跳过去块滤波 = true;
                     self.流水线 = true;
                     self.ncc硬件 = 0;
+                    self.自动补下载 = false;
+                    // 跳帧间隔的 UI 已移入性能组（2026-10-15），重置也跟过来
+                    self.skip = engine::Cfg::default().skip;
+                    self.存性能设置(); // 复位即落盘（否则重启后旧值复活）
                     self.selftest.mark("属性面板重置按钮", "性能组已复位");
                 }
-                if self.参数组展开[0] {
+                if self.参数组展开[1] {
                     // ── 分析侧**解码**硬件：{CPU, CUDA} ──
                     //
                     // 2026-10-12 按用户要求把原来的「冻结计算硬件」拆成两个独立下拉 ——
@@ -1314,6 +1558,7 @@ impl App {
                                     "解码回 CPU ⇒ 计算也回 CPU（GPU 缩放要显存帧）",
                                 );
                             }
+                            self.存性能设置();
                         }
                     }
 
@@ -1356,6 +1601,7 @@ impl App {
                                     "计算切 CUDA ⇒ 解码也切 CUDA（GPU 缩放要显存帧）",
                                 );
                             }
+                            self.存性能设置();
                         }
                     }
 
@@ -1380,6 +1626,7 @@ impl App {
                         ) {
                             self.cpu线程 = (v.round() as usize).clamp(1, 上限);
                             self.selftest.mark("CPU线程", &self.cpu线程.to_string());
+                            self.存性能设置();
                         }
                     }
 
@@ -1399,6 +1646,7 @@ impl App {
                             "跳过去块滤波",
                             if self.跳过去块滤波 { "开" } else { "关" },
                         );
+                        self.存性能设置();
                     }
 
                     // ── 并行分段数：关 / 2 / 3 / 4 / 6 / 8 —— 段版（多段合并链）──
@@ -1435,6 +1683,7 @@ impl App {
                             self.分段数 = T::参数_分段数_值[i];
                             self.selftest
                                 .mark("并行分段数", T::参数_分段数_选项[i]);
+                            self.存性能设置();
                         }
                     }
 
@@ -1480,10 +1729,12 @@ impl App {
                                 } else {
                                     self.gpu混合 = true;
                                     self.selftest.mark("GPU混合", "开");
+                                    self.存性能设置();
                                 }
                             } else {
                                 self.gpu混合 = false;
                                 self.selftest.mark("GPU混合", "关");
+                                self.存性能设置();
                             }
                         }
                         // 下载进行中：行下方挂一条进度（点「开」触发的云端下载；
@@ -1528,6 +1779,7 @@ impl App {
                                 "GPU段位置",
                                 if i == 1 { "中后段" } else { "末尾段" },
                             );
+                            self.存性能设置();
                         }
                     }
 
@@ -1546,6 +1798,7 @@ impl App {
                         ) {
                             self.skip = v.round() as usize;
                             self.selftest.mark("属性行拖拽改值", "跳帧间隔");
+                            self.存性能设置();
                         }
                     }
 
@@ -1571,6 +1824,7 @@ impl App {
                         ) {
                             self.工作池 = (v.round() as usize).clamp(0, 上限);
                             self.selftest.mark("工作池线程", &self.工作池.to_string());
+                            self.存性能设置();
                         }
                     }
 
@@ -1598,6 +1852,7 @@ impl App {
                             self.ncc硬件 = i;
                             self.selftest
                                 .mark("NCC计算硬件", engine::hud::计算硬件::表[i].短名());
+                            self.存性能设置();
                         }
                     }
 
@@ -1626,20 +1881,21 @@ impl App {
                             "两遍流水线",
                             if self.流水线 { "开" } else { "关" },
                         );
+                        self.存性能设置();
                     }
                 }
 
                 // ── 组 1：暂停检测（判据）──
                 ui.add_space(4.0);
-                let (切1, 重1) = crate::theme::属性组头(
+                let (切判, 重判) = crate::theme::属性组头(
                     ui,
                     T::参数_判据分组,
-                    self.参数组展开[1],
+                    self.参数组展开[2],
                 );
-                if 切1 {
-                    self.参数组展开[1] = !self.参数组展开[1];
+                if 切判 {
+                    self.参数组展开[2] = !self.参数组展开[2];
                 }
-                if 重1 {
+                if 重判 {
                     let d = engine::Cfg::default();
                     self.freeze_diff = d.freeze_diff;
                     self.hud_thresh = d.hud_thresh;
@@ -1647,10 +1903,10 @@ impl App {
                     self.keep_frames = d.keep_head as u32;
                     self.use_hud = d.use_hud;
                     self.per_frame = d.per_frame;
-                    self.skip = d.skip;
+                    // 跳帧间隔的重置随 UI 移入性能组（2026-10-15），不在这里动
                     self.selftest.mark("属性面板重置按钮", "判据组已复位");
                 }
-                if self.参数组展开[1] {
+                if self.参数组展开[2] {
                     // ── 提示一律走浮层 tooltip（用户要求：不在面板上铺文本）──
                     let a = crate::theme::属性行对数(
                         ui,
@@ -1741,15 +1997,15 @@ impl App {
 
                 // ── 组 2：导出 ──
                 ui.add_space(4.0);
-                let (切2, 重2) = crate::theme::属性组头(
+                let (切导, 重导) = crate::theme::属性组头(
                     ui,
                     T::参数_导出分组,
-                    self.参数组展开[2],
+                    self.参数组展开[3],
                 );
-                if 切2 {
-                    self.参数组展开[2] = !self.参数组展开[2];
+                if 切导 {
+                    self.参数组展开[3] = !self.参数组展开[3];
                 }
-                if 重2 {
+                if 重导 {
                     self.编码硬件 = 0;
                     self.编码格式 = 0;
                     self.container = 0;
@@ -1759,7 +2015,7 @@ impl App {
                     self.decode_hw = true;
                     self.out_name = T::参数_输出名默认.to_string();
                 }
-                if self.参数组展开[2] {
+                if self.参数组展开[3] {
                     // ── 编码格式 / 编码器 / 容器：三个**独立**的下拉 ──
                     //
                     // 「格式」与「硬件」是正交的两件事（用户原话：
@@ -1917,15 +2173,15 @@ impl App {
 
                 // ── 组 3：导出回退顺序 ──
                 ui.add_space(4.0);
-                let (切3, _重3) = crate::theme::属性组头(
+                let (切备, _重备) = crate::theme::属性组头(
                     ui,
                     T::参数_回退分组,
-                    self.参数组展开[3],
+                    self.参数组展开[4],
                 );
-                if 切3 {
-                    self.参数组展开[3] = !self.参数组展开[3];
+                if 切备 {
+                    self.参数组展开[4] = !self.参数组展开[4];
                 }
-                if self.参数组展开[3] {
+                if self.参数组展开[4] {
                     for n in T::回退顺序 {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
@@ -3316,6 +3572,15 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.布局(ui);
+    }
+
+    /// 退出前把「待落盘」的性能设置刷掉 —— 覆盖合并窗口内的最后一次变更
+    /// （在 220ms 窗口里 Alt+F4 / 点关闭时，不丢设置）。
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if self.设置待落盘 {
+            self.设置待落盘 = false;
+            self.落盘性能设置();
+        }
     }
 
     /// 视口清屏色 —— **必须覆写**，这就是「底部白线」的真凶。

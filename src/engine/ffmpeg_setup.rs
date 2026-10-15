@@ -420,12 +420,18 @@ pub fn 候选(explicit: &str) -> Vec<String> {
     if !explicit.is_empty() {
         加(explicit.to_string());
     }
-    // ② 配置文件里记住的那个（界面改了会写盘，下次启动直接生效）
+    // ★ ② ffmpeg_mui 优先（用户 2026-10-15 定）：收纳目录里有它就用它 ——
+    //    13MB 单文件（min 构建，能力覆盖分析/探测/导出全链），**优先于完整版 ffmpeg**。
+    //    ⚠️ 已知跨版本像素差：9.0.2(mui) vs 7.1(cat) 的 area+gray 舍入为 ±1 级
+    //    （0.6% 像素、单向下偏；源自 range 常数 19077→19078 重构，B56/B79 实测）。
+    //    做严格字节级对拍时，用「显式」参数 / ini 自定义 / ZT_FFMPEG 指定 cat。
+    加(依赖目录().join("ffmpeg_mui.exe").to_string_lossy().into_owned());
+    // ③ 配置文件里记住的那个（界面改了会写盘，下次启动直接生效）
     加(记住的自定义());
     if let Ok(p) = std::env::var("ZT_FFMPEG") {
         加(p);
     }
-    // 收纳目录（2026-10-15 起的下载落点）：`喵干活的依赖\ffmpeg.exe`
+    // ④ 收纳目录（2026-10-15 起的下载落点）：`喵干活的依赖\ffmpeg.exe`
     加(依赖目录().join("ffmpeg.exe").to_string_lossy().into_owned());
     // exe 旁边：ffmpeg.exe 与 bin\ffmpeg.exe（旧版位置兼容 / 解压出来的目录结构）
     let dir = exe旁();
@@ -508,45 +514,96 @@ pub fn 记住的mui路径() -> String {
     }
 }
 
-/// 从配置候选位置（收纳目录 → exe 旁旧位 → `%APPDATA%` 兜底）里读一个键的值。
-fn 读取键值(键名: &str) -> String {
-    for p in 配置候选们() {
-        let Ok(s) = std::fs::read_to_string(&p) else {
-            continue;
-        };
+// ── 通用配置键读写（UI 设置持久化，2026-10-15）──────────────
+//
+// 场景：性能组的 UI 设置（`set_*` 键）与 ffmpeg 路径（`ffmpeg_path`）共存在同一个
+// `zanting-miao.ini` 里 —— 所以写入必须是「读-改-写」合并（早期 `记住()` 是整文件
+// 覆盖，会把别的键冲掉，已随本次一起升级）。
+//
+// 读取：`配置快照()` 一次读全部候选文件 → `查键()` 在内存里查（UI 启动恢复用，
+// 避免一打文件 IO）。写入：`写配置键们()` 合并落盘到收纳目录。
+
+/// 读全部配置文件的**快照**（按候选优先级排序；读不出的文件跳过）。
+pub fn 配置快照() -> Vec<String> {
+    配置候选们()
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect()
+}
+
+/// 从快照里查一个键（先到先得 —— 与配置候选优先级一致）。
+///
+/// 键名匹配**卡边界**：`strip_prefix` 后必须紧跟 `=`/`:`，
+/// 否则 `set_seg` 会误命中 `set_seg_pos` / `ffmpeg_path` 误命中 `ffmpeg_mui_path`
+/// 这类前缀兄弟键（本次实现时专门踩过这个坑）。
+/// 值两侧的引号会被剥掉（兼容早期 `记住()` 写的 `键="值"` 格式）。
+pub fn 查键(快照: &[String], 键名: &str) -> String {
+    for s in 快照 {
         for 行 in s.lines() {
             let 行 = 行.trim();
-            if let Some(v) = 行.strip_prefix(键名) {
-                let v = v.trim_start().trim_start_matches(['=', ':']).trim();
-                let v = v.trim_matches('"');
-                if !v.is_empty() {
-                    return v.to_owned();
-                }
+            let Some(rest) = 行.strip_prefix(键名) else {
+                continue;
+            };
+            if !rest.starts_with(['=', ':']) {
+                continue;
+            }
+            let v = rest.trim_start_matches(['=', ':']).trim();
+            let v = v.trim_matches('"');
+            if !v.is_empty() {
+                return v.to_owned();
             }
         }
     }
     String::new()
 }
 
-/// 记住用户的自定义路径（落盘）。空串 = 清除。
+/// 把「当前文本 + 若干键值更新」合并成新文本（纯函数，供单测）。
 ///
-/// ⚠️ **写不进去也不能报错**：程序目录只读（比如 Program Files 下运行）很常见，
-/// 那就退回 `%APPDATA%`；两处都不行就静默失败 —— 这个功能是便利项，
-/// 不该因为存不下来就让用户没法用 ffmpeg。
-pub fn 记住(路径: &str) -> Result<(), String> {
-    let 正文 = if 路径.trim().is_empty() {
-        // 清除：写一个空值而不是删文件（免得用户以为配置坏了）
-        format!("{键}=\n")
-    } else {
-        format!("{键}=\"{}\"\n", 路径.replace('"', ""))
-    };
+/// 规则：命中的行**就地替换**（重复行只留一条）；未命中 → 原样保留（含注释）；
+/// 新键追加到末尾。行序稳定 —— 用户手编 ini 时不会被搅乱。
+fn 合并键值行(底: &str, 条目: &[(&str, String)]) -> String {
+    let mut 命中 = vec![false; 条目.len()];
+    let mut 新行们: Vec<String> = Vec::new();
+    '行: for 行 in 底.lines() {
+        let t = 行.trim();
+        for (i, (键名, _)) in 条目.iter().enumerate() {
+            if let Some(rest) = t.strip_prefix(键名) {
+                if rest.starts_with(['=', ':']) {
+                    if !命中[i] {
+                        新行们.push(format!("{}={}", 键名, 条目[i].1));
+                        命中[i] = true;
+                    }
+                    continue '行; // 旧行（含重复）丢弃
+                }
+            }
+        }
+        新行们.push(行.to_string());
+    }
+    for (i, (键名, 值)) in 条目.iter().enumerate() {
+        if !命中[i] {
+            新行们.push(format!("{键名}={值}"));
+        }
+    }
+    let mut 出 = 新行们.join("\n");
+    出.push('\n');
+    出
+}
 
+/// 写若干配置键（**读-改-写**：保留文件里其它键；写收纳目录、`%APPDATA%` 兜底）。
+///
+/// 底本取候选里第一个存在的文件（正常就是收纳目录那一份）。
+/// 失败尽力而为 —— 设置是便利项，调用方可以静默忽略。
+pub fn 写配置键们(条目: &[(&str, String)]) -> Result<(), String> {
+    if 条目.is_empty() {
+        return Ok(());
+    }
+    let 底 = 配置候选们()
+        .into_iter()
+        .find_map(|p| std::fs::read_to_string(&p).ok())
+        .unwrap_or_default();
+    let 正文 = 合并键值行(&底, 条目);
     let mut 错 = Vec::new();
-    // ⚠️ 不能写成 `[配置路径(), 备用配置路径()]` —— 那是个
-    //    `[PathBuf; 2]`（备用那边是 `Option`），元素类型不一致直接编译不过。
-    //    统一成 `Vec<PathBuf>`，并按「收纳目录优先」排序（内部已含 `%APPDATA%` 兜底）。
-    let 目标们 = 配置写入目标们();
-    for 目标 in 目标们 {
+    for 目标 in 配置写入目标们() {
         if let Some(父) = 目标.parent() {
             if !父.exists() && std::fs::create_dir_all(父).is_err() {
                 错.push(format!("建目录失败：{}", 父.display()));
@@ -559,10 +616,31 @@ pub fn 记住(路径: &str) -> Result<(), String> {
         }
     }
     Err(if 错.is_empty() {
-        T::下载_写失败("无可用的配置位置".into()).to_string()
+        "无可用的配置位置".to_string()
     } else {
         错.join("；")
     })
+}
+
+/// 从配置候选位置（收纳目录 → exe 旁旧位 → `%APPDATA%` 兜底）里读一个键的值。
+///
+/// 薄包装：`配置快照()` + `查键()` —— 单键场景的便捷版。
+fn 读取键值(键名: &str) -> String {
+    查键(&配置快照(), 键名)
+}
+
+/// 记住用户的自定义路径（落盘）。空串 = 清除。
+///
+/// ⚠️ **读-改-写合并**（2026-10-15 起）：只更新 `ffmpeg_path` 一个键，
+/// UI 设置（`set_*`）等其它键原样保留 —— 早期整文件覆盖的写法会把它们冲掉。
+/// 空串语义照旧：写空值而不是删文件（免得用户以为配置坏了）。
+///
+/// ⚠️ **写不进去也不能报错**：程序目录只读（比如 Program Files 下运行）很常见，
+/// 那就退回 `%APPDATA%`；两处都不行就静默失败 —— 这个功能是便利项，
+/// 不该因为存不下来就让用户没法用 ffmpeg。
+pub fn 记住(路径: &str) -> Result<(), String> {
+    let 值 = 路径.trim().replace('"', "");
+    写配置键们(&[(键, 值)]).map_err(|e| T::下载_写失败(e))
 }
 
 /// 逐个候选做能力核查，返回**第一个通过的**。
@@ -1530,6 +1608,49 @@ mod tests {
             MUI大小, 13_675_520,
             "MUI大小必须等于 dist 里定稿的 ffmpeg_mui.exe 实测大小"
         );
+    }
+
+    /// ★ 合并键值行：替换已有 / 追加新键 / 重复行合并 / 前缀不误伤 / 注释保留。
+    ///
+    /// 这是 UI 设置持久化的核心写路径 —— 一次误伤就会把用户的别的键冲掉。
+    #[test]
+    fn 合并键值行_行为() {
+        let 底 = "ffmpeg_path=D:/cat.exe\nset_seg=4\nset_seg_pos=1\n# 注释保留\n";
+        let 出 = 合并键值行(底, &[("set_seg", "6".into())]);
+        assert!(出.contains("set_seg=6"), "值必须更新");
+        assert!(!出.contains("set_seg=4"), "旧行必须替换");
+        assert!(出.contains("set_seg_pos=1"), "set_seg 不得误伤 set_seg_pos");
+        assert!(出.contains("ffmpeg_path=D:/cat.exe"), "无关键必须保留");
+        assert!(出.contains("# 注释保留"), "注释必须保留");
+
+        // 追加新键（原文件里没有）
+        let 出2 = 合并键值行(底, &[("set_gpu_mix", "1".into())]);
+        assert!(出2.contains("set_gpu_mix=1"));
+
+        // 重复行只留一条
+        let 出3 = 合并键值行("set_skip=1\nset_skip=2\n", &[("set_skip", "3".into())]);
+        assert_eq!(出3.matches("set_skip").count(), 1);
+
+        // 多键一次写（解码+计算联动场景）
+        let 出4 = 合并键值行(底, &[("set_dec_hw", "1".into()), ("set_calc_hw", "0".into())]);
+        assert!(出4.contains("set_dec_hw=1") && 出4.contains("set_calc_hw=0"));
+    }
+
+    /// ★ 查键：卡边界（前缀不误伤）+ 引号剥离 + 多文件快照先到先得。
+    #[test]
+    fn 查键_边界与引号() {
+        let 快照 = vec!["set_seg_pos=1\nffmpeg_path=\"D:/a b/ffmpeg.exe\"\n".to_string()];
+        assert_eq!(查键(&快照, "set_seg"), "", "set_seg 不得命中 set_seg_pos");
+        assert_eq!(查键(&快照, "set_seg_pos"), "1");
+        assert_eq!(查键(&快照, "ffmpeg_path"), "D:/a b/ffmpeg.exe", "引号须剥离");
+        assert_eq!(查键(&快照, "ffmpeg_mui_path"), "", "不得命中无关键");
+        // 快照多文件：先到先得（优先级一致）
+        let 双 = vec![
+            "set_seg=4\n".to_string(),
+            "ffmpeg_mui_path=C:/m.exe\nset_seg=8\n".to_string(),
+        ];
+        assert_eq!(查键(&双, "set_seg"), "4", "第一个文件优先");
+        assert_eq!(查键(&双, "ffmpeg_mui_path"), "C:/m.exe", "第二个文件兜底");
     }
 
     /// 整体 SHA256 是 64 位十六进制，且**非空** ——
