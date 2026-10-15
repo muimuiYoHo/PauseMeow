@@ -304,14 +304,22 @@ fn spawn_段(
     解码参数前: &[String],
     取帧数: usize,
 ) -> Result<Child, String> {
-    Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-        .args(解码参数前)
+    // `ZT_TIMELINE=1` 诊断档：加 `-benchmark`、stderr 留给调用方收集
+    // （bench 行要 info loglevel，普通档保持 error + null —— 零开销、零输出。
+    //   踩过的坑：`-loglevel error` 会把 bench 行压掉，别在诊断档里省这一行）。
+    let 诊断 = std::env::var_os("ZT_TIMELINE").is_some();
+    let mut cmd = Command::new(ffmpeg);
+    if 诊断 {
+        cmd.args(["-hide_banner", "-loglevel", "info", "-nostats", "-benchmark", "-nostdin"]);
+    } else {
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    }
+    cmd.args(解码参数前)
         .args(["-i", video, "-frames:v", &取帧数.to_string()])
         .args(["-vf", vf])
         .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(if 诊断 { Stdio::piped() } else { Stdio::null() })
         .spawn()
         .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
 }
@@ -1474,10 +1482,29 @@ pub fn scan_合并_段(
     use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
     let 池化 = 要hud && 池线程 >= 2;
 
+    // ── 段内时间线（ZT_TIMELINE=1 时打印到 stderr；性能分析用）──
+    // 段的一生 = 启动（spawn→首帧读完，含进程装载/seek/首批解码）
+    //          + 读循环（读阻塞 ‖ 本地预计算）
+    //          + 收尾（EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚）
+    let 计时线 = std::env::var_os("ZT_TIMELINE").is_some();
+    let t派出 = Instant::now();
+    let mut 首读秒: Option<f64> = None;
+
     let mut child = spawn_段(ffmpeg, video, VF_合并, 解码参数前, 取帧数)?;
     let Some(stdout) = child.stdout.take() else {
         return Err("ffmpeg 没有给出标准输出".into());
     };
+    // 诊断档：并发收段进程 stderr（info 日志 + bench 行），结束一起打出来
+    let mut 诊断线程 = None;
+    if 计时线 {
+        if let Some(mut err) = child.stderr.take() {
+            诊断线程 = Some(std::thread::spawn(move || {
+                let mut s = String::new();
+                let _ = err.read_to_string(&mut s);
+                s
+            }));
+        }
+    }
     let mut r = BufReader::with_capacity(1 << 20, stdout);
     let mut buf = vec![0u8; 合并帧字节];
     let mut 开头缩略: Vec<Vec<f32>> = Vec::with_capacity(开头缓冲帧数);
@@ -1541,6 +1568,9 @@ pub fn scan_合并_段(
             读帧累计 += 读到;
             let p = 读计数;
             读计数 += 1;
+            if p == 0 {
+                首读秒 = Some(t派出.elapsed().as_secs_f64());
+            }
             let p1 = &buf[..PX];
 
             // 相邻差[p] = |帧[p] − 帧[p−1]|；周期差[p] = |帧[p] − 帧[p−周期]|
@@ -1590,6 +1620,7 @@ pub fn scan_合并_段(
         }
         drop(tx任务.take());
     });
+    let 读毕秒 = t派出.elapsed().as_secs_f64();
 
     // ── 收尾计时：EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚 ──
     let t收尾 = Instant::now();
@@ -1744,6 +1775,31 @@ pub fn scan_合并_段(
     out.读帧秒 = 读帧累计;
     out.本地秒 = 本地累计;
     out.收尾秒 = t收尾.elapsed().as_secs_f64();
+    if 计时线 {
+        let 首 = 首读秒.unwrap_or(0.0);
+        let 读循环 = (读毕秒 - 首).max(0.0);
+        // 段进程的 ffmpeg 自账（-benchmark；rtime 是 main 内的墙钟，不含进程装载）
+        let bench = 诊断线程
+            .map(|t| t.join().unwrap_or_default())
+            .unwrap_or_default()
+            .lines()
+            .find(|l| l.contains("bench:"))
+            .map(|l| l.trim().to_string())
+            .unwrap_or_else(|| "（无 bench 行）".to_string());
+        eprintln!(
+            "[时间线] 段S={} 启动(spawn→首帧) {:.3}s · 读循环 {:.2}s（{:.0} fps；读 {:.2}s / 本地 {:.2}s）· 收尾 {:.2}s · 共 {:.2}s · {} 帧\n           {}",
+            段起点,
+            首,
+            读循环,
+            读计数 as f64 / 读循环.max(1e-9),
+            out.读帧秒,
+            out.本地秒,
+            out.收尾秒,
+            t派出.elapsed().as_secs_f64(),
+            读计数,
+            bench
+        );
+    }
     Ok(())
 }
 
