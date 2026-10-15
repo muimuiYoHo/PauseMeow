@@ -623,6 +623,8 @@ impl App {
         // 顺带清理**旧位置**（exe 旁）的历史残留 —— 收纳改造前的散落文件；
         // 收纳目录里的 .part / 分片缓存故意留着（断点续传资产，见 清理残留 文档）
         engine::ffmpeg_setup::清理残留();
+        // 旧位置（exe 旁）的设置 / 缓存搬进收纳目录（新位置已有则不动；失败静默）
+        engine::ffmpeg_setup::迁移旧位文件();
         let _ = 候选;
 
         let (tx, rx) = std::sync::mpsc::channel();

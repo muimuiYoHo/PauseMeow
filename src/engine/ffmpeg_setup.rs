@@ -599,6 +599,35 @@ pub fn 清理残留() {
     }
 }
 
+/// 把**旧位置**（exe 旁）的设置 / 缓存迁进收纳目录（启动时调一次、失败静默）。
+///
+/// 收纳改造（2026-10-15）前，`.ini` / `.cap.ini` / `.probe.ini` 都散在 exe 旁边：
+/// * 新位置没有同名文件 → `move` 过去（exe 旁随之干净、数据不丢）；
+/// * 新位置已有 → **不动**（新位置优先；读取链本来就三层兼容兜着）；
+/// * 失败（被占用 / 权限）静默跳过 —— 下次启动再试，迁移只是锦上添花。
+///
+/// `zanting-miao.probe.ini` 对应 `decode.rs` 的 `probe缓存名`（该常量在那边私有，
+/// 这里以字面量引用，**两者必须一致**）。
+pub fn 迁移旧位文件() {
+    let 新 = 依赖目录();
+    for 名 in [配置名, 能力缓存名, "zanting-miao.probe.ini"] {
+        let 旧p = exe旁().join(名);
+        let 新p = 新.join(名);
+        if !旧p.is_file() || 新p.exists() {
+            continue;
+        }
+        if !新.is_dir() && std::fs::create_dir_all(&新).is_err() {
+            continue;
+        }
+        if std::fs::rename(&旧p, &新p).is_err() {
+            // 被占用等 → 复制后退而求其次（复制也失败就整项放弃）
+            if std::fs::copy(&旧p, &新p).is_ok() {
+                let _ = std::fs::remove_file(&旧p);
+            }
+        }
+    }
+}
+
 // ══════════════════ ffmpeg_mui（GPU 混合专用版，2026-10-15）══════════════════
 //
 // 与主 ffmpeg **独立下载**：自编译 ffmpeg 9.0.2 —— NVDEC/cuvid + 自写 canvasgrab
