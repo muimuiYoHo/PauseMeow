@@ -1,5 +1,7 @@
 #!/bin/bash
 # B57: range 常数修复后的 canvasgrab 终验（两段 × 全链逐字节）
+# ⚠️ 已过时（2026-10-15 晚）：canvasgrab 已重对齐 ffmpeg_mui（19078/-39084288），
+#    本脚本的 cat-acc 金标不再是验收目标 —— 现役验收见 B83（金标 = mui CPU 全链）。
 cd /d/work/MeowZanting/PauseMeow || exit 1
 MUI=/d/ProgramData/ffmpeg_mui/build/ffmpeg.exe
 V="测试集/通用-1.mp4"

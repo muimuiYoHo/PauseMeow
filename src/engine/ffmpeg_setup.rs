@@ -735,7 +735,7 @@ pub const MUI直链源: &str =
 
 /// ffmpeg_mui 的 SHA256（强校验——防 CDN 劫持/传输损坏，不过关直接丢弃）
 pub const MUI_SHA256: &str =
-    "660bdfc15921f4abdc55ebd792770d5ad6b362d417a278471a153f79d9f628c1";
+    "45cbbe47620d5f95cce469a4291643998c795a69f7030b9cf53cc11f2d34b09a";
 
 /// ffmpeg_mui 的字节数（Content-Length 预检 + 完整性校验）
 pub const MUI大小: u64 = 13_675_520;

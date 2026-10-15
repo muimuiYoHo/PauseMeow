@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # B74：mui 分片（8 片）切片 + 上传 CloudBase + 云端回拉验证
+# ⚠️ 已过时：本脚本内嵌旧 SHA（660bdfc…，cat7.1 语义版）——现役见 B85（重对齐后重传）。
 # 用途：「下载中断恢复」的云端配套 —— 片级续传需要云端以分片形式存放
 set -u
 SRC=/d/ProgramData/ffmpeg_mui/dist/ffmpeg_mui.exe
