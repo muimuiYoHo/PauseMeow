@@ -1258,6 +1258,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             vec![0.0; frames]
         };
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        // 帧效率基准（纯解码地板）：缓存有就读（同步一次 IO，快）；没有则先显示
+        // 其它指标，测量交给下面的后台线程（首次分析后懒测量，只测一次/视频）。
+        let 地板 = decode::读解码地板(&video);
 
         let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
         g.result = Some(Analysis {
@@ -1268,7 +1271,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             hud,
             states,
             segments,
-            source: video,
+            source: video.clone(),
             elapsed_ms,
             used_hud: cfg.use_hud,
             实算,
@@ -1279,7 +1282,24 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         drop(g);
         push_log(
             &sh,
-            crate::ui_text::日志_真实完成行(frames, elapsed_ms),
+            crate::ui_text::日志_真实完成行(frames, elapsed_ms, fps, 地板),
         );
+
+        // ── 帧效率基准懒测量（2026-10-15）──
+        // 首次分析该视频时后台跑一遍「纯解码地板」（全片 `-f null`，数秒~十几秒；
+        // 不阻塞任何界面），测完写磁盘缓存 → 之后分析/导出的完成信息带帧效率。
+        // 命中缓存 / 失败都静默（只是指标，不影响流程）。
+        if 地板.is_none() {
+            let ff = ffmpeg.clone();
+            let vid = video.clone();
+            let sh2 = sh.clone();
+            thread::spawn(move || {
+                if let Some((f, 新测)) = decode::确保解码地板(&ff, &vid, frames, fps) {
+                    if 新测 {
+                        push_log(&sh2, crate::ui_text::日志_地板已测(f));
+                    }
+                }
+            });
+        }
     });
 }

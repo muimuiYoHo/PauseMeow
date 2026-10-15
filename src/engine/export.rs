@@ -226,6 +226,10 @@ pub struct 选项 {
     pub 容器: usize,
     /// 音频轨（复用 Python 版做法：源有音频就剪进去，没有就补静音）
     pub 要音频: bool,
+    /// 音频处理方式（2026-10-15 用户设计）：`false` = 跟随剪切（默认，音频跟着
+    /// 保留区间剪、混入成片）；`true` = **完整导出**（源音频不剪，整条导出为
+    /// 独立 MP3 文件——**成片不含音频**）。仅当 [`要音频`] 为 true 时有意义。
+    pub 音频完整导出: bool,
     /// 关键帧无损直通（区间起点全在关键帧上时零重编码）
     pub 保留原关键帧: bool,
     /// 切点吸附关键帧（**默认关**，2026-10-12 加）。
@@ -274,6 +278,8 @@ pub struct 结果 {
     pub 用时秒: f32,
     pub 实际编码器: String,
     pub 直通: bool,
+    /// 成片帧数（保留区间总帧，吸附后口径）——性能指标用（见 `ui_text::指标行`）
+    pub 总帧: usize,
 }
 
 // ══════════════════════════ 区间 → 关键帧核对 ══════════════════════════
@@ -496,10 +502,19 @@ mod 吸附测试 {
 /// 照抄 Python 版 `_has_audio_stream`：`-map 0:a:0 -frames:a 1 -f null -`，
 /// 能跑通就有音频。**不解析 `Stream #0:1: Audio` 那种文本** —— 不同 ffmpeg
 /// 版本的措辞不一样（`Audio:` / `Audio: aac`），实测踩过。
+///
+/// ⚠️ **必须带 `-c:a copy`**（2026-10-15 B86 踩坑）：不带时 null 输出端会
+/// 给音频配 `pcm_s16le` 编码器 —— mui（min 构建）没有 pcm 链，**源明明有音轨
+/// 也退出码非 0** → 误判「源无音频」→ 导出静默丢音轨换静音。加 `-c:a copy`
+/// 后流复制绕过编解码器，mui/完整版三案（有音频×2 / 无音频）实测全对。
 pub fn 有音频(ffmpeg: &str, 视频: &str) -> bool {
     Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-        .args(["-i", 视频, "-map", "0:a:0", "-frames:a", "1", "-f", "null", "-"])
+        .args([
+            // `0:a`（全部音频轨）——只要任意一轨存在就能跑通；无任何音频轨时
+            // map 匹配不到流 → 非 0 退出 → false。「多音轨是视频内容」（用户定）。
+            "-i", 视频, "-map", "0:a", "-frames:a", "1", "-c:a", "copy", "-f", "null", "-",
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status()
@@ -813,8 +828,9 @@ const 音频中间容器: &str = "mka";
 ///    实测 `-ss 1500 -t 8` 组合后 **8.000 s / 0.07 s**，两边都拿满。
 /// 2. 用 `-t <时长>` 而**不是** `-to <绝对秒>`：`-ss` 已经把时间轴挪过了，
 ///    `-to` 的语义跟着变，`-t` 没有歧义。
-/// 3. **只 `-map 0:a:0`**：与混流端 `-map 1:a:0` 对应。本工具界面没有音轨选择，
-///    多带会让 concat 输出的流数对不上。
+/// 3. **`-map 0:a`（全部音频轨）**：多音轨是视频内容的一部分，必须保留
+///    （2026-10-15 用户定）。每条片段都带同样多的轨 → concat 流数一致；
+///    混流端对应 `-map 1:a`。完整导出模式（音频独立成文件）不走这里。
 ///
 /// 收尾还有一道**自检**（见 `容器时长秒`）：拼好的音频时长与「保留区间应有总长」
 /// 差超过 0.5 s 就报错退回重编 —— 静音轨听不出来，只能靠量。
@@ -858,7 +874,7 @@ fn 音频复制流剪接(
                 format!("{时长:.6}"),
                 "-vn".into(),
                 "-map".into(),
-                "0:a:0".into(),
+                "0:a".into(),
                 "-c:a".into(),
                 "copy".into(),
                 p.to_string_lossy().into_owned(),
@@ -1054,7 +1070,9 @@ fn 混流(
         "-map".into(),
         "0:v:0".into(),
         "-map".into(),
-        "1:a:0".into(),
+        // `1:a`（音频文件的全部轨道）——多音轨保留（2026-10-15 用户定）；
+        // 与剪接端的 `-map 0:a` 对应。
+        "1:a".into(),
         // ★ 视频在编码那一步已经压完了、音频从头到尾没动过 —— 这里只做封装。
         // ⚠️ 结论 ③：**不加 `-shortest`**，否则尾帧会被音频长度吃掉。
         "-c".into(),
@@ -1063,6 +1081,71 @@ fn 混流(
     a.extend(参.容器().附加.iter().map(|s| s.to_string()));
     a.push(参.输出.to_string_lossy().into_owned());
     跑(ffmpeg, &a, sh, 1)
+}
+
+// ══════════════════════ 完整音频导出（2026-10-15 用户设计）══════════════════════
+
+/// 源音频**不剪**，整条转成独立 MP3 文件（「音频处理方式 = 完整导出」）。
+///
+/// * 输出 = 成片**同目录、同主文件名、`.mp3` 扩展**；
+/// * 多音轨取**第一条**（`0:a:0`）——「完整导出」没有剪辑语义，音轨扩展留后续；
+/// * 引擎：找有 libmp3lame 的（一般是完整版；缺失时退回内置 mp3）；
+/// * 质量 `-q:a 2`（LAME VBR 约 190kbps）——先固定；「格式可选、现在固定 mp3」
+///   （用户定）——将来扩展格式表时再加参数；
+/// * 源音频本身就是 mp3 时可优化为直接复制（暂未做——统一重编，代码简单）。
+///
+/// 这一步失败**不算导出失败**（视频已成功产出）——由 [`完整音频收尾`] 降级为日志。
+fn 导出完整音频(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> Result<PathBuf, String> {
+    let 引擎 = mp3引擎(ffmpeg).ok_or_else(|| "所有可用 ffmpeg 都没有 MP3 编码器".to_string())?;
+    let 编 = if 编码器可用(&引擎, "libmp3lame") {
+        "libmp3lame"
+    } else {
+        "mp3"
+    };
+    let 目标 = 参.输出.with_extension("mp3");
+    if let Ok(mut g) = sh.lock() {
+        g.stage = crate::ui_text::阶段_导出完整音频.into();
+    }
+    跑(
+        &引擎,
+        &[
+            "-i".into(),
+            参.视频.clone(),
+            "-map".into(),
+            "0:a:0".into(),
+            "-c:a".into(),
+            编.into(),
+            "-q:a".into(),
+            "2".into(),
+            目标.to_string_lossy().into_owned(),
+        ],
+        sh,
+        1,
+    )?;
+    Ok(目标)
+}
+
+/// 完整导出模式的统一收尾（直通 / 重编码两条路径成功后都调）：导出 MP3 + 留日志。
+/// 不满足条件（没开 / 源无音频）返回 None；失败降级为日志（不连坐视频）。
+fn 完整音频收尾(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    源有音频: bool,
+) -> Option<PathBuf> {
+    if !(参.要音频 && 参.音频完整导出 && 源有音频) {
+        return None;
+    }
+    match 导出完整音频(sh, ffmpeg, 参) {
+        Ok(p) => {
+            push_log(sh, crate::ui_text::日志_完整音频已导出(&p.to_string_lossy()));
+            Some(p)
+        }
+        Err(e) => {
+            push_log(sh, crate::ui_text::日志_完整音频失败(e));
+            None
+        }
+    }
 }
 
 // ══════════════════════════ 主入口 ══════════════════════════
@@ -1097,13 +1180,15 @@ pub fn spawn(
             };
         }
         if r.成功 {
+            let 地板 = crate::engine::decode::读解码地板(&参.视频);
+            let 指标 = crate::ui_text::指标行(r.总帧, 用时, 参.fps, 地板);
             push_log(
                 &sh,
                 crate::ui_text::日志_导出完成(
                     &参.输出.to_string_lossy(),
-                    用时,
                     &r.实际编码器,
                     r.直通,
+                    &指标,
                 ),
             );
         } else {
@@ -1129,6 +1214,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         用时秒: t0.elapsed().as_secs_f32(),
         实际编码器: "—".into(),
         直通: false,
+        总帧: 0,
     };
 
     if 参.区间.is_empty() {
@@ -1157,66 +1243,16 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         }
     }
 
-    // ── ⓪ 切点吸附关键帧（可选，**默认关**）──
+    // ── ⓪ 源参数探测 + 编码器/引擎决策（**必须先做**！）──
     //
-    // 吸附只改「区间」这一个东西，其余流程一概不变 —— 所以放在最前面算好，
-    // 后面（直通 / 重编码）统一用吸附后的区间，不会出现两套不一致的口径。
-    let mut 键: Vec<f32> = Vec::new();
-    let mut 有效区间 = 参.区间.clone();
-    if 参.保留原关键帧 {
-        if let Ok(mut g) = sh.lock() {
-            g.stage = crate::ui_text::阶段_导出查关键帧.into();
-        }
-        键 = 关键帧时刻(ffmpeg, &参.视频);
-        if 参.吸附关键帧 {
-            let 原数 = 参.区间.len();
-            let (吸好, 多留, 合并) = 吸附到关键帧(&参.区间, 参.fps, &键);
-            有效区间 = 吸好;
-            总帧 = 有效区间.iter().map(|(s, e)| e - s).sum();
-            push_log(
-                sh,
-                crate::ui_text::日志_吸附结果(原数, 有效区间.len(), 多留, 合并),
-            );
-        }
-    }
-    // 后面一律用这个（没吸附时它与原区间完全相同）
-    let 吸附后 = 选项 {
-        区间: 有效区间,
-        ..参.clone()
-    };
-    let 参 = &吸附后;
-
-    // ── ① 关键帧无损直通 ──
-    if 参.保留原关键帧 && 区间全在关键帧上(&参.区间, 参.fps, &键) {
-        match 直通导出(sh, ffmpeg, 参, &目录) {
-            Ok(实际) => {
-                return 结果 {
-                    成功: true,
-                    消息: crate::ui_text::导出成功_直通(总帧),
-                    用时秒: t0.elapsed().as_secs_f32(),
-                    实际编码器: 实际,
-                    直通: true,
-                }
-            }
-            Err(e) => {
-                push_log(sh, crate::ui_text::日志_直通失败回退(e));
-            }
-        }
-    } else if 参.保留原关键帧 {
-        push_log(sh, crate::ui_text::日志_直通不满足);
-    }
-
-    // ── ② 单遍滤镜编码（按 Python 版的分组上限切块）──
-    let 源有音频 = 参.要音频 && 有音频(ffmpeg, &参.视频);
-    if 参.要音频 && !源有音频 {
-        push_log(sh, crate::ui_text::日志_源无音频);
-    }
-
+    // ⚠️ 顺序纪律（2026-10-15 B86 踩坑）：所有探测都必须跑在**最终引擎**上。
+    //    此前探测在「进来的引擎」（mui 优先）上做、编码器决策却切到完整版 ——
+    //    探测全白做：mui 没 showinfo → 关键帧表空 → 直通静默失效；mui 没 pcm 链
+    //    → 音频探测失败 → 误判「源无音频」丢音轨。现在：源参数（`-i` 白拿，
+    //    任何引擎都行）→ 定编码器/引擎 → 之后一切探测与执行都在定下来的引擎上。
+    //
     // 视频参数照抄源：**只探一次**，所有块共用（每块都探一遍纯属浪费）。
     // 探不到就 `None`，`编码参数` 会整条 `-b:v` 都不给。
-    //
-    // ⚠️ 这一步必须排在**定编码器之前**：编码格式选了「跟随源视频」时，
-    //    `-c:v` 到底是 libx264 还是 libx265，得看源视频是 h264 还是 hevc。
     if let Ok(mut g) = sh.lock() {
         g.stage = crate::ui_text::阶段_导出读源参数.into();
     }
@@ -1241,7 +1277,99 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     if 实际名 != 期望名 {
         push_log(sh, crate::ui_text::日志_编码器不可用(期望名, 实际名));
     }
-    let ffmpeg: &str = &用ffmpeg; // shadow：之后全部走"可能换过"的引擎
+    let ffmpeg: &str = &用ffmpeg; // shadow：此后一切都在"最终引擎"上
+
+    // ── ① 关键帧核对 + 切点吸附（可选，**默认关**）──
+    //
+    // 直通链（showinfo 核对 + concat 拼接）与「编码器选择」是**两个独立的引擎
+    // 决策**：直通全程 `-c copy` 不碰编码器（GPU 编码 nvenc 会留在 mui、直通却
+    // 要完整版），各走各的（见 [`直通引擎`]）。
+    //
+    // 吸附只改「区间」这一个东西，其余流程一概不变 —— 所以放在最前面算好，
+    // 后面（直通 / 重编码）统一用吸附后的区间，不会出现两套不一致的口径。
+    let mut 键: Vec<f32> = Vec::new();
+    let mut 有效区间 = 参.区间.clone();
+    let 直通用ffmpeg: Option<String> = if 参.保留原关键帧 {
+        直通引擎(ffmpeg)
+    } else {
+        None
+    };
+    if let Some(g) = &直通用ffmpeg {
+        if let Ok(mut gg) = sh.lock() {
+            gg.stage = crate::ui_text::阶段_导出查关键帧.into();
+        }
+        键 = 关键帧时刻(g, &参.视频);
+        if 参.吸附关键帧 {
+            let 原数 = 参.区间.len();
+            let (吸好, 多留, 合并) = 吸附到关键帧(&参.区间, 参.fps, &键);
+            有效区间 = 吸好;
+            总帧 = 有效区间.iter().map(|(s, e)| e - s).sum();
+            push_log(
+                sh,
+                crate::ui_text::日志_吸附结果(原数, 有效区间.len(), 多留, 合并),
+            );
+        }
+    } else if 参.保留原关键帧 {
+        push_log(sh, crate::ui_text::日志_直通无引擎);
+    }
+    // 后面一律用这个（没吸附时它与原区间完全相同）
+    let 吸附后 = 选项 {
+        区间: 有效区间,
+        ..参.clone()
+    };
+    let 参 = &吸附后;
+
+    // ── ①.5 源音频探测（直通与重编码两条路径**共用**本次探测）──
+    //
+    // 完整导出模式（音频独立成文件，见 [`导出完整音频`]）：视频一律**不带音频**、
+    // 混流跳过；「源有音频」仍要探（决定有没有得导、以及日志文案）。
+    let 源有音频 = 参.要音频 && 有音频(ffmpeg, &参.视频);
+    if 参.要音频 && !源有音频 {
+        push_log(
+            sh,
+            if 参.音频完整导出 {
+                crate::ui_text::日志_源无音频_完整导出
+            } else {
+                crate::ui_text::日志_源无音频
+            },
+        );
+    }
+
+    // ── ② 关键帧无损直通（在直通引擎上执行）──
+    if 参.保留原关键帧 {
+        if let Some(g) = &直通用ffmpeg {
+            if 区间全在关键帧上(&参.区间, 参.fps, &键) {
+                match 直通导出(sh, g, 参, &目录, 源有音频) {
+                    Ok(实际) => {
+                        let 用时 = t0.elapsed().as_secs_f32();
+                        let 地板 = crate::engine::decode::读解码地板(&参.视频);
+                        let mp3 = 完整音频收尾(sh, ffmpeg, 参, 源有音频);
+                        let mut 消息 =
+                            crate::ui_text::导出成功_直通(总帧, 用时, 参.fps, 地板);
+                        if let Some(p) = &mp3 {
+                            消息.push_str(&format!("\n完整音频：{}", p.display()));
+                        }
+                        return 结果 {
+                            成功: true,
+                            消息,
+                            用时秒: 用时,
+                            实际编码器: 实际,
+                            直通: true,
+                            总帧,
+                        }
+                    }
+                    Err(e) => {
+                        push_log(sh, crate::ui_text::日志_直通失败回退(e));
+                    }
+                }
+            } else {
+                push_log(sh, crate::ui_text::日志_直通不满足);
+            }
+        }
+    }
+
+    // ── ③ 单遍滤镜编码（按 Python 版的分组上限切块）──
+    //（源有音频已在 ①.5 探测，直通 / 重编码两条路径共用，不再重复 spawn）
 
     let 暂 = 暂名(&参.输出);
     let 块数 = 参.区间.len().div_ceil(每块区间上限).max(1);
@@ -1323,7 +1451,8 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
 
     // ── ④ 音频：**复制流**剪接（不重压），失败才回退 AAC；再与无声视频混流 ──
     let mut 音频: Option<PathBuf> = None;
-    if 源有音频 {
+    // 完整导出模式：视频不带音频（跳过剪接与混流）——音频回到 [`完整音频收尾`] 独立成文件。
+    if 源有音频 && !参.音频完整导出 {
         match 剪音频(sh, ffmpeg, 参, &目录, &暂) {
             Ok((p, _)) => 音频 = Some(p),
             Err(e) => {
@@ -1344,12 +1473,20 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     if !参.输出.exists() {
         return 失败(crate::ui_text::导出失败_无产出.into());
     }
+    let 用时 = t0.elapsed().as_secs_f32();
+    let 地板 = crate::engine::decode::读解码地板(&参.视频);
+    let mp3 = 完整音频收尾(sh, ffmpeg, 参, 源有音频);
+    let mut 消息 = crate::ui_text::导出成功_重编码(总帧, 实际名, 用时, 参.fps, 地板);
+    if let Some(p) = &mp3 {
+        消息.push_str(&format!("\n完整音频：{}", p.display()));
+    }
     结果 {
         成功: true,
-        消息: crate::ui_text::导出成功_重编码(总帧, 实际名),
-        用时秒: t0.elapsed().as_secs_f32(),
+        消息,
+        用时秒: 用时,
         实际编码器: 实际名.to_owned(),
         直通: false,
+        总帧,
     }
 }
 
@@ -1448,6 +1585,78 @@ fn 选编码器(ffmpeg: &str, 期望名: &'static str, sh: &Arc<Mutex<Shared>>) 
     (ffmpeg.to_string(), "libx264")
 }
 
+/// 引擎是否具备「直通链」所需的两件能力：`showinfo` 滤镜 + `concat` 解复用器。
+///
+/// * `showinfo` —— [`关键帧时刻`] 的关键帧核对（`-skip_frame nokey` + 解析输出）；
+/// * `concat` —— [`直通导出`] 的片段拼接（`-f concat -c copy`）。
+///
+/// 「ffmpeg 优先 mui」后 mui（min 构建）**两者都缺** → 关键帧表恒空 → 直通与
+/// 吸附静默失效（2026-10-15 B86 实锤：导出日志永远「没有全部落在关键帧上」）。
+/// 缓存键带 ffmpeg 路径（同机多引擎不串味），与 [`编码器可用`] 同款模式。
+fn 有直通能力(ffmpeg: &str) -> bool {
+    static 记: std::sync::OnceLock<Mutex<std::collections::HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let 缓存 = 记.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = 缓存.lock() {
+        if let Some(v) = g.get(ffmpeg) {
+            return *v;
+        }
+    }
+    // 输出行格式：`-filters` → ` ... showinfo   V->V   ...`；`-demuxers` →
+    // ` D  concat   ...` —— 都是「第二列 = 名字」。
+    let 查 = |参数: &str, 目标: &str| -> bool {
+        match Command::new(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin", 参数])
+            .output()
+        {
+            Ok(o) => String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+                let mut it = l.split_whitespace();
+                it.next();
+                it.next() == Some(目标)
+            }),
+            Err(_) => false,
+        }
+    };
+    let 有 = 查("-filters", "showinfo") && 查("-demuxers", "concat");
+    if let Ok(mut g) = 缓存.lock() {
+        g.insert(ffmpeg.to_owned(), 有);
+    }
+    有
+}
+
+/// 在「当前引擎 + 候选链」（ffmpeg_setup，mui 优先序、完整版在后）里找第一个
+/// 满足能力的引擎；返回 `None` = 全都没有。各能力探测自带缓存（同机多引擎不串味）。
+fn 找引擎<F: Fn(&str) -> bool>(ffmpeg: &str, 会: F) -> Option<String> {
+    if 会(ffmpeg) {
+        return Some(ffmpeg.to_string());
+    }
+    for c in crate::engine::ffmpeg_setup::候选("") {
+        if c == "ffmpeg" || c == ffmpeg || !std::path::Path::new(&c).exists() {
+            continue;
+        }
+        if 会(&c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// 直通路径的专用引擎：找有直通能力（showinfo + concat）的。
+/// 全都没有 → `None` = 跳过直通与吸附（走重编码，宁慢勿错）。
+///
+/// 直通与「编码器选择」是**两个独立的引擎决策**：直通全程 `-c copy` 不碰编码器
+/// （GPU 编码 nvenc 会留在 mui，直通却要完整版），各走各的互不牵连。
+fn 直通引擎(ffmpeg: &str) -> Option<String> {
+    找引擎(ffmpeg, 有直通能力)
+}
+
+/// MP3 编码引擎（完整音频导出用）：找有 `libmp3lame`（缺失时退回内置 `mp3`）的。
+fn mp3引擎(ffmpeg: &str) -> Option<String> {
+    找引擎(ffmpeg, |f| {
+        编码器可用(f, "libmp3lame") || 编码器可用(f, "mp3")
+    })
+}
+
 // ══════════════════════════ 关键帧无损直通 ══════════════════════════
 
 /// 逐区间 `-c copy` 抽片段 → concat → 音频复制流剪接 → 混流。**全程零重编码。**
@@ -1465,9 +1674,9 @@ fn 直通导出(
     ffmpeg: &str,
     参: &选项,
     目录: &Path,
+    源有音频: bool,
 ) -> Result<String, String> {
     let 暂 = 暂名(&参.输出);
-    let 源有音频 = 参.要音频 && 有音频(ffmpeg, &参.视频);
 
     // ① 逐区间抽视频
     let mut 片段: Vec<PathBuf> = Vec::new();
@@ -1531,11 +1740,16 @@ fn 直通导出(
     let _ = std::fs::remove_file(&列表);
     r?;
 
-    if !源有音频 {
+    // 源无音频 / 完整导出模式（音频独立成文件）→ 视频无声直搬，跳过剪音频与混流。
+    if !源有音频 || 参.音频完整导出 {
         let r = 混流(sh, ffmpeg, 参, &无声, None);
         let _ = std::fs::remove_file(&无声);
         r?;
-        return Ok("copy (无音频)".into());
+        return Ok(if 源有音频 {
+            "copy (视频复制 / 音频完整导出)".into()
+        } else {
+            "copy (无音频)".into()
+        });
     }
 
     // ③ 音频：**复制流**剪接（不行才回退 AAC 重编）

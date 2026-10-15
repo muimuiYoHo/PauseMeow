@@ -351,7 +351,7 @@ pub fn pr_dark() -> egui::Visuals {
     // ── 折叠头（CollapsingHeader）不要左侧那条竖线 ──
     //
     // egui 的 `ui.indent()` 默认在缩进区左边画一条竖线（`indent_has_left_vline`），
-    // 「暂停检测(判据)」「导出」「导出回退顺序」展开后左边都会拖着这么一条。
+    // 「暂停检测(判据)」「导出」等分组展开后左边都会拖着这么一条。
     // 它跟"面板内部分隔线是浅灰白"的规则打架（那条竖线取的是 `faint_bg_color`/文字色系），
     // 而且会让面板看起来像被切成了好几栏。直接关掉。
     v.indent_has_left_vline = false;

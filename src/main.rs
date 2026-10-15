@@ -127,6 +127,8 @@ fn main() -> eframe::Result<()> {
             数值("--cthreads", engine::hw::默认线程()),
             数值("--container", 0),
             !后.iter().any(|a| a == "--no-audio"),
+            // `--audio-full`：音频完整导出（源音频不剪，整条导出为独立 MP3）
+            后.iter().any(|a| a == "--audio-full"),
             !后.iter().any(|a| a == "--no-copy"),
             // `--snap`：切点吸附关键帧（默认关，与 GUI 一致）—— 用于无头验证直通提速
             后.iter().any(|a| a == "--snap"),
@@ -817,6 +819,7 @@ fn run_export(
     cpu线程: usize,
     container: usize,
     要音频: bool,
+    音频完整导出: bool,
     保留原关键帧: bool,
     吸附关键帧: bool,
     fps: f32,
@@ -973,6 +976,7 @@ fn run_export(
         编码格式: format,
         容器: container,
         要音频,
+        音频完整导出,
         保留原关键帧,
         吸附关键帧,
         硬解: true,
@@ -983,7 +987,13 @@ fn run_export(
         参.硬件().显示名(),
         参.格式档().名称(),
         参.容器().扩展名,
-        if 要音频 { "开" } else { "关" },
+        if !要音频 {
+            "不保留"
+        } else if 音频完整导出 {
+            "完整导出 MP3"
+        } else {
+            "跟随剪切"
+        },
         if 保留原关键帧 { "开" } else { "关" },
         if 吸附关键帧 { "开" } else { "关" },
     );
@@ -1022,6 +1032,7 @@ fn run_export(
         用时秒: 0.0,
         实际编码器: "—".into(),
         直通: false,
+        总帧: 0,
     });
     println!("\n[导出结果]");
     println!("  成功    : {}", r.成功);

@@ -128,6 +128,10 @@ pub struct App {
     decode_hw: bool,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
+    /// 音频处理方式（2026-10-15 用户设计）：false = 跟随剪切（默认）；
+    /// true = **完整导出**（源音频不剪，整条导出为独立 MP3——成片不含音频）。
+    /// 仅当 [`Self::keep_audio`] 开时有效（UI 行置灰）。
+    音频完整导出: bool,
     /// **分析侧解码硬件**（下标进 `hw::解码硬件表`）—— 谁把画面解出来
     冻结解码: usize,
     /// **冻结分析硬件**（下标进 `hw::计算硬件表`）—— 谁做缩放
@@ -259,12 +263,12 @@ pub struct App {
 
     // ── PR 风格属性面板的分组展开状态 ──
     //
-    // 对应参数面板的三个分组头（判据 / 导出 / 回退）。
+    // 对应参数面板的各分组头（ffmpeg / 性能 / 判据 / 导出）。
     // 状态放这里而不是交给 egui 的 `CollapsingHeader` 临时记忆，是为了
     // ① 能跟其它设置一起存盘；② 组头要画成 PR 那种"名字 + 右侧重置按钮"，
     // 而 egui 原生折叠头拖不出那个版式。
-    /// 参数面板的四个分组头（性能 / 判据 / 导出 / 备用方案）的展开状态
-    参数组展开: [bool; 5],
+    /// 参数面板的四个分组头（ffmpeg / 性能 / 判据 / 导出）的展开状态
+    参数组展开: [bool; 4],
 
     /// 系统文件对话框在独立线程里跑，结果用 channel 回传（见 open_system_dialog）
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
@@ -349,6 +353,7 @@ impl App {
             吸附关键帧: false,
             decode_hw: false,
             keep_audio: true,
+            音频完整导出: false, // 默认跟随剪切（完整导出是可选模式）
             // 默认全部走最稳的那一档：CPU 解码 + CPU 缩放 + CPU 编码 + 格式跟随源
             冻结解码: 0,
             冻结计算: 0,
@@ -412,7 +417,7 @@ impl App {
             自检已跑过: false,
             自检已因失败弹出: false,
 
-            参数组展开: [true, true, true, true, false],
+            参数组展开: [true, true, true, true],
             ff: None,
             ff_探测中: false,
             ff_rx: None,
@@ -511,6 +516,15 @@ impl App {
         }
         取到(&mut self.ncc硬件, "set_ncc", 1, &mut 变了);
         取到布(&mut self.流水线, "set_pipeline", &mut 变了);
+        // ── 导出组（2026-10-15 补：导出设置一并持久化）──
+        取到(&mut self.编码硬件, "set_enc_hw", 1, &mut 变了);
+        取到(&mut self.编码格式, "set_enc_fmt", 2, &mut 变了);
+        取到(&mut self.container, "set_container", 1, &mut 变了);
+        取到布(&mut self.keep_audio, "set_audio", &mut 变了);
+        取到布(&mut self.音频完整导出, "set_audio_mode", &mut 变了);
+        取到布(&mut self.keyframe_copy, "set_keyframe", &mut 变了);
+        取到布(&mut self.吸附关键帧, "set_snap", &mut 变了);
+        取到布(&mut self.decode_hw, "set_dechw", &mut 变了);
 
         // ── 硬件联动纠正：存档直接把两个下拉的值塞了进来，可能不是它们会产生的组合
         //    （手改 ini / 版本变化）。跑一遍联动规则，非法组合自动拉回。──
@@ -605,6 +619,15 @@ impl App {
             ("set_pool", self.工作池.to_string()),
             ("set_ncc", self.ncc硬件.to_string()),
             ("set_pipeline", 布(self.流水线)),
+            // 导出组（2026-10-15）
+            ("set_enc_hw", self.编码硬件.to_string()),
+            ("set_enc_fmt", self.编码格式.to_string()),
+            ("set_container", self.container.to_string()),
+            ("set_audio", 布(self.keep_audio)),
+            ("set_audio_mode", 布(self.音频完整导出)),
+            ("set_keyframe", 布(self.keyframe_copy)),
+            ("set_snap", 布(self.吸附关键帧)),
+            ("set_dechw", 布(self.decode_hw)),
         ];
         let _ = engine::ffmpeg_setup::写配置键们(&条目);
     }
@@ -741,6 +764,7 @@ impl App {
             编码格式: self.编码格式,
             容器: self.container,
             要音频: self.keep_audio,
+            音频完整导出: self.音频完整导出,
             保留原关键帧: self.keyframe_copy,
             吸附关键帧: self.吸附关键帧,
             硬解: self.decode_hw,
@@ -1485,7 +1509,7 @@ impl App {
                 //   ④ 行悬停整行微亮
                 // ══════════════════════════════════════════════════
 
-                // ── 组 0：性能（分析管线）──
+                // ── 组 1：性能（分析管线）──
                 //
                 // ⚠️ 行序 = 真实分析管线的顺序（2026-10-15 重排，用户要求「设置项
                 //    反映工作流程」）：① 硬件（解码 → 计算缩放，含 CUDA 联动）
@@ -1885,7 +1909,7 @@ impl App {
                     }
                 }
 
-                // ── 组 1：暂停检测（判据）──
+                // ── 组 2：暂停检测（判据）──
                 ui.add_space(4.0);
                 let (切判, 重判) = crate::theme::属性组头(
                     ui,
@@ -1995,7 +2019,7 @@ impl App {
                     self.selftest.mark("属性面板参数行", "判据组（判据/k 已定稿隐藏）");
                 }
 
-                // ── 组 2：导出 ──
+                // ── 组 3：导出 ──
                 ui.add_space(4.0);
                 let (切导, 重导) = crate::theme::属性组头(
                     ui,
@@ -2012,8 +2036,10 @@ impl App {
                     self.keyframe_copy = true;
                     self.吸附关键帧 = false;
                     self.keep_audio = true;
+                    self.音频完整导出 = false;
                     self.decode_hw = true;
                     self.out_name = T::参数_输出名默认.to_string();
+                    self.存性能设置();
                 }
                 if self.参数组展开[3] {
                     // ── 编码格式 / 编码器 / 容器：三个**独立**的下拉 ──
@@ -2048,6 +2074,7 @@ impl App {
                             self.编码格式 = i;
                             self.selftest
                                 .mark("编码格式下拉", engine::export::编码格式表[i].名称());
+                            self.存性能设置();
                         }
                     }
                     {
@@ -2071,6 +2098,7 @@ impl App {
                             self.编码硬件 = i;
                             self.selftest
                                 .mark("编码器下拉", engine::export::编码硬件表[i].短名());
+                            self.存性能设置();
                         }
                     }
                     {
@@ -2095,6 +2123,7 @@ impl App {
                             if let Some(干) = 干 {
                                 self.out_name = format!("{干}.{新扩展}");
                             }
+                            self.存性能设置();
                         }
                     }
                     // ── 三个开关 ──
@@ -2108,6 +2137,7 @@ impl App {
                     ) {
                         self.keyframe_copy = i == 0;
                     }
+                    self.存性能设置();
                     // 切点吸附关键帧 —— 只在「保留原关键帧」开着时才有意义
                     // （它是让直通真的能生效的手段；直通关了就没有可吸附的东西了）。
                     // 开不了就**置灰**：不是静默忽略点击，用户看得见、也知道为什么。
@@ -2127,6 +2157,7 @@ impl App {
                     if let Some(i) = 行 {
                         self.吸附关键帧 = i == 0;
                     }
+                    self.存性能设置();
                     if let Some(i) = crate::theme::属性开关(
                         ui,
                         "保留音频",
@@ -2136,6 +2167,36 @@ impl App {
                         false,
                     ) {
                         self.keep_audio = i == 0;
+                    }
+                    self.存性能设置();
+                    // ── 音频处理方式（2026-10-15）：跟随剪切 / 完整导出 MP3 ──
+                    //    仅当「保留音频」开时可点；关则整行置灰 + 浮层解释。
+                    {
+                        let 卡因 = if self.keep_audio {
+                            None
+                        } else {
+                            Some(T::音频处理_禁用于_音频关)
+                        };
+                        let 浮层 = match 卡因 {
+                            Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_音频处理),
+                            None => T::说明_音频处理.to_owned(),
+                        };
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_音频处理行,
+                            &T::参数_音频处理_选项,
+                            if self.音频完整导出 { 1 } else { 0 },
+                            &[],
+                            &浮层,
+                            卡因.is_some(),
+                        ) {
+                            self.音频完整导出 = i == 1;
+                            self.selftest.mark(
+                                "音频处理方式",
+                                T::参数_音频处理_选项[i.min(1)],
+                            );
+                            self.存性能设置();
+                        }
                     }
                     if let Some(i) = crate::theme::属性开关(
                         ui,
@@ -2147,6 +2208,7 @@ impl App {
                     ) {
                         self.decode_hw = i == 0;
                     }
+                    self.存性能设置();
                     // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
                     crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
 
@@ -2169,26 +2231,6 @@ impl App {
                         }
                     });
                     self.selftest.mark("属性面板导出组", "下拉 + 开关 + 导出按钮");
-                }
-
-                // ── 组 3：导出回退顺序 ──
-                ui.add_space(4.0);
-                let (切备, _重备) = crate::theme::属性组头(
-                    ui,
-                    T::参数_回退分组,
-                    self.参数组展开[4],
-                );
-                if 切备 {
-                    self.参数组展开[4] = !self.参数组展开[4];
-                }
-                if self.参数组展开[4] {
-                    for n in T::回退顺序 {
-                        ui.add_space(2.0);
-                        ui.horizontal(|ui| {
-                            ui.add_space(26.0);
-                            ui.label(egui::RichText::new(n).size(12.5).color(crate::theme::弱文字色(ui)));
-                        });
-                    }
                 }
 
                 ui.add_space(8.0);

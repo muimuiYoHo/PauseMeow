@@ -139,6 +139,205 @@ fn probe缓存_写(video: &str, frames: usize) {
     }
 }
 
+// ══════════════════ 纯解码地板（帧效率基准，2026-10-15）════════════════════════
+//
+// 「帧效率」= 实际处理帧率 ÷ **纯解码帧率** —— 分母随视频难度（分辨率/码率/内容）
+// 自动缩放，于是**不同视频之间可以直接对比**（f/s 本身做不到：难视频天然低）。
+// 另有「×实时」= 内容秒数 ÷ 处理耗时 —— 消除帧率口径差（30fps 与 60fps 视频
+// 的 f/s 天然差 2 倍，但处理内容的「倍速」可比）。
+//
+// 测量 = 单进程满线程、无滤镜、无输出（`-f null`）的**全片纯解码**跑一遍；
+// 结果按 (规范路径, 大小, mtime) 磁盘缓存（`zanting-miao.floor.ini`）——
+// 同一文件只测一次（首次分析后由后台线程懒测量，见 `spawn_real` 收尾）。
+// `ZT_NOFLOORCACHE=1` 绕过缓存（对照用）。
+
+/// 地板缓存文件名（与 probe/cap 缓存同目录策略）
+const 地板缓存名: &str = "zanting-miao.floor.ini";
+
+/// 读「纯解码地板」磁盘缓存（单位：帧/秒；未测过 / 文件变了 = None）。
+pub fn 读解码地板(video: &str) -> Option<f64> {
+    let (路径, 大小, mtime) = probe指纹(video)?;
+    for p in ffmpeg_setup::旁路文件候选(地板缓存名) {
+        let Ok(s) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        for 行 in s.lines() {
+            if let Some(fps) = 地板行命中(行, &路径, 大小, mtime) {
+                return Some(fps);
+            }
+        }
+    }
+    None
+}
+
+/// 单行是否命中（纯函数，好测）：`fps|大小|mtime|路径`，fps 必须是有限正数。
+fn 地板行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<f64> {
+    let mut it = 行.trim().splitn(4, '|');
+    let (Some(f), Some(sz), Some(mt), Some(pa)) = (it.next(), it.next(), it.next(), it.next())
+    else {
+        return None;
+    };
+    if pa != 路径
+        || sz.trim().parse::<u64>().ok() != Some(大小)
+        || mt.trim().parse::<u64>().ok() != Some(mtime)
+    {
+        return None;
+    }
+    f.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// 写磁盘缓存（同路径覆盖、其余保留；尽力而为、失败静默）。
+fn 地板缓存_写(video: &str, fps: f64) {
+    let Some((路径, 大小, mtime)) = probe指纹(video) else {
+        return;
+    };
+    let 候选 = ffmpeg_setup::旁路文件候选(地板缓存名);
+    let 旧 = 候选
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let 条目 = probe合并(&旧, &format!("{fps:.1}|{大小}|{mtime}|{路径}"), &路径);
+    let 正文 = 条目.join("\n") + "\n";
+    for p in &候选 {
+        if let Some(父) = p.parent() {
+            if !父.exists() && std::fs::create_dir_all(父).is_err() {
+                continue;
+            }
+        }
+        if std::fs::write(p, &正文).is_ok() {
+            return;
+        }
+    }
+}
+
+/// 引擎是否有 `wrapped_avframe` 编码器（`-f null` 的默认编码器，零拷贝）。
+///
+/// mui（min 构建）**裁掉了它** —— 没有它 `-f null` 直接报
+/// 「Default encoder for format null (codec wrapped_avframe) is probably disabled」
+/// （2026-10-15 实测）。完整版有。
+fn 有wrapped编码器(ff: &str) -> bool {
+    match Command::new(ff)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-encoders"])
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+            let mut it = l.split_whitespace();
+            it.next();
+            it.next() == Some("wrapped_avframe")
+        }),
+        Err(_) => false,
+    }
+}
+
+/// 地板测量用的引擎：找有 `wrapped_avframe` 的（零拷贝、口径干净——一般是完整版）。
+/// 全都没有 → 返回 `None`（调用方退回「当前引擎 + rawvideo 编码」兜底，有拷贝开销）。
+fn 找wrapped引擎(ffmpeg: &str) -> Option<String> {
+    if 有wrapped编码器(ffmpeg) {
+        return Some(ffmpeg.to_owned());
+    }
+    for c in ffmpeg_setup::候选("") {
+        if c == "ffmpeg" || c == ffmpeg || !std::path::Path::new(&c).exists() {
+            continue;
+        }
+        if 有wrapped编码器(&c) {
+            return Some(c);
+        }
+    }
+    None
+}
+
+/// 测量「纯解码地板」：**4 段并行**、无滤镜、无输出，全片纯解码一遍。
+///
+/// ⚠️ **必须与典型处理同构**（4 段 × 16 线程超订，与 B22 纯解码矩阵/分析链同款）——
+/// 单进程 `-threads 0` 实测 1093 fps，而分析链 4 段并行 2682 fps，单进程口径会让
+/// 「帧效率」显示成 245%（口径错误）。同构后地板 ≈ 3200 fps 量级，分析效率落在
+/// ~80% 的合理区间（分析链多付滤镜/合成开销）。
+///
+/// 引擎与输出端的两条纪律（2026-10-15 实测踩坑）：
+/// * `-f null` 需要 **`wrapped_avframe`**（mui 裁了它）→ 优先换有它的引擎；
+///   实在没有就 `-c:v rawvideo` 兜底（多一次帧拷贝，指标略偏保守）；
+/// * **`-an`** —— 纯视频地板：音频不进口径，也避免 null 端索要 pcm 编码器
+///   （mui 同样没有，实测「Encoder not found」）。
+///
+/// 段界简单等分（地板只是基准，无需与分析的 mod 周期修正一致）。
+/// 阻塞式（全片并行解码 ≈ 十秒级）——**只在后台线程调用**。
+/// 帧数用各段 `-progress pipe:1` 的 `frame=` 累加（与导出进度同款解析）。
+pub fn 测解码地板(ffmpeg: &str, video: &str, 总帧: usize, fps: f32) -> Option<f64> {
+    if 总帧 == 0 || fps <= 0.0 {
+        return None;
+    }
+    let (引擎, 用raw兜底) = match 找wrapped引擎(ffmpeg) {
+        Some(e) => (e, false),
+        None => (ffmpeg.to_owned(), true),
+    };
+    let 段数 = 4usize.min(总帧.max(1));
+    let 每段 = 总帧.div_ceil(段数);
+    let t0 = Instant::now();
+    let mut 子们 = Vec::new();
+    for i in 0..段数 {
+        let 起 = i * 每段;
+        if 起 >= 总帧 {
+            break;
+        }
+        let 数 = (总帧 - 起).min(每段);
+        let mut cmd = Command::new(&引擎);
+        cmd.args(["-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"]);
+        if 起 > 0 {
+            cmd.args(["-ss", &format!("{:.6}", 起 as f64 / fps as f64)]);
+        }
+        cmd.args(["-i", video, "-frames:v", &数.to_string()]);
+        cmd.args(["-threads", "16"]);
+        cmd.args(["-an"]);
+        if 用raw兜底 {
+            cmd.args(["-c:v", "rawvideo"]);
+        }
+        cmd.args(["-f", "null", "-", "-progress", "pipe:1"]);
+        cmd.stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null());
+        if let Ok(c) = cmd.spawn() {
+            子们.push(c);
+        }
+    }
+    if 子们.is_empty() {
+        return None;
+    }
+    // 逐个收帧数并等待（读第一个的 stdout 时，其余进程都在并行跑）。
+    let mut 合计 = 0usize;
+    for mut c in 子们 {
+        if let Some(out) = c.stdout.take() {
+            let r = std::io::BufReader::new(out);
+            let mut 本段 = 0usize;
+            for line in std::io::BufRead::lines(r).map_while(Result::ok) {
+                if let Some(v) = line.strip_prefix("frame=") {
+                    本段 = v.trim().parse().unwrap_or(本段);
+                }
+            }
+            合计 += 本段;
+        }
+        let _ = c.wait();
+    }
+    let 秒 = t0.elapsed().as_secs_f64();
+    if 合计 == 0 || 秒 <= 0.0 {
+        return None;
+    }
+    Some(合计 as f64 / 秒)
+}
+
+/// 「需要时测量」——供后台线程调用：命中缓存直接返回；否则测量 + 写缓存。
+/// 返回 `(fps, 是否本次新测)`；`ZT_NOFLOORCACHE=1` 绕过缓存（对照用）。
+pub fn 确保解码地板(ffmpeg: &str, video: &str, 总帧: usize, fps: f32) -> Option<(f64, bool)> {
+    if std::env::var_os("ZT_NOFLOORCACHE").is_none() {
+        if let Some(v) = 读解码地板(video) {
+            return Some((v, false));
+        }
+    }
+    let fps_out = 测解码地板(ffmpeg, video, 总帧, fps)?;
+    if std::env::var_os("ZT_NOFLOORCACHE").is_none() {
+        地板缓存_写(video, fps_out);
+    }
+    Some((fps_out, true))
+}
+
 /// 探测总帧数（失败返回 None，进度条退化为不确定态）
 ///
 /// ⚠️ 故意**不用 ffprobe.exe** —— 那会让我们不得不多分发一个 87 MB 的二进制
@@ -2386,5 +2585,24 @@ mod tests {
         let 旧 = "111|2|3|A\n444|5|6|B\n坏行\n";
         let 新 = probe合并(旧, "999|8|7|A", "A");
         assert_eq!(新, vec!["444|5|6|B".to_owned(), "999|8|7|A".to_owned()]);
+    }
+
+    /// 地板缓存单行命中：`fps|大小|mtime|路径`；坏值（0/负/NaN/坏文本）不命中。
+    #[test]
+    fn 地板缓存行命中() {
+        let 行 = "3268.4|123456|1791611249|D:\\v\\通用-1.mp4";
+        assert_eq!(
+            地板行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249),
+            Some(3268.4)
+        );
+        // 大小 / mtime / 路径任一不符 → 不命中
+        assert_eq!(地板行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
+        assert_eq!(地板行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
+        assert_eq!(地板行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
+        // 坏 fps 值（0 / 负 / NaN / 坏文本）不命中也不崩
+        assert_eq!(地板行命中("0|1|2|p", "p", 1, 2), None);
+        assert_eq!(地板行命中("-5|1|2|p", "p", 1, 2), None);
+        assert_eq!(地板行命中("NaN|1|2|p", "p", 1, 2), None);
+        assert_eq!(地板行命中("abc|1|2|p", "p", 1, 2), None);
     }
 }
