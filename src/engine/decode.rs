@@ -479,6 +479,29 @@ pub fn probe_source_video(ffmpeg: &str, video: &str) -> 源视频 {
     信息
 }
 
+/// 源**第一条音频轨**的编码名（`ffmpeg -i` 白拿；无音频轨 = None）。
+///
+/// 解析 `Stream #...: Audio: aac (LC), ...` 的第一个词：aac / mp3 / flac / opus /
+/// pcm_s16le / ac3 …。行尾的规格后缀（`(LC)` / `(fLaC / 0x...)`）不影响取词。
+///
+/// 用途：音频完整导出的「跟随原格式」决策（复制 vs 转无损 FLAC），见
+/// `export::导出完整音频`。
+pub fn probe_source_audio(ffmpeg: &str, video: &str) -> Option<String> {
+    let out = Command::new(ffmpeg)
+        .args(["-hide_banner", "-nostdin", "-i", video])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stderr);
+    let 行 = s
+        .lines()
+        .map(str::trim)
+        .find(|l| l.starts_with("Stream #") && l.contains("Audio:"))?;
+    let 尾 = 行.split_once("Audio:").map(|(_, t)| t)?;
+    尾.split([' ', ','])
+        .find(|t| !t.is_empty())
+        .map(|t| t.to_owned())
+}
+
 /// 起一个「解码 → 滤镜 → 裸灰度帧」的 ffmpeg 管道。
 ///
 /// `解码参数` 是**输入侧**的附加参数（`-hwaccel d3d11va` 之类，由

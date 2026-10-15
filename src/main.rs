@@ -127,8 +127,10 @@ fn main() -> eframe::Result<()> {
             数值("--cthreads", engine::hw::默认线程()),
             数值("--container", 0),
             !后.iter().any(|a| a == "--no-audio"),
-            // `--audio-full`：音频完整导出（源音频不剪，整条导出为独立 MP3）
+            // `--audio-full`：音频完整导出（源音频不剪，整条导出为独立音频文件）
             后.iter().any(|a| a == "--audio-full"),
+            // `--audio-format N`：完整导出格式（0=跟随原格式 1=FLAC 2=WAV 3=MP3 4=AAC）
+            数值("--audio-format", 0),
             !后.iter().any(|a| a == "--no-copy"),
             // `--snap`：切点吸附关键帧（默认关，与 GUI 一致）—— 用于无头验证直通提速
             后.iter().any(|a| a == "--snap"),
@@ -820,6 +822,7 @@ fn run_export(
     container: usize,
     要音频: bool,
     音频完整导出: bool,
+    音频导出格式: usize,
     保留原关键帧: bool,
     吸附关键帧: bool,
     fps: f32,
@@ -977,6 +980,7 @@ fn run_export(
         容器: container,
         要音频,
         音频完整导出,
+        音频导出格式,
         保留原关键帧,
         吸附关键帧,
         硬解: true,
@@ -990,7 +994,10 @@ fn run_export(
         if !要音频 {
             "不保留"
         } else if 音频完整导出 {
-            "完整导出 MP3"
+            engine::export::音频格式表
+                .get(音频导出格式)
+                .map(|f| f.名称)
+                .unwrap_or("完整导出")
         } else {
             "跟随剪切"
         },

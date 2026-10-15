@@ -210,6 +210,58 @@ pub const 容器表: &[容器项] = &[
     }
 ];
 
+// ══════════════════════ 音频导出格式（完整导出，2026-10-15） ══════════════════════
+//
+// 用户需求：「音频导出格式为 PR 支持的格式 + FLAC；原格式 > 音质要求下 PR 能用」。
+// 落在实现上：
+// * **跟随原格式（默认）** —— 能直接复制就复制（aac→m4a / mp3 / flac / pcm→wav）；
+//   复制不了的（opus/vorbis 等 PR 不认或封装不稳）**自动转 FLAC**（无损、PR 能用）；
+// * FLAC / WAV = 无损转码；MP3 / AAC = 有损通用档。
+// PR（Premiere Pro）对 aac/mp3/wav/flac/alac 均原生支持。
+
+/// 音频导出格式项
+pub struct 音频格式项 {
+    pub 名称: &'static str,
+    /// 目标扩展名（跟随原格式时按源编码动态定，此项为空）
+    pub 扩展: &'static str,
+    /// 转码编码器（None = 跟随原格式：复制优先、FLAC 兜底）
+    pub 编码: Option<&'static str>,
+    pub 说明: &'static str,
+}
+
+pub const 音频格式表: [音频格式项; 5] = [
+    音频格式项 {
+        名称: "跟随原格式",
+        扩展: "",
+        编码: None,
+        说明: "能直接复制就复制（aac→m4a / mp3 / flac / pcm→wav），复制不了自动转 FLAC（无损）",
+    },
+    音频格式项 {
+        名称: "FLAC",
+        扩展: "flac",
+        编码: Some("flac"),
+        说明: "无损压缩（PR 支持），体积约为 WAV 的 60%",
+    },
+    音频格式项 {
+        名称: "WAV",
+        扩展: "wav",
+        编码: Some("pcm_s16le"),
+        说明: "无损未压缩、兼容性最广（体积最大）",
+    },
+    音频格式项 {
+        名称: "MP3",
+        扩展: "mp3",
+        编码: Some("libmp3lame"),
+        说明: "有损通用档（VBR ~190kbps）",
+    },
+    音频格式项 {
+        名称: "AAC",
+        扩展: "m4a",
+        编码: Some("aac"),
+        说明: "有损通用档（m4a 封装，PR 原生支持）",
+    },
+];
+
 // ══════════════════════════ 导出选项 ══════════════════════════
 
 #[derive(Clone)]
@@ -228,8 +280,11 @@ pub struct 选项 {
     pub 要音频: bool,
     /// 音频处理方式（2026-10-15 用户设计）：`false` = 跟随剪切（默认，音频跟着
     /// 保留区间剪、混入成片）；`true` = **完整导出**（源音频不剪，整条导出为
-    /// 独立 MP3 文件——**成片不含音频**）。仅当 [`要音频`] 为 true 时有意义。
+    /// 独立音频文件——**成片不含音频**）。仅当 [`要音频`] 为 true 时有意义。
     pub 音频完整导出: bool,
+    /// 完整导出的音频格式（[`音频格式表`] 下标，默认 0 = 跟随原格式）。
+    /// 仅 [`音频完整导出`] 为 true 时使用。
+    pub 音频导出格式: usize,
     /// 关键帧无损直通（区间起点全在关键帧上时零重编码）
     pub 保留原关键帧: bool,
     /// 切点吸附关键帧（**默认关**，2026-10-12 加）。
@@ -1096,33 +1151,113 @@ fn 混流(
 ///
 /// 这一步失败**不算导出失败**（视频已成功产出）——由 [`完整音频收尾`] 降级为日志。
 fn 导出完整音频(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> Result<PathBuf, String> {
-    let 引擎 = mp3引擎(ffmpeg).ok_or_else(|| "所有可用 ffmpeg 都没有 MP3 编码器".to_string())?;
-    let 编 = if 编码器可用(&引擎, "libmp3lame") {
-        "libmp3lame"
-    } else {
-        "mp3"
+    let 档 = 音频格式表
+        .get(参.音频导出格式)
+        .unwrap_or(&音频格式表[0]);
+
+    if let Some(编) = 档.编码 {
+        // ── 显式格式：转码（引擎找有该编码器的，一般完整版）──
+        let 引擎 = 找引擎(ffmpeg, |f| 编码器可用(f, 编)).ok_or_else(|| {
+            format!("所有可用 ffmpeg 都没有「{}」编码器", 档.名称)
+        })?;
+        let 目标 = 参.输出.with_extension(档.扩展);
+        转码音轨(sh, &引擎, 参, 编, &目标)?;
+        return Ok(目标);
+    }
+
+    // ── 跟随原格式：复制优先，FLAC 兜底（无损 + PR 能用）──
+    let 源编 = crate::engine::decode::probe_source_audio(ffmpeg, &参.视频);
+    let (扩展, 可复制) = match 源编.as_deref() {
+        Some("aac") | Some("alac") => ("m4a", true),
+        Some("mp3") => ("mp3", true),
+        Some("flac") => ("flac", true),
+        Some(c) if c.starts_with("pcm") => ("wav", true),
+        _ => ("flac", false), // opus/vorbis/ac3… → 自动转无损 FLAC
     };
-    let 目标 = 参.输出.with_extension("mp3");
+    let 目标 = 参.输出.with_extension(扩展);
+
+    if 可复制 {
+        // 复制不挑编码器、只挑 muxer —— 直接用当前引擎试一把，失败再换/兜底。
+        match 复制音轨(sh, ffmpeg, 参, &目标) {
+            Ok(()) => {
+                push_log(
+                    sh,
+                    crate::ui_text::日志_完整音频复制(源编.as_deref().unwrap_or("?")),
+                );
+                return Ok(目标);
+            }
+            Err(e) => {
+                push_log(sh, crate::ui_text::日志_完整音频复制回退(e));
+            }
+        }
+    } else if let Some(c) = &源编 {
+        push_log(sh, crate::ui_text::日志_完整音频转flac(c));
+    }
+
+    // FLAC 兜底（无损、PR 能用）
+    let 目标 = 参.输出.with_extension("flac");
+    let 引擎 = 找引擎(ffmpeg, |f| 编码器可用(f, "flac"))
+        .ok_or_else(|| "所有可用 ffmpeg 都没有 FLAC 编码器".to_string())?;
+    转码音轨(sh, &引擎, 参, "flac", &目标)?;
+    Ok(目标)
+}
+
+/// 音轨**复制**为独立文件（`-c:a copy`，不重编）——「跟随原格式」用。
+///
+/// ⚠️ 音频参数用 `-q:a`/`-c:a` 会与 copy 冲突——这里只有 copy。
+/// aac（含 ADTS/ts 源）→ m4a 的 ADTS→ASC 转换由 mov muxer 自动处理（实测 ts 源 OK）。
+fn 复制音轨(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    目标: &Path,
+) -> Result<(), String> {
     if let Ok(mut g) = sh.lock() {
         g.stage = crate::ui_text::阶段_导出完整音频.into();
     }
     跑(
-        &引擎,
+        ffmpeg,
         &[
             "-i".into(),
             参.视频.clone(),
             "-map".into(),
             "0:a:0".into(),
             "-c:a".into(),
-            编.into(),
-            "-q:a".into(),
-            "2".into(),
+            "copy".into(),
             目标.to_string_lossy().into_owned(),
         ],
         sh,
         1,
-    )?;
-    Ok(目标)
+    )
+}
+
+/// 音轨**转码**为独立文件（指定编码器；lossless 档加小参数）。
+fn 转码音轨(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    编: &str,
+    目标: &Path,
+) -> Result<(), String> {
+    if let Ok(mut g) = sh.lock() {
+        g.stage = crate::ui_text::阶段_导出完整音频.into();
+    }
+    let mut a: Vec<String> = vec![
+        "-i".into(),
+        参.视频.clone(),
+        "-map".into(),
+        "0:a:0".into(),
+        "-c:a".into(),
+        编.to_owned(),
+    ];
+    // 有损档给质量参数；无损档（flac/pcm）不设。
+    match 编 {
+        "libmp3lame" | "mp3" => a.extend(["-q:a", "2"].map(String::from)),
+        "aac" => a.extend(["-b:a", "192k"].map(String::from)),
+        _ => {}
+    }
+    a.push(目标.to_string_lossy().into_owned());
+    跑(ffmpeg, &a, sh, 1)
 }
 
 /// 完整导出模式的统一收尾（直通 / 重编码两条路径成功后都调）：导出 MP3 + 留日志。
@@ -1648,13 +1783,6 @@ fn 找引擎<F: Fn(&str) -> bool>(ffmpeg: &str, 会: F) -> Option<String> {
 /// （GPU 编码 nvenc 会留在 mui，直通却要完整版），各走各的互不牵连。
 fn 直通引擎(ffmpeg: &str) -> Option<String> {
     找引擎(ffmpeg, 有直通能力)
-}
-
-/// MP3 编码引擎（完整音频导出用）：找有 `libmp3lame`（缺失时退回内置 `mp3`）的。
-fn mp3引擎(ffmpeg: &str) -> Option<String> {
-    找引擎(ffmpeg, |f| {
-        编码器可用(f, "libmp3lame") || 编码器可用(f, "mp3")
-    })
 }
 
 // ══════════════════════════ 关键帧无损直通 ══════════════════════════

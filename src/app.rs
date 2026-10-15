@@ -129,9 +129,12 @@ pub struct App {
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
     /// 音频处理方式（2026-10-15 用户设计）：false = 跟随剪切（默认）；
-    /// true = **完整导出**（源音频不剪，整条导出为独立 MP3——成片不含音频）。
+    /// true = **完整导出**（源音频不剪，整条导出为独立音频文件——成片不含音频）。
     /// 仅当 [`Self::keep_audio`] 开时有效（UI 行置灰）。
     音频完整导出: bool,
+    /// 完整导出的音频格式（`export::音频格式表` 下标，默认 0 = 跟随原格式）。
+    /// 仅「完整导出」模式使用。
+    音频导出格式: usize,
     /// **分析侧解码硬件**（下标进 `hw::解码硬件表`）—— 谁把画面解出来
     冻结解码: usize,
     /// **冻结分析硬件**（下标进 `hw::计算硬件表`）—— 谁做缩放
@@ -354,6 +357,7 @@ impl App {
             decode_hw: false,
             keep_audio: true,
             音频完整导出: false, // 默认跟随剪切（完整导出是可选模式）
+            音频导出格式: 0,     // 0 = 跟随原格式（复制优先）
             // 默认全部走最稳的那一档：CPU 解码 + CPU 缩放 + CPU 编码 + 格式跟随源
             冻结解码: 0,
             冻结计算: 0,
@@ -522,6 +526,7 @@ impl App {
         取到(&mut self.container, "set_container", 1, &mut 变了);
         取到布(&mut self.keep_audio, "set_audio", &mut 变了);
         取到布(&mut self.音频完整导出, "set_audio_mode", &mut 变了);
+        取到(&mut self.音频导出格式, "set_audio_fmt", 4, &mut 变了);
         取到布(&mut self.keyframe_copy, "set_keyframe", &mut 变了);
         取到布(&mut self.吸附关键帧, "set_snap", &mut 变了);
         取到布(&mut self.decode_hw, "set_dechw", &mut 变了);
@@ -625,6 +630,7 @@ impl App {
             ("set_container", self.container.to_string()),
             ("set_audio", 布(self.keep_audio)),
             ("set_audio_mode", 布(self.音频完整导出)),
+            ("set_audio_fmt", self.音频导出格式.to_string()),
             ("set_keyframe", 布(self.keyframe_copy)),
             ("set_snap", 布(self.吸附关键帧)),
             ("set_dechw", 布(self.decode_hw)),
@@ -765,6 +771,7 @@ impl App {
             容器: self.container,
             要音频: self.keep_audio,
             音频完整导出: self.音频完整导出,
+            音频导出格式: self.音频导出格式,
             保留原关键帧: self.keyframe_copy,
             吸附关键帧: self.吸附关键帧,
             硬解: self.decode_hw,
@@ -2037,6 +2044,7 @@ impl App {
                     self.吸附关键帧 = false;
                     self.keep_audio = true;
                     self.音频完整导出 = false;
+                    self.音频导出格式 = 0;
                     self.decode_hw = true;
                     self.out_name = T::参数_输出名默认.to_string();
                     self.存性能设置();
@@ -2195,6 +2203,42 @@ impl App {
                                 "音频处理方式",
                                 T::参数_音频处理_选项[i.min(1)],
                             );
+                            self.存性能设置();
+                        }
+                    }
+                    // ── 导出格式（2026-10-15）：仅「完整导出」时生效 ──
+                    {
+                        let 卡因 = if !self.keep_audio {
+                            Some(T::音频处理_禁用于_音频关)
+                        } else if !self.音频完整导出 {
+                            Some(T::音频格式_禁用于_非完整导出)
+                        } else {
+                            None
+                        };
+                        let 名: Vec<&str> = engine::export::音频格式表
+                            .iter()
+                            .map(|f| f.名称)
+                            .collect();
+                        let 说: Vec<&str> = engine::export::音频格式表
+                            .iter()
+                            .map(|f| f.说明)
+                            .collect();
+                        let 浮层 = match 卡因 {
+                            Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_音频格式),
+                            None => T::说明_音频格式.to_owned(),
+                        };
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_音频格式行,
+                            &名,
+                            self.音频导出格式.min(名.len().saturating_sub(1)),
+                            &说,
+                            &浮层,
+                            卡因.is_some(),
+                        ) {
+                            self.音频导出格式 = i.min(名.len().saturating_sub(1));
+                            self.selftest
+                                .mark("音频导出格式", engine::export::音频格式表[self.音频导出格式].名称);
                             self.存性能设置();
                         }
                     }
