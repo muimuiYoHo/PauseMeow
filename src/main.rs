@@ -634,6 +634,14 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             cfg.gpu段数 = v;
         }
     }
+    // `--gpu-seg-idx K` = 指定第 K 段（0 基）用 GPU，忽略「末尾 N 段」默认。
+    // 实测（B70，通用-1 素材）：K=2（内容最慢的中后段）比默认再省 ~0.15s
+    // —— NVDEC 不挑内容，把 GPU 给可能最慢的段收益最大。
+    if let Some(i) = args.iter().position(|a| a == "--gpu-seg-idx") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            std::env::set_var("ZT_GPUSEG_IDX", v.to_string());
+        }
+    }
     // `--pool N` = NCC 工作池线程数（0 = 自动、1 = 关、≥2 = 指定）
     if let Some(i) = args.iter().position(|a| a == "--pool") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {

@@ -1668,6 +1668,8 @@ pub fn scan_合并_段(
         }
     }
 
+    let t_eof = t收尾.elapsed();
+
     // ── 收 NCC 结果（乱序 → 按帧号落槽）──
     if 要hud {
         if let Some(rx) = rx果.take() {
@@ -1683,7 +1685,9 @@ pub fn scan_合并_段(
             return Err(format!("段内 NCC 结果缺失 {缺} 帧"));
         }
     }
+    let t_ncc = t收尾.elapsed();
     let _ = child.wait();
+    let t_wait = t收尾.elapsed();
 
     // ── 对齐 ──
     let 对齐 = if 段起点 == 0 {
@@ -1713,6 +1717,7 @@ pub fn scan_合并_段(
         let 相位 = ((3 - 首帧.rem_euclid(3)) % 3) as usize;
         段落点 { 首帧, 起点, 相位 }
     };
+    let t_align = t收尾.elapsed();
 
     // ── 诊断（ZT_SEGDIAG=1）：对齐参数 + 相邻/周期差关键区（stderr，绕过日志队列）──
     if std::env::var_os("ZT_SEGDIAG").is_some() {
@@ -1826,6 +1831,15 @@ pub fn scan_合并_段(
             t派出.elapsed().as_secs_f64(),
             读计数,
             bench
+        );
+        eprintln!(
+            "[时间线] 收尾细分 S={} EOF回退 {:.3}s · NCC排空 {:.3}s · ffmpeg退出 {:.3}s · 对齐 {:.3}s · 重放切片 {:.3}s",
+            段起点,
+            t_eof.as_secs_f64(),
+            (t_ncc - t_eof).as_secs_f64(),
+            (t_wait - t_ncc).as_secs_f64(),
+            (t_align - t_wait).as_secs_f64(),
+            (out.收尾秒 - t_align.as_secs_f64()).max(0.0),
         );
     }
     Ok(())

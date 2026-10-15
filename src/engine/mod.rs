@@ -433,9 +433,40 @@ fn 跑段版(
     if 段数预 < 2 {
         return false;
     }
+    // ── 引擎加权（2026-10-15）：GPU 段读循环快 ~22%（967 vs 790 fps，B66 收尾细分），
+    // 等分会让 GPU 段富余、最慢 CPU 段决定总时（总时 = max 各段读完，锚链不累加）。
+    // 按权重把更多帧分给 GPU 段——「引擎速度修正」（结构性），不是内容拟合
+    // （与 B28 否决的内容加权再平衡不同）。权重全 1 时与原等分公式逐位一致。
+    // ZT_GPUSEG_WEIGHT 可覆盖（实验用；默认 1.17 ≈ 含启动差的速度比）。
+    let gpu段数预 = if gpu_ffmpeg.is_some() { gpu段数.min(段数预) } else { 0 };
+    // 实验开关（ZT_GPUSEG_IDX=k）：指定第 k 个段用 GPU（默认「最后 gpu段数 段」）。
+    // 用途：把 GPU 给「内容最慢段」（测试中段常慢 4~5%），验证位置无关性是否成立。
+    let 指定gpu段 = std::env::var("ZT_GPUSEG_IDX")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok());
+    let 是gpu段预 = |idx: usize| -> bool {
+        if gpu_ffmpeg.is_none() {
+            false
+        } else if let Some(k) = 指定gpu段 {
+            idx == k
+        } else {
+            gpu段数预 > 0 && idx >= 段数预 - gpu段数预
+        }
+    };
+    let gpu权重 = std::env::var("ZT_GPUSEG_WEIGHT")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|w| (1.0..=2.0).contains(w))
+        .unwrap_or(1.17);
+    let 段权重 = |idx: usize| -> f64 {
+        if 是gpu段预(idx) { gpu权重 } else { 1.0 }
+    };
+    let 权重总: f64 = (0..段数预).map(段权重).sum();
     let mut 界: Vec<usize> = vec![0];
+    let mut 累计权重 = 0.0f64;
     for k in 1..段数预 {
-        let mut b = (k * 总帧).div_ceil(段数预);
+        累计权重 += 段权重(k - 1);
+        let mut b = ((累计权重 / 权重总) * 总帧 as f64).ceil() as usize;
         while b % 周期 != 1 {
             b += 1;
         }
@@ -487,7 +518,11 @@ fn 跑段版(
             // GPU 段（混合会话，末尾 `gpu段数` 段）：ffmpeg 换 ffmpeg_mui、滤镜换
             // canvasgrab、解码走 NVDEC。输出与 CPU 段逐字节同构（400×375 gray 流，
             // B59 全片逐帧验证），Rust 侧读循环/本地计算一视同仁。
-            let 用gpu = gpu段数实 > 0 && idx >= 段数 - gpu段数实;
+            let 用gpu = if let Some(k) = 指定gpu段 {
+                idx == k && gpu_ffmpeg.is_some()
+            } else {
+                gpu段数实 > 0 && idx >= 段数 - gpu段数实
+            };
             let (段ffmpeg, 段vf): (&str, &str) = if 用gpu {
                 (gpu_ffmpeg.unwrap_or(ffmpeg), "canvasgrab")
             } else {
