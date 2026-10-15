@@ -36,6 +36,104 @@ pub fn resolve_ffmpeg(explicit: &str) -> Option<String> {
     ffmpeg_setup::找一个能用的(explicit)
 }
 
+// ── probe 结果的磁盘缓存 ───────────────────────────────────
+//
+// `probe_frames` 一次 = spawn 一个 ffmpeg（cat-ffmpeg 87.6MB，实测 ~0.4s），
+// 只为了从 stderr 里读 Duration/fps。同一视频反复分析（GUI 开开关关、
+// bench 多轮对照）每次都白付这笔钱 —— 存盘，第二次起 0 spawn。
+//
+// 键 = **(规范路径, 文件大小, mtime)**：文件被替换/改动会自动重探，
+// 永不错用过期结果（与 `ffmpeg_setup` 的能力缓存同哲学；写失败静默）。
+// 结果只取决于**文件自身**（Duration×fps 是媒体属性，与用哪个 ffmpeg 无关），
+// 故不把 ffmpeg 纳入键 —— 换 ffmpeg 后旧缓存依然有效。
+//
+// 文件格式：一行一个条目 `帧数|大小|mtime|路径`（Windows 路径不含 `|`，分隔安全）。
+
+/// probe 缓存文件名（与 `zanting-miao.ini` / `.cap.ini` 同目录）
+#[allow(non_upper_case_globals)] // 中文常量名 + ascii 前缀，语义清晰优先于 lint
+const probe缓存名: &str = "zanting-miao.probe.ini";
+
+/// 视频文件指纹：规范路径 + 大小 + mtime 秒。拿不到（不存在/无元数据）→ None。
+fn probe指纹(video: &str) -> Option<(String, u64, u64)> {
+    let 路径 = std::fs::canonicalize(video).ok()?;
+    let m = std::fs::metadata(&路径).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some((路径.to_string_lossy().into_owned(), m.len(), t.as_secs()))
+}
+
+/// 单行是否命中（纯函数，好测）：路径/大小/mtime 全对上才返回帧数。
+///
+/// 帧数 0 视为无效条目（探测成功只可能 >0，0 说明文件被手改过）。
+fn probe行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<usize> {
+    let mut it = 行.trim().splitn(4, '|');
+    let (Some(f), Some(sz), Some(mt), Some(pa)) = (it.next(), it.next(), it.next(), it.next())
+    else {
+        return None;
+    };
+    if pa != 路径
+        || sz.trim().parse::<u64>().ok() != Some(大小)
+        || mt.trim().parse::<u64>().ok() != Some(mtime)
+    {
+        return None;
+    }
+    f.trim().parse::<usize>().ok().filter(|n| *n > 0)
+}
+
+/// 合并缓存条目（纯函数，好测）：丢掉同路径旧条目与坏行，新条目追加，最多 64 条。
+fn probe合并(旧: &str, 新行: &str, 路径: &str) -> Vec<String> {
+    let mut 条目: Vec<String> = Vec::new();
+    for 行 in 旧.lines() {
+        let 行 = 行.trim();
+        if 行.is_empty() || 行.splitn(4, '|').count() < 4 {
+            continue;
+        }
+        if 行.splitn(4, '|').nth(3) == Some(路径) {
+            continue;
+        }
+        条目.push(行.to_owned());
+    }
+    条目.push(新行.to_owned());
+    let 超 = 条目.len().saturating_sub(64);
+    条目.drain(0..超);
+    条目
+}
+
+/// 读磁盘缓存：候选文件里逐行找，命中即返回。
+fn probe缓存_读(video: &str) -> Option<usize> {
+    let (路径, 大小, mtime) = probe指纹(video)?;
+    for p in ffmpeg_setup::旁路文件候选(probe缓存名) {
+        let Ok(s) = std::fs::read_to_string(&p) else { continue };
+        for 行 in s.lines() {
+            if let Some(n) = probe行命中(行, &路径, 大小, mtime) {
+                return Some(n);
+            }
+        }
+    }
+    None
+}
+
+/// 写磁盘缓存（同路径覆盖、保留其它视频条目；尽力而为，失败静默）。
+fn probe缓存_写(video: &str, frames: usize) {
+    let Some((路径, 大小, mtime)) = probe指纹(video) else { return };
+    let 候选 = ffmpeg_setup::旁路文件候选(probe缓存名);
+    let 旧 = 候选
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    let 条目 = probe合并(&旧, &format!("{frames}|{大小}|{mtime}|{路径}"), &路径);
+    let 正文 = 条目.join("\n") + "\n";
+    for p in &候选 {
+        if let Some(父) = p.parent() {
+            if !父.exists() && std::fs::create_dir_all(父).is_err() {
+                continue;
+            }
+        }
+        if std::fs::write(p, &正文).is_ok() {
+            return;
+        }
+    }
+}
+
 /// 探测总帧数（失败返回 None，进度条退化为不确定态）
 ///
 /// ⚠️ 故意**不用 ffprobe.exe** —— 那会让我们不得不多分发一个 87 MB 的二进制
@@ -43,7 +141,42 @@ pub fn resolve_ffmpeg(explicit: &str) -> Option<String> {
 /// 其实 `ffmpeg -i <file>`（不给输出参数）就会把完整的 input 信息打到 stderr
 /// 然后以 "At least one output file must be specified" 退出 —— 白拿 Duration 和 fps，
 /// 相乘就是帧数，**一个 exe 全搞定**。
+///
+/// 结果按 **(规范路径, 大小, mtime)** 磁盘缓存（`zanting-miao.probe.ini`）——
+/// 同一文件第二次起 **0 spawn**（省掉 ~0.4s 的 ffmpeg 进程）。见 `probe缓存_*`。
+/// `ZT_NOPROBECACHE=1` 可强制绕过（A/B 对照用）。
 pub fn probe_frames(ffmpeg: &str, video: &str) -> Option<usize> {
+    let 免缓存 = std::env::var_os("ZT_NOPROBECACHE").is_some();
+    if !免缓存 {
+        if let Some(n) = probe缓存_读(video) {
+            if std::env::var_os("ZT_TIMELINE").is_some() {
+                eprintln!("[时间线] 探测帧数: 命中磁盘缓存 → {n} 帧");
+            }
+            return Some(n);
+        }
+    }
+    let t起 = Instant::now();
+    let 果 = probe_frames_裸(ffmpeg, video);
+    if std::env::var_os("ZT_TIMELINE").is_some() {
+        match &果 {
+            Some(n) => eprintln!(
+                "[时间线] 探测帧数: spawn {:.3}s → {n} 帧（未命中缓存）",
+                t起.elapsed().as_secs_f64()
+            ),
+            None => eprintln!(
+                "[时间线] 探测帧数: spawn {:.3}s → 失败",
+                t起.elapsed().as_secs_f64()
+            ),
+        }
+    }
+    if let (Some(n), false) = (果, 免缓存) {
+        probe缓存_写(video, n);
+    }
+    果
+}
+
+/// 真正跑 `ffmpeg -i` 的那半边（无缓存；见 [`probe_frames`]）。
+fn probe_frames_裸(ffmpeg: &str, video: &str) -> Option<usize> {
     let out = Command::new(ffmpeg)
         .args(["-hide_banner", "-nostdin", "-i", video])
         .output()
@@ -2133,5 +2266,27 @@ mod tests {
         }
         assert!(要回补(定长, Some(false), true));
         assert!(!要回补(定长, Some(false), false));
+    }
+
+    /// probe 缓存：行匹配必须**全字段**对上（路径/大小/mtime），坏行不崩。
+    #[test]
+    fn probe缓存行命中() {
+        let 行 = "28432|123456|1791611249|D:\\v\\通用-1.mp4";
+        assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249), Some(28432));
+        // 大小 / mtime / 路径任一不符 → 不命中（文件被动过就重探）
+        assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
+        assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
+        assert_eq!(probe行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
+        // 坏行 / 帧数 0 不命中也不崩
+        assert_eq!(probe行命中("garbage", "x", 1, 1), None);
+        assert_eq!(probe行命中("0|1|2|p", "p", 1, 2), None);
+    }
+
+    /// probe 缓存：同路径旧条目要被覆盖、其它视频保留、坏行丢弃。
+    #[test]
+    fn probe缓存合并覆盖同路径() {
+        let 旧 = "111|2|3|A\n444|5|6|B\n坏行\n";
+        let 新 = probe合并(旧, "999|8|7|A", "A");
+        assert_eq!(新, vec!["444|5|6|B".to_owned(), "999|8|7|A".to_owned()]);
     }
 }

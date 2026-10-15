@@ -258,11 +258,20 @@ static 缓存: Mutex<Vec<(String, Option<能力>)>> = Mutex::new(Vec::new());
 /// 能力缓存文件名（与 `zanting-miao.ini` 同目录）
 const 能力缓存名: &str = "zanting-miao.cap.ini";
 
+/// 旁路文件（程序顺手存的小文件：缓存 / 记录）的候选位置 ——
+/// **exe 旁优先，`%APPDATA%\MeowZanting` 兜底**（与配置文件同一策略）。
+///
+/// 生命周期约定：程序目录可写就跟着程序走（整个目录能拷 U 盘带走）；
+/// 程序目录只读（装在 Program Files 等）就落到 `%APPDATA%`。
+pub fn 旁路文件候选(名: &str) -> Vec<PathBuf> {
+    let mut v = vec![exe旁().join(名)];
+    v.extend(备用配置路径().map(|p| p.with_file_name(名)));
+    v
+}
+
 /// 缓存文件的候选位置（exe 旁优先，`%APPDATA%` 兜底 —— 与配置一致）
 fn 能力缓存路径们() -> Vec<PathBuf> {
-    let mut v = vec![exe旁().join(能力缓存名)];
-    v.extend(备用配置路径().map(|p| p.with_file_name(能力缓存名)));
-    v
+    旁路文件候选(能力缓存名)
 }
 
 /// 文件指纹（大小 + mtime 秒数）。拿不到元数据就返回 None（那就别用缓存）。
