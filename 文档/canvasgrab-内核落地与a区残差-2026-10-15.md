@@ -1,5 +1,10 @@
 # canvasgrab 内核落地与 a 区残差（2026-10-15）
 
+> **⚡ 更新（同日 13:15）：a 区残差已全案告破！！** 双层差异实锤：① cat 默认的 MMX
+> vfilter 近似链（金标改用 accurate_rnd 语义即消）；② range 常数（7.1 硬编码 vs 9.0.2
+> 参数化，canvasgrab A 区常数已修）。终验：全链逐字节（两段 × 300 帧）。
+> **详见 `文档/a区残差全案告破-2026-10-15.md`。本文的取证资产（§2 全部手段）仍有效。**
+
 > 目标：自写 CUDA combo 滤镜替代 overlay_cuda 版 canvas 链（framesync 不确定是 canvas 唯一死因），
 > 拿到「确定性 + 单下载 + 875+ fps」的 GPU 混合段。**滤镜已落地、能跑、897 fps；逐字节验收
 > 仅剩 a 区一个 ±1 舍入残差待挖。**
@@ -9,11 +14,11 @@
 | 项 | 状态 | 证据 |
 |---|---|---|
 | `vf_canvasgrab` 滤镜（ffmpeg_mui） | ✅ 可构建可运行 | 构建接线与用法见 `D:\ProgramData\ffmpeg_mui\BUILD_NOTES.md` §9 |
-| 独跑速度（6200 帧） | ✅ **897 fps**（史上最快 GPU 链） | B32；对比 OptA 850~868 / canvas 875~878 |
+| 独跑速度（6200 帧） | ✅ **910 fps**（range 修复版） | B57（修复前 897） |
 | 解码基线 | ✅ NVDEC == 软解全滤波**逐字节** | B33（300 帧，两侧各自确定性） |
 | b 区（crop 360×150 + range LUT + pad） | ✅ 300 帧**逐字节** == cat | B32/B34 |
 | 用法正确性 | ✅ canvasgrab == 库存 scale_cuda **逐字节** | B34（证明 kernel 用法与 OptA 一致） |
-| a 区（area 缩放 + range） | ⚠️ **±1 残差**（0.6~10% 像素、随内容） | B32 R1/R2 |
+| a 区（area 缩放 + range） | ✅ **全链逐字节**（accurate_rnd 语义，两段 × 300 帧） | B57（残差告破，见新文档） |
 
 ## 2. a 区残差 —— 取证全记录
 
