@@ -756,6 +756,37 @@ pub fn 属性行对数(
     属性行内(ui, 标签, 值, 范围, 后缀, 小数位, 可关键帧, true, 行提示)
 }
 
+/// **只读参数行**：显示「标签 … 值」但不接受任何修改（用于已定稿锁定的参数）。
+///
+/// 与 [`属性行`] 同一套几何（标签左 26px、值右对齐「数值列」），但：
+/// * 值区无拖拽、无单击编辑、无关键帧菱形；
+/// * 值用「禁用色」显示（锁定感），悬停只弹 tooltip（不画悬停底色）。
+///
+/// 用途：把「已定稿、不开放修改」的参数从"看不见"变成"看得见但锁着"——
+/// 用户能看到引擎实际在用什么（如跳帧抽样步长 k=1）。
+pub fn 属性只读行(ui: &mut egui::Ui, 标签: &str, 值显示: &str, 行提示: &str) {
+    let 宽 = ui.available_width();
+    let (rect, 行响应) = ui.allocate_exact_size(egui::vec2(宽, 属性行高), egui::Sense::hover());
+    if !行提示.is_empty() {
+        行响应.clone().on_hover_text(行提示);
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 26.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        标签,
+        egui::FontId::proportional(12.5),
+        弱文字色(ui),
+    );
+    // 值右对齐到与「属性行（无关键帧）」一致的数值列（right − 8 − 6）
+    ui.painter().text(
+        egui::pos2(rect.right() - 14.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        值显示,
+        egui::FontId::proportional(12.0),
+        禁用文字色(ui),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn 属性行内(
     ui: &mut egui::Ui,

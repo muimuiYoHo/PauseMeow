@@ -337,6 +337,10 @@ pub struct Cfg {
     /// GPU 链 ffmpeg 路径（`ZT_GPUFFMPEG` 环境变量；`None` = 不可用）。
     /// 该 ffmpeg 需带 `canvasgrab` 滤镜（ffmpeg_mui 自编译，见其 BUILD_NOTES §9）。
     pub gpu_ffmpeg: Option<String>,
+    /// **GPU 段位置（2026-10-15）**：`false` = 末尾段（通用稳妥）；`true` = 中后段
+    /// （倒数第二段，抹平「内容慢段」——NVDEC 不挑内容，慢段只拖 CPU）。
+    /// UI「GPU 段位置」= 此开关；CLI 仍可用 `ZT_GPUSEG_IDX` 指定任意段。
+    pub gpu中后段: bool,
 }
 
 impl Default for Cfg {
@@ -378,6 +382,7 @@ impl Default for Cfg {
             分片段数: 0,
             gpu段数: 0,
             gpu_ffmpeg: std::env::var("ZT_GPUFFMPEG").ok(),
+            gpu中后段: false,
         }
     }
 }
@@ -420,6 +425,7 @@ fn 跑段版(
     跳过去块滤波: bool,
     gpu段数: usize,
     gpu_ffmpeg: Option<&str>,
+    gpu中后段: bool,
     diffs: &mut Vec<f32>,
     已分析: &mut Vec<bool>,
     hud: &mut Vec<HudState>,
@@ -441,9 +447,14 @@ fn 跑段版(
     let gpu段数预 = if gpu_ffmpeg.is_some() { gpu段数.min(段数预) } else { 0 };
     // 实验开关（ZT_GPUSEG_IDX=k）：指定第 k 个段用 GPU（默认「最后 gpu段数 段」）。
     // 用途：把 GPU 给「内容最慢段」（测试中段常慢 4~5%），验证位置无关性是否成立。
-    let 指定gpu段 = std::env::var("ZT_GPUSEG_IDX")
-        .ok()
-        .and_then(|s| s.parse::<usize>().ok());
+    // UI「GPU 段位置 = 中后段」（gpu中后段）优先：倒数第二段——实测慢段多在「中后」。
+    let 指定gpu段 = if gpu中后段 && 段数预 >= 3 {
+        Some(段数预 - 2)
+    } else {
+        std::env::var("ZT_GPUSEG_IDX")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+    };
     let 是gpu段预 = |idx: usize| -> bool {
         if gpu_ffmpeg.is_none() {
             false
@@ -875,6 +886,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         有效跳过去块滤波,
                         cfg.gpu段数,
                         cfg.gpu_ffmpeg.as_deref(),
+                        cfg.gpu中后段,
                         &mut diffs,
                         &mut 已分析,
                         &mut hud,

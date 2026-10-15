@@ -435,6 +435,9 @@ pub fn 候选(explicit: &str) -> Vec<String> {
 /// 配置里自定义 ffmpeg 的键
 const 键: &str = "ffmpeg_path";
 
+/// GPU 版 ffmpeg 的配置键（`gpu_ffmpeg_path`）——「GPU 混合」用它。
+const 键GPU: &str = "gpu_ffmpeg_path";
+
 /// 自定义路径的配置文件名
 const 配置名: &str = "zanting-miao.ini";
 
@@ -450,6 +453,20 @@ fn 备用配置路径() -> Option<PathBuf> {
 
 /// 读出记住的自定义路径（没有 / 读失败 / 内容不合法 = 空串）
 pub fn 记住的自定义() -> String {
+    读取键值(键)
+}
+
+/// 读出 GPU 版 ffmpeg 的记忆路径（`gpu_ffmpeg_path` 键；缺省 = 空串）。
+///
+/// GPU 混合用（带 canvasgrab 的 ffmpeg_mui）。与主 ffmpeg 分开存——两者独立升级。
+/// ⚠️ 键不会与 [`键`] 撞：`strip_prefix` 是前缀匹配，`"gpu_ffmpeg_path"` 不以
+/// `"ffmpeg_path"` 开头。
+pub fn 记住的GPU路径() -> String {
+    读取键值(键GPU)
+}
+
+/// 从配置候选位置（exe 旁优先、`%APPDATA%` 兜底）里读一个键的值。
+fn 读取键值(键名: &str) -> String {
     let mut 目标们 = vec![配置路径()];
     目标们.extend(备用配置路径());
     for p in 目标们 {
@@ -458,7 +475,7 @@ pub fn 记住的自定义() -> String {
         };
         for 行 in s.lines() {
             let 行 = 行.trim();
-            if let Some(v) = 行.strip_prefix(键) {
+            if let Some(v) = 行.strip_prefix(键名) {
                 let v = v.trim_start().trim_start_matches(['=', ':']).trim();
                 let v = v.trim_matches('"');
                 if !v.is_empty() {

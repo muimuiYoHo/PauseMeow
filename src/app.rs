@@ -139,12 +139,20 @@ pub struct App {
     cpu线程: usize,
     /// 第 2 遍（NCC）工作池线程数（0 = 关，默认 hw::默认池()）
     工作池: usize,
-    /// **并行分段数**（段版）：0 = 关 / 2/4/6/8 = 拆段数（**默认 4**）
+    /// **并行分段数**（段版）：0 = 关 / 2/3/4/6/8 = 拆段数（**默认 4**）
     ///
-    /// 段版把单管道拆成 N 段（每段一个 ffmpeg）并行扫描 —— 4 段实测 1.28×，
+    /// 段版把单管道拆成 N 段（每段一个 ffmpeg）并行扫描 —— 3 段实测最快（10.28s），
     /// 输出与单管道逐字节等价，任一段失败自动回退单管道。结构性依赖：
     /// CPU 解码（合并链路径）+ HUD + 池化（工作池 ≥2）—— 见 [`段版可用`]。
     分段数: usize,
+    /// **GPU 混合**（段版内一段走 NVDEC + canvasgrab）—— 2026-10-15 落地，默认关。
+    /// 需 GPU 版 ffmpeg（见 [`App::gpu_ffmpeg`]）；结构性依赖同段版。
+    gpu混合: bool,
+    /// GPU 段位置：0 = 末尾段（通用稳妥）/ 1 = 中后段（倒数第二段，抹平内容慢段）。
+    gpu段位置: usize,
+    /// GPU 版 ffmpeg 路径（启动时探测一次：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path`；
+    /// 无效 = `None`，UI 行置灰并解释）。
+    gpu_ffmpeg: Option<String>,
     /// 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值 → 少量漏删，绝不误删）
     跳过去块滤波: bool,
     /// NCC 计算硬件下标（0 = CPU〔内部自动 AVX2〕/ 1 = CUDA〔预留，未启用〕）
@@ -335,7 +343,10 @@ impl App {
             // 用户口径：默认 = 逻辑线程 − 4
             cpu线程: engine::hw::默认线程(),
             工作池: engine::hw::默认池(), // SIMD 后实测无收益，默认关（UI 可开）
-            分段数: 4, // 段版默认 4 段（用户定，2026-10-13）：1.28×，失败自动回退
+            分段数: 4, // 段版默认 4 段（2026-10-15 实测 3 段更快，默认暂不变）
+            gpu混合: false, // GPU 混合（需 GPU 版 ffmpeg，默认关）
+            gpu段位置: 0,   // 0 = 末尾段
+            gpu_ffmpeg: 探测gpu_ffmpeg(),
             跳过去块滤波: true,
             流水线: true,
             ncc硬件: 0,
@@ -436,10 +447,10 @@ impl App {
             // 段版（多段合并链）：UI 的「并行分段数」= 0（关）/ 2 / 4 / 6 / 8。
             // 引擎侧条件不满足（HUD 关 / 池关 / 非 CPU 解码）时会自己留痕不启用。
             分片段数: self.分段数,
-            // GPU 混合（ffmpeg_mui + canvasgrab）目前只有 CLI（`--gpu-seg`）
-            // 与 `ZT_GPUFFMPEG` 环境变量 —— UI 档位后续再暴露。
-            gpu段数: 0,
-            gpu_ffmpeg: std::env::var("ZT_GPUFFMPEG").ok(),
+            // GPU 混合（ffmpeg_mui + canvasgrab）：2026-10-15 从 CLI 上到 UI 性能组。
+            gpu段数: if self.gpu混合 { 1 } else { 0 },
+            gpu中后段: self.gpu段位置 == 1,
+            gpu_ffmpeg: self.gpu_ffmpeg.clone(),
         }
     }
 
@@ -1146,10 +1157,13 @@ impl App {
                 //   ④ 行悬停整行微亮
                 // ══════════════════════════════════════════════════
 
-                // ── 组 0：性能（分析硬件）──
+                // ── 组 0：性能（分析管线）──
                 //
-                // 放在「检测暂停」**上面**：先定"用谁算"，再调"怎么判"。
-                // 只有一行（分析硬件），但它是整套流程的第一道开关。
+                // ⚠️ 行序 = 真实分析管线的顺序（2026-10-15 重排，用户要求「设置项
+                //    反映工作流程」）：① 硬件（解码 → 计算缩放，含 CUDA 联动）
+                //    ② 解码微调（线程 → 跳过块滤波）③ 扫描组织（分段数 → GPU 混合
+                //    → GPU 段位置）④ 采样（跳帧间隔）⑤ 段内池化（工作池 → NCC 硬件）
+                //    ⑥（历史）两遍流水线。从上往下读 = 数据从解码到判定的流经顺序。
                 let (切0, 重0) = crate::theme::属性组头(
                     ui,
                     T::参数_性能分组,
@@ -1164,6 +1178,8 @@ impl App {
                     self.cpu线程 = engine::hw::默认线程();
                     self.工作池 = engine::hw::默认池();
                     self.分段数 = 4;
+                    self.gpu混合 = false;
+                    self.gpu段位置 = 0;
                     self.跳过去块滤波 = true;
                     self.流水线 = true;
                     self.ncc硬件 = 0;
@@ -1279,30 +1295,28 @@ impl App {
                         }
                     }
 
-                    // ── 工作池线程：0 = 关，2~上限 = 第 2 遍 NCC 的并行度 ──
-                    //    NCC 是整条链最重且单线程的一段，默认开着（实测 1.25~1.34×）。
-                    {
-                        let 上限 = engine::hw::全部线程();
-                        let mut v = self.工作池.min(上限) as f32;
-                        if crate::theme::属性行(
-                            ui,
-                            T::参数_工作池行,
-                            &mut v,
-                            0.0..=上限 as f32,
-                            "",
-                            0,
-                            true,
-                            &T::参数_工作池_提示(engine::hw::默认池(), engine::hw::逻辑线程数()),
-                        ) {
-                            self.工作池 = (v.round() as usize).clamp(0, 上限);
-                            self.selftest.mark("工作池线程", &self.工作池.to_string());
-                        }
+                    // ── 跳过去块滤波：解码提速 9.5%，代价是约 0.6% 的帧判定翻转 ──
+                    //
+                    // 2026-10-15 上移至此（管线序：解码微调紧跟解码硬件；原在组尾）。
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        T::参数_跳过去块滤波行,
+                        &[T::通用_开, T::通用_关],
+                        if self.跳过去块滤波 { 0 } else { 1 },
+                        T::说明_跳过去块滤波,
+                        false,
+                    ) {
+                        self.跳过去块滤波 = i == 0;
+                        self.selftest.mark(
+                            "跳过去块滤波",
+                            if self.跳过去块滤波 { "开" } else { "关" },
+                        );
                     }
 
-                    // ── 并行分段数：关 / 2 / 4 / 6 / 8 —— 段版（多段合并链）──
+                    // ── 并行分段数：关 / 2 / 3 / 4 / 6 / 8 —— 段版（多段合并链）──
                     //
                     // 段版 = 把单管道拆成 N 段（每段一个 ffmpeg）并行扫描：
-                    // 4 段实测 1.28×（输出与单管道逐字节等价，任一段失败自动回退）。
+                    // 3 段实测最快（10.28s；输出与单管道逐字节等价，任一段失败自动回退）。
                     // 结构性依赖：CPU 解码（合并链路径）+ HUD + 池化 —— 不满足就
                     // 整行置灰 + 浮层解释原因，且显示**实际生效值**（关）。
                     {
@@ -1317,7 +1331,7 @@ impl App {
                             T::参数_分段数_值
                                 .iter()
                                 .position(|&n| n == self.分段数)
-                                .unwrap_or(2) // 值不在表内 → 显示「4 段」档
+                                .unwrap_or(3) // 值不在表内 → 显示「4 段」档（新表下标 3）
                         } else {
                             0 // 显示实际生效值：关
                         };
@@ -1336,30 +1350,111 @@ impl App {
                         }
                     }
 
-                    // ── 两遍流水线：帧差与 HUD 重叠运行 ──
+                    // ── GPU 混合：一段交给显卡（NVDEC + canvasgrab）—— 2026-10-15 落地 ──
                     //
-                    // ⚠️ **不是想开就能开** —— 合并链（默认开）已把两遍并成一遍，
-                    // 没有可重叠的对象；HUD 关着也没有第 2 遍（见 `流水线可用`）。
-                    // 不满足就整行置灰 + 浮层解释原因，且显示**实际生效值**（关）——
-                    // 别让用户以为设了没生效。引擎侧也有一层兜底 + 留痕（CLI 用）。
-                    let 流水线卡因 = 流水线可用(self.use_hud, self.冻结解码 == 0);
-                    let 流水线浮层 = match 流水线卡因 {
-                        Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_流水线),
-                        None => T::说明_流水线.to_owned(),
-                    };
-                    if let Some(i) = crate::theme::属性开关(
-                        ui,
-                        T::参数_流水线行,
-                        &[T::通用_开, T::通用_关],
-                        if self.流水线 && 流水线卡因.is_none() { 0 } else { 1 },
-                        &流水线浮层,
-                        流水线卡因.is_some(),
-                    ) {
-                        self.流水线 = i == 0;
-                        self.selftest.mark(
-                            "两遍流水线",
-                            if self.流水线 { "开" } else { "关" },
+                    // 实测（通用-1，3C+1G）8.9s / 3182 帧/秒（比纯 CPU 快 ~0.9s），
+                    // 输出逐字节等价（B59 全片 md5）。依赖：段版可用 + GPU 版 ffmpeg。
+                    {
+                        let 卡因 = gpu混合可用(
+                            self.use_hud,
+                            self.工作池,
+                            self.冻结解码 == 0,
+                            self.gpu_ffmpeg.is_some(),
                         );
+                        let 浮层 = match 卡因 {
+                            Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_GPU混合),
+                            None => T::说明_GPU混合.to_owned(),
+                        };
+                        if let Some(i) = crate::theme::属性开关(
+                            ui,
+                            T::参数_GPU混合行,
+                            &[T::通用_开, T::通用_关],
+                            if self.gpu混合 && 卡因.is_none() { 0 } else { 1 },
+                            &浮层,
+                            卡因.is_some(),
+                        ) {
+                            self.gpu混合 = i == 0;
+                            self.selftest
+                                .mark("GPU混合", if self.gpu混合 { "开" } else { "关" });
+                        }
+                    }
+
+                    // ── GPU 段位置：末尾段（通用）/ 中后段（抹平内容慢段，实测更快）──
+                    {
+                        let 混合卡因 = gpu混合可用(
+                            self.use_hud,
+                            self.工作池,
+                            self.冻结解码 == 0,
+                            self.gpu_ffmpeg.is_some(),
+                        );
+                        let 卡因 = if 混合卡因.is_some() {
+                            混合卡因
+                        } else if !self.gpu混合 {
+                            Some(T::GPU段位置_禁用于_混合关)
+                        } else {
+                            None
+                        };
+                        let 浮层 = match 卡因 {
+                            Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_GPU段位置),
+                            None => T::说明_GPU段位置.to_owned(),
+                        };
+                        if let Some(i) = crate::theme::属性开关(
+                            ui,
+                            T::参数_GPU段位置行,
+                            &["末尾段", "中后段"],
+                            if self.gpu段位置 == 1 && 卡因.is_none() { 1 } else { 0 },
+                            &浮层,
+                            卡因.is_some(),
+                        ) {
+                            self.gpu段位置 = i;
+                            self.selftest.mark(
+                                "GPU段位置",
+                                if i == 1 { "中后段" } else { "末尾段" },
+                            );
+                        }
+                    }
+
+                    // ── 跳帧间隔（0~3，0 = 不跳）—— 2026-10-15 从「判据」组移入 ──
+                    {
+                        let mut v = self.skip as f32;
+                        if crate::theme::属性行(
+                            ui,
+                            T::参数_跳帧,
+                            &mut v,
+                            0.0..=3.0,
+                            "",
+                            0,
+                            true,
+                            T::说明_跳帧,
+                        ) {
+                            self.skip = v.round() as usize;
+                            self.selftest.mark("属性行拖拽改值", "跳帧间隔");
+                        }
+                    }
+
+                    // ── 抽样步长 k：已定稿锁定 —— 只读展示（2026-10-15 用户要求）──
+                    //
+                    // 与「跳帧判据」一同定稿（2026-10-11）：显示实际值、不允许改。
+                    crate::theme::属性只读行(ui, T::参数_跳帧K行, "1", T::说明_跳帧K);
+
+                    // ── 工作池线程：0 = 关，2~上限 = 第 2 遍 NCC 的并行度 ──
+                    //    NCC 是整条链最重且单线程的一段，默认开着（实测 1.25~1.34×）。
+                    {
+                        let 上限 = engine::hw::全部线程();
+                        let mut v = self.工作池.min(上限) as f32;
+                        if crate::theme::属性行(
+                            ui,
+                            T::参数_工作池行,
+                            &mut v,
+                            0.0..=上限 as f32,
+                            "",
+                            0,
+                            true,
+                            &T::参数_工作池_提示(engine::hw::默认池(), engine::hw::逻辑线程数()),
+                        ) {
+                            self.工作池 = (v.round() as usize).clamp(0, 上限);
+                            self.selftest.mark("工作池线程", &self.工作池.to_string());
+                        }
                     }
 
                     // ── NCC 计算硬件：CPU（AVX2 自动分派）/ CUDA（预留，未启用）──
@@ -1389,19 +1484,30 @@ impl App {
                         }
                     }
 
-                    // ── 跳过去块滤波：解码提速 9.5%，代价是约 0.6% 的帧判定翻转 ──
+                    // ── 两遍流水线：帧差与 HUD 重叠运行（历史机制，合并链下已无意义）──
+                    //
+                    // ⚠️ **不是想开就能开** —— 合并链（默认开）已把两遍并成一遍，
+                    // 没有可重叠的对象；HUD 关着也没有第 2 遍（见 `流水线可用`）。
+                    // 不满足就整行置灰 + 浮层解释原因，且显示**实际生效值**（关）——
+                    // 别让用户以为设了没生效。引擎侧也有一层兜底 + 留痕（CLI 用）。
+                    // 2026-10-15 管线重排：置底（它不在主路径上）。
+                    let 流水线卡因 = 流水线可用(self.use_hud, self.冻结解码 == 0);
+                    let 流水线浮层 = match 流水线卡因 {
+                        Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_流水线),
+                        None => T::说明_流水线.to_owned(),
+                    };
                     if let Some(i) = crate::theme::属性开关(
                         ui,
-                        T::参数_跳过去块滤波行,
+                        T::参数_流水线行,
                         &[T::通用_开, T::通用_关],
-                        if self.跳过去块滤波 { 0 } else { 1 },
-                        T::说明_跳过去块滤波,
-                        false,
+                        if self.流水线 && 流水线卡因.is_none() { 0 } else { 1 },
+                        &流水线浮层,
+                        流水线卡因.is_some(),
                     ) {
-                        self.跳过去块滤波 = i == 0;
+                        self.流水线 = i == 0;
                         self.selftest.mark(
-                            "跳过去块滤波",
-                            if self.跳过去块滤波 { "开" } else { "关" },
+                            "两遍流水线",
+                            if self.流水线 { "开" } else { "关" },
                         );
                     }
                 }
@@ -1500,31 +1606,19 @@ impl App {
                         self.selftest.mark("属性面板参数行", "判定方式切换");
                     }
 
-                    // ── 跳帧间隔（0~3，0 = 不跳）──
-                    {
-                        let mut v = self.skip as f32;
-                        if crate::theme::属性行(
-                            ui,
-                            T::参数_跳帧,
-                            &mut v,
-                            0.0..=3.0,
-                            "",
-                            0,
-                            true,
-                            T::说明_跳帧,
-                        ) {
-                            self.skip = v.round() as usize;
-                            self.selftest.mark("属性行拖拽改值", "跳帧间隔");
-                        }
-                    }
+                    // ── 跳帧间隔已移入「分析性能」组（2026-10-15 按工作流重排）──
+                    //
+                    // 「跳帧间隔」（可改）与「抽样步长 k」（只读展示）现在都在性能组；
+                    // 本组只留「判定方式」（逐帧/分段）这个真正的判据开关。
 
-                    // ── 判据与抽样步长**不开放修改**（2026-10-11 定稿）──
+                    // ── 判据与抽样步长**不开放修改**（2026-10-11 定稿；2026-10-15 起
+                    //    「抽样步长 k」在性能组以**只读行**展示：看得见、改不了）──
                     //
                     // · 判据固定「帧状态」：同窗口下比旧的「定长」少算 13% 帧、漏删少 24%。
                     // · 步长固定 k=1（窗口内逐帧）：k>1 只省 1~4% 实算帧，却开始出误删
                     //   —— 而 P0 的底线是**误删必须为 0**。
                     // 两者仍留在 `Cfg` 里，供 `--bench --rule 0|1 --k N` 做同机 A/B 复现。
-                    // 上面「跳帧间隔」那一行仍然是可改的（0~3）。
+                    // 「跳帧间隔」仍是可改的（0~3）—— 已移到上面的「分析性能」组。
                     self.selftest.mark("属性面板参数行", "判据组（判据/k 已定稿隐藏）");
                 }
 
@@ -3293,6 +3387,48 @@ fn 段版可用(依据hud: bool, 工作池: usize, 解码是cpu: bool) -> Option
     }
 }
 
+/// 「GPU 混合」的**可用性** —— 纯函数，便于单测。
+///
+/// = [`段版可用`]（同三条结构性依赖）+ 额外一条：**GPU 版 ffmpeg 就绪**。
+/// （GPU 混合是段版的增强——把其中一段换成 NVDEC + canvasgrab 链。）
+fn gpu混合可用(
+    依据hud: bool,
+    工作池: usize,
+    解码是cpu: bool,
+    gpu_ffmpeg就绪: bool,
+) -> Option<&'static str> {
+    if let Some(因) = 段版可用(依据hud, 工作池, 解码是cpu) {
+        return Some(因);
+    }
+    if !gpu_ffmpeg就绪 {
+        return Some(T::GPU混合_禁用于_无ffmpeg);
+    }
+    None
+}
+
+/// 探测 GPU 版 ffmpeg（供「GPU 混合」用；启动时一次）。
+///
+/// 优先级：`ZT_GPUFFMPEG` 环境变量 → `zanting-miao.ini` 的 `gpu_ffmpeg_path` 键。
+/// 返回前**检查文件存在**——不存在当没配（UI 行置灰并解释）。
+fn 探测gpu_ffmpeg() -> Option<String> {
+    let 候选 = std::env::var("ZT_GPUFFMPEG")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| {
+            let p = engine::ffmpeg_setup::记住的GPU路径();
+            if p.trim().is_empty() {
+                None
+            } else {
+                Some(p)
+            }
+        })?;
+    if std::path::Path::new(&候选).is_file() {
+        Some(候选)
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod 联动测试 {
     use super::联动硬件;
@@ -3393,5 +3529,40 @@ mod 段数测试 {
         assert!(段版可用(true, 1, true).is_some(), "池=1 必须禁");
         assert!(段版可用(true, 0, true).is_none(), "池=0（自动）放行");
         assert!(段版可用(true, 4, true).is_none(), "池=4 放行");
+    }
+}
+
+#[cfg(test)]
+mod gpu混合测试 {
+    use super::gpu混合可用;
+
+    /// 段版条件全满足 + GPU 版 ffmpeg 就绪 → 放行。
+    #[test]
+    fn 就绪放行() {
+        assert!(gpu混合可用(true, 0, true, true).is_none());
+    }
+
+    /// GPU 版 ffmpeg 缺失 ⇒ 拦住（文案要说清怎么补）。
+    #[test]
+    fn 无ffmpeg就禁() {
+        let 因 = gpu混合可用(true, 0, true, false).unwrap();
+        assert!(因.contains("ffmpeg"), "应报 ffmpeg 原因，实际：{因}");
+    }
+
+    /// 段版的三条前置条件逐条传导（GPU 就绪也救不了）。
+    #[test]
+    fn 段版前置传导() {
+        assert!(
+            gpu混合可用(true, 0, false, true).is_some(),
+            "非 CPU 解码必须禁"
+        );
+        assert!(
+            gpu混合可用(false, 0, true, true).is_some(),
+            "HUD 关必须禁"
+        );
+        assert!(
+            gpu混合可用(true, 1, true, true).is_some(),
+            "池=1（关）必须禁"
+        );
     }
 }
