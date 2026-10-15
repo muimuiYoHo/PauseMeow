@@ -1157,9 +1157,9 @@ pub enum 下载消息 {
     失败(String),
 }
 
-/// GPU 版 ffmpeg（ffmpeg_mui）下载线程 → UI 的进度消息
+/// ffmpeg_mui 下载线程 → UI 的进度消息
 #[derive(Debug)]
-pub enum GPU下载消息 {
+pub enum MUI下载消息 {
     进度(u64, u64),
     完成(std::path::PathBuf),
     失败(String),
@@ -1298,19 +1298,19 @@ pub const 参数_GPU混合行: &str = "GPU 混合";
 pub const 说明_GPU混合: &str = "\
 把一段扫描交给显卡（NVDEC 解码 + canvasgrab 单下载链）：~970 帧/秒且不挑内容
 
-· 前提：GPU 版 ffmpeg（ffmpeg_mui，含 canvasgrab 滤镜）——
+· 前提：ffmpeg_mui（自编译 GPU 版，含 canvasgrab 滤镜）——
   没装时点「开」会自动从云端下载（约 13MB，放进「喵干活的依赖」文件夹）
-  （高级：也可自己把 ffmpeg_mui.exe 放进去，或 ini 里用 gpu_ffmpeg_path=… 指定）
+  （高级：也可自己把 ffmpeg_mui.exe 放进去，或 ini 里用 ffmpeg_mui_path=… 指定）
 · 实测（3 段 CPU + 1 段 GPU）：8.9 秒 / 3182 帧/秒 —— 比纯 CPU 快约 0.9 秒
 · 混合时全链自动统一：禁「跳过去块滤波」+ 精度语义对齐（跨段像素基线一致）
 · 输出与纯 CPU 逐字节等价（全片 28425 帧 md5 验证 · 2026-10-15）
 
-需要：CPU 解码 + HUD 判断 + 工作池（≥2）+ GPU 版 ffmpeg
+需要：CPU 解码 + HUD 判断 + 工作池（≥2）+ ffmpeg_mui
 ";
 
-/// GPU 混合被禁：未找到 GPU 版 ffmpeg
+/// GPU 混合被禁：未找到 ffmpeg_mui
 pub const GPU混合_禁用于_无ffmpeg: &str =
-    "未找到 GPU 版 ffmpeg（ffmpeg_mui）—— 打开「GPU 混合」会自动从云端下载（约 13MB）";
+    "未找到 ffmpeg_mui —— 打开「GPU 混合」会自动从云端下载（约 13MB）";
 
 /// 「GPU 段位置」行
 pub const 参数_GPU段位置行: &str = "GPU 段位置";

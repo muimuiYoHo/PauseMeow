@@ -328,15 +328,15 @@ pub struct Cfg {
     /// 目前只有 CLI（`--seg`），不进 UI。
     pub 分片段数: usize,
     /// **GPU 混合（2026-10-15）**：末尾 N 段改用 GPU 链（`ffmpeg_mui` + `canvasgrab`）。
-    /// `0` = 关（默认）。GPU ffmpeg 路径来自环境变量 `ZT_GPUFFMPEG`——未设 = 不可用
+    /// `0` = 关（默认）。GPU ffmpeg 路径来自环境变量 `ZT_FFMPEG_MUI`——未设 = 不可用
     /// （回退全 CPU，留痕）。启用时会话**全链像素基线统一为非 skip_lf**（NVDEC 无法
     /// `skip_loop_filter`；NVDEC == 软解全滤波已全片逐帧验证）。CLI 实测（全片级）：
     /// 「3C+1G」9.1~9.3s vs 「4C+SL」9.8~10.0s（-0.7s；基线统一的 CPU 代价 ~9% 已被
     /// GPU 段的吞吐收益抵消）。
     pub gpu段数: usize,
-    /// GPU 链 ffmpeg 路径（`ZT_GPUFFMPEG` 环境变量；`None` = 不可用）。
+    /// GPU 链 ffmpeg 路径（`ZT_FFMPEG_MUI` 环境变量；`None` = 不可用）。
     /// 该 ffmpeg 需带 `canvasgrab` 滤镜（ffmpeg_mui 自编译，见其 BUILD_NOTES §9）。
-    pub gpu_ffmpeg: Option<String>,
+    pub ffmpeg_mui: Option<String>,
     /// **GPU 段位置（2026-10-15）**：`false` = 末尾段（通用稳妥）；`true` = 中后段
     /// （倒数第二段，抹平「内容慢段」——NVDEC 不挑内容，慢段只拖 CPU）。
     /// UI「GPU 段位置」= 此开关；CLI 仍可用 `ZT_GPUSEG_IDX` 指定任意段。
@@ -381,7 +381,7 @@ impl Default for Cfg {
             工作池: hw::默认池(),
             分片段数: 0,
             gpu段数: 0,
-            gpu_ffmpeg: ffmpeg_setup::找一个能用的GPU(),
+            ffmpeg_mui: ffmpeg_setup::找一个能用的mui(),
             gpu中后段: false,
         }
     }
@@ -424,7 +424,7 @@ fn 跑段版(
     cpu线程: usize,
     跳过去块滤波: bool,
     gpu段数: usize,
-    gpu_ffmpeg: Option<&str>,
+    ffmpeg_mui: Option<&str>,
     gpu中后段: bool,
     diffs: &mut Vec<f32>,
     已分析: &mut Vec<bool>,
@@ -444,7 +444,7 @@ fn 跑段版(
     // 按权重把更多帧分给 GPU 段——「引擎速度修正」（结构性），不是内容拟合
     // （与 B28 否决的内容加权再平衡不同）。权重全 1 时与原等分公式逐位一致。
     // ZT_GPUSEG_WEIGHT 可覆盖（实验用；默认 1.17 ≈ 含启动差的速度比）。
-    let gpu段数预 = if gpu_ffmpeg.is_some() { gpu段数.min(段数预) } else { 0 };
+    let gpu段数预 = if ffmpeg_mui.is_some() { gpu段数.min(段数预) } else { 0 };
     // 实验开关（ZT_GPUSEG_IDX=k）：指定第 k 个段用 GPU（默认「最后 gpu段数 段」）。
     // 用途：把 GPU 给「内容最慢段」（测试中段常慢 4~5%），验证位置无关性是否成立。
     // UI「GPU 段位置 = 中后段」（gpu中后段）优先：倒数第二段——实测慢段多在「中后」。
@@ -456,7 +456,7 @@ fn 跑段版(
             .and_then(|s| s.parse::<usize>().ok())
     };
     let 是gpu段预 = |idx: usize| -> bool {
-        if gpu_ffmpeg.is_none() {
+        if ffmpeg_mui.is_none() {
             false
         } else if let Some(k) = 指定gpu段 {
             idx == k
@@ -498,7 +498,7 @@ fn 跑段版(
     // · 4 段时 32×2/4 = 16 线程/段（= 生产实测最优）；8 段时 8 线程/段（+5.8%）
     // · GPU 混合（2026-10-15）：超订按 **CPU 段数** 分摊（B63：3C+1G 时
     //   21T 优于 16T，64/3=21 = 「3 个 CPU 段摊全局 2× 超订」）。
-    let gpu段数实 = if gpu_ffmpeg.is_some() { gpu段数.min(段数) } else { 0 };
+    let gpu段数实 = if ffmpeg_mui.is_some() { gpu段数.min(段数) } else { 0 };
     let cpu段数 = 段数.saturating_sub(gpu段数实).max(1);
     let 每段线程 = (cpu线程 * 2 / cpu段数).max(2);
     let 每段池 = (每段线程 / 2).clamp(2, 4);
@@ -530,12 +530,12 @@ fn 跑段版(
             // canvasgrab、解码走 NVDEC。输出与 CPU 段逐字节同构（400×375 gray 流，
             // B59 全片逐帧验证），Rust 侧读循环/本地计算一视同仁。
             let 用gpu = if let Some(k) = 指定gpu段 {
-                idx == k && gpu_ffmpeg.is_some()
+                idx == k && ffmpeg_mui.is_some()
             } else {
                 gpu段数实 > 0 && idx >= 段数 - gpu段数实
             };
             let (段ffmpeg, 段vf): (&str, &str) = if 用gpu {
-                (gpu_ffmpeg.unwrap_or(ffmpeg), "canvasgrab")
+                (ffmpeg_mui.unwrap_or(ffmpeg), "canvasgrab")
             } else {
                 (ffmpeg, decode::VF_合并)
             };
@@ -704,18 +704,18 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 硬件方案.备注.as_deref(),
             ),
         );
-        // ── GPU 混合会话（`--gpu-seg` + GPU 版 ffmpeg 就绪）：像素基线统一为非 skip_lf ──
+        // ── GPU 混合会话（`--gpu-seg` + ffmpeg_mui 就绪）：像素基线统一为非 skip_lf ──
         //
         // NVDEC 无法 skip_loop_filter（硬解必经 deblock）；若 CPU 段带 skip_lf 而
         // GPU 段不带，两类段的像素基线不一致，会干扰段间锚对齐与边界帧差。统一到
         // 「非 skip_lf」= 与 NVDEC 一致（NVDEC == 软解全滤波：B33/B59 全片逐帧已验证）。
         // 代价：CPU 解码慢 ~9%（B62：10.16→10.74 系）；收益：GPU 段吞吐（B60：净 -0.7s）。
-        let 混合启用 = cfg.gpu段数 > 0 && cfg.gpu_ffmpeg.is_some();
+        let 混合启用 = cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_some();
         let 有效跳过去块滤波 = cfg.跳过去块滤波 && !混合启用;
-        if cfg.gpu段数 > 0 && cfg.gpu_ffmpeg.is_none() {
+        if cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_none() {
             push_log(
                 &sh,
-                "GPU 混合：设了 --gpu-seg 但没找到 GPU 版 ffmpeg（ffmpeg_mui）——本会话按全 CPU 跑"
+                "GPU 混合：设了 --gpu-seg 但没找到 ffmpeg_mui ——本会话按全 CPU 跑"
                     .to_string(),
             );
         }
@@ -885,7 +885,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         cfg.cpu线程,
                         有效跳过去块滤波,
                         cfg.gpu段数,
-                        cfg.gpu_ffmpeg.as_deref(),
+                        cfg.ffmpeg_mui.as_deref(),
                         cfg.gpu中后段,
                         &mut diffs,
                         &mut 已分析,

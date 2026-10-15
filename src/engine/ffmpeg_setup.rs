@@ -455,8 +455,12 @@ pub fn 候选(explicit: &str) -> Vec<String> {
 /// 配置里自定义 ffmpeg 的键
 const 键: &str = "ffmpeg_path";
 
-/// GPU 版 ffmpeg 的配置键（`gpu_ffmpeg_path`）——「GPU 混合」用它。
-const 键GPU: &str = "gpu_ffmpeg_path";
+/// ffmpeg_mui 的配置键（`ffmpeg_mui_path`）——「GPU 混合」用它。
+const 键MUI: &str = "ffmpeg_mui_path";
+
+/// ffmpeg_mui 配置键的**旧名**（2026-10-15 由 `gpu_ffmpeg_path` 改名）——
+/// 读取时兼容兜底，老用户的 ini 不用改。
+const 键MUI旧: &str = "gpu_ffmpeg_path";
 
 /// 自定义路径的配置文件名
 const 配置名: &str = "zanting-miao.ini";
@@ -488,13 +492,20 @@ pub fn 记住的自定义() -> String {
     读取键值(键)
 }
 
-/// 读出 GPU 版 ffmpeg 的记忆路径（`gpu_ffmpeg_path` 键；缺省 = 空串）。
+/// 读出 ffmpeg_mui 的记忆路径（`ffmpeg_mui_path` 键，缺省 = 空串）。
 ///
+/// 兼容旧键 `gpu_ffmpeg_path`（2026-10-15 改名）：新键优先，空则回退旧键——
+/// 老用户的 ini 不用动。
 /// GPU 混合用（带 canvasgrab 的 ffmpeg_mui）。与主 ffmpeg 分开存——两者独立升级。
-/// ⚠️ 键不会与 [`键`] 撞：`strip_prefix` 是前缀匹配，`"gpu_ffmpeg_path"` 不以
-/// `"ffmpeg_path"` 开头。
-pub fn 记住的GPU路径() -> String {
-    读取键值(键GPU)
+/// ⚠️ 键不会与 [`键`] 撞：`strip_prefix` 是前缀匹配，`"ffmpeg_mui_path"` 不以
+/// `"ffmpeg_path"` 开头（`ffmpeg_` 后面是 `mui` 不是 `path`）。
+pub fn 记住的mui路径() -> String {
+    let 新 = 读取键值(键MUI);
+    if !新.is_empty() {
+        新
+    } else {
+        读取键值(键MUI旧)
+    }
 }
 
 /// 从配置候选位置（收纳目录 → exe 旁旧位 → `%APPDATA%` 兜底）里读一个键的值。
@@ -640,38 +651,38 @@ pub fn 迁移旧位文件() {
 //   · 兜底 = 单文件直链（尝试性 Range 续传；服务端不支持就全量重下）
 // 「exe 旁边只留一个」：落盘前删旧文件再原子改名；断点缓存保留供续传。
 
-/// GPU 版 ffmpeg 的直链源（单文件兜底通道；分片源见 [`mui规格`]）
-pub const GPU源: &str =
+/// ffmpeg_mui 的直链源（单文件兜底通道；分片源见 [`mui规格`]）
+pub const MUI直链源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/ffmpeg_mui.exe";
 
-/// GPU 版 ffmpeg 的 SHA256（强校验——防 CDN 劫持/传输损坏，不过关直接丢弃）
-pub const GPU_SHA256: &str =
+/// ffmpeg_mui 的 SHA256（强校验——防 CDN 劫持/传输损坏，不过关直接丢弃）
+pub const MUI_SHA256: &str =
     "660bdfc15921f4abdc55ebd792770d5ad6b362d417a278471a153f79d9f628c1";
 
-/// GPU 版 ffmpeg 的字节数（Content-Length 预检 + 完整性校验）
-pub const GPU大小: u64 = 13_675_520;
+/// ffmpeg_mui 的字节数（Content-Length 预检 + 完整性校验）
+pub const MUI大小: u64 = 13_675_520;
 
-/// GPU 版分片数（13_675_520 = 8 × 1_709_440，整除）
-pub const GPU分片数: usize = 8;
-/// GPU 版每片字节数
-pub const GPU分片大小: u64 = 1_709_440;
-/// GPU 版分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN`）
-pub const GPU分片源: &str =
+/// ffmpeg_mui 分片数（13_675_520 = 8 × 1_709_440，整除）
+pub const MUI分片数: usize = 8;
+/// ffmpeg_mui 每片字节数
+pub const MUI分片大小: u64 = 1_709_440;
+/// ffmpeg_mui 分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN`）
+pub const MUI分片源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/parts/";
 /// 源列表（供 [`mui规格`] 引用；单源可扩双源）
-const MUI源列表: &[&str] = &[GPU分片源];
+const MUI源列表: &[&str] = &[MUI分片源];
 
-/// GPU 版 ffmpeg 的落盘位置（收纳目录里，见 [`依赖目录`]）
-pub fn GPU目标路径() -> PathBuf {
+/// ffmpeg_mui 的落盘位置（收纳目录里，见 [`依赖目录`]）
+pub fn mui目标路径() -> PathBuf {
     依赖目录().join("ffmpeg_mui.exe")
 }
 
-/// 下载 GPU 版 ffmpeg 到收纳目录。阻塞式 —— 请在后台线程里调用。
+/// 下载 ffmpeg_mui 到收纳目录。阻塞式 —— 请在后台线程里调用。
 ///
 /// 双通道：① 分片（8 片，**片级断点续传**）；② 直链兜底（**尝试性 Range 续传**）。
 /// 两条路都带 SHA256 强校验；成功落盘时清掉另一通道的残留（「只留一个」）。
-pub fn 下载GPU(报进度: 进度回调) -> Result<PathBuf, String> {
-    let 目标 = GPU目标路径();
+pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
+    let 目标 = mui目标路径();
     let mut 错误集: Vec<String> = Vec::new();
 
     // ① 主通道：分片（可断点续传、4 线程并行）
@@ -688,7 +699,7 @@ pub fn 下载GPU(报进度: 进度回调) -> Result<PathBuf, String> {
     }
 
     // ② 兜底：单文件直链
-    match 直链下载(&目标, GPU源, GPU大小, GPU_SHA256, 报进度) {
+    match 直链下载(&目标, MUI直链源, MUI大小, MUI_SHA256, 报进度) {
         Ok(()) => {
             // 目标已就位，分片缓存用不上了，清掉防堆积
             let 分片缓存目录 = 依赖目录().join(MUI缓存名);
@@ -828,17 +839,21 @@ fn 直链下载(
     Ok(())
 }
 
-/// 解析 GPU 版 ffmpeg 的可用路径：
-/// `ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → 收纳目录（下载落点）→ exe 旁（旧版遗留）。
+/// 解析 ffmpeg_mui 的可用路径：
+/// `ZT_FFMPEG_MUI`（旧名 `ZT_GPUFFMPEG` 兼容）→ ini `ffmpeg_mui_path`
+/// （旧键 `gpu_ffmpeg_path` 兼容）→ 收纳目录（下载落点）→ exe 旁（旧版遗留）。
 ///
 /// UI（App 启动探测）与 CLI（`Cfg::default`）共用同一条链——
 /// 「下载到收纳目录即零配置可用」。返回前校验文件存在；全都不存在 = `None`。
-pub fn 找一个能用的GPU() -> Option<String> {
-    let 候选 = std::env::var("ZT_GPUFFMPEG")
+pub fn 找一个能用的mui() -> Option<String> {
+    // 环境变量：新名 `ZT_FFMPEG_MUI` 优先，旧名 `ZT_GPUFFMPEG` 兜底（脚本兼容）
+    let 环境 = std::env::var("ZT_FFMPEG_MUI")
         .ok()
         .filter(|p| !p.trim().is_empty())
+        .or_else(|| std::env::var("ZT_GPUFFMPEG").ok().filter(|p| !p.trim().is_empty()));
+    let 候选 = 环境
         .or_else(|| {
-            let p = 记住的GPU路径();
+            let p = 记住的mui路径();
             if p.trim().is_empty() {
                 None
             } else {
@@ -846,7 +861,7 @@ pub fn 找一个能用的GPU() -> Option<String> {
             }
         })
         .or_else(|| {
-            let p = GPU目标路径();
+            let p = mui目标路径();
             if p.is_file() {
                 Some(p.to_string_lossy().to_string())
             } else {
@@ -934,7 +949,7 @@ struct 分片规格 {
 /// 原版的续传缓存目录名
 const 原版缓存名: &str = ".zt-ffmpeg-parts";
 
-/// mui 的续传缓存目录名（`下载GPU` 直链成功后的清理也用它）
+/// mui 的续传缓存目录名（`下载mui` 直链成功后的清理也用它）
 const MUI缓存名: &str = ".zt-ffmpeg_mui-parts";
 
 /// 原版 ffmpeg 的分片规格（10 片；分片源：轻量云 + 云开发）
@@ -950,13 +965,13 @@ fn 原版规格() -> 分片规格 {
     }
 }
 
-/// mui 的分片规格（8 片；分片源：CloudBase 单源，直链兜底见 [`GPU源`]）
+/// mui 的分片规格（8 片；分片源：CloudBase 单源，直链兜底见 [`MUI直链源`]）
 fn mui规格() -> 分片规格 {
     分片规格 {
-        片们: vec![GPU分片大小; GPU分片数],
+        片们: vec![MUI分片大小; MUI分片数],
         源基址: MUI源列表,
         前缀: "ffmpeg_mui.part",
-        整体sha: GPU_SHA256,
+        整体sha: MUI_SHA256,
         缓存名: MUI缓存名,
     }
 }
@@ -1507,13 +1522,13 @@ mod tests {
     #[test]
     fn mui分片常量自洽() {
         assert_eq!(
-            GPU分片大小 * GPU分片数 as u64,
-            GPU大小,
-            "GPU 分片大小 × 片数 必须等于 GPU大小（否则整体 SHA 必失败）"
+            MUI分片大小 * MUI分片数 as u64,
+            MUI大小,
+            "MUI 分片大小 × 片数 必须等于 MUI大小（否则整体 SHA 必失败）"
         );
         assert_eq!(
-            GPU大小, 13_675_520,
-            "GPU大小必须等于 dist 里定稿的 ffmpeg_mui.exe 实测大小"
+            MUI大小, 13_675_520,
+            "MUI大小必须等于 dist 里定稿的 ffmpeg_mui.exe 实测大小"
         );
     }
 

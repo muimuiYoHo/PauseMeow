@@ -146,17 +146,17 @@ pub struct App {
     /// CPU 解码（合并链路径）+ HUD + 池化（工作池 ≥2）—— 见 [`段版可用`]。
     分段数: usize,
     /// **GPU 混合**（段版内一段走 NVDEC + canvasgrab）—— 2026-10-15 落地，默认关。
-    /// 需 GPU 版 ffmpeg（见 [`App::gpu_ffmpeg`]）；结构性依赖同段版。
+    /// 需 ffmpeg_mui（见 [`App::ffmpeg_mui`]）；结构性依赖同段版。
     gpu混合: bool,
     /// GPU 段位置：0 = 末尾段（通用稳妥）/ 1 = 中后段（倒数第二段，抹平内容慢段）。
     gpu段位置: usize,
-    /// GPU 版 ffmpeg 路径（启动时探测一次：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` →
+    /// ffmpeg_mui 路径（启动时探测一次：`ZT_FFMPEG_MUI` → ini `ffmpeg_mui_path` →
     /// 收纳目录下载位置 → exe 旁旧位；无效 = `None`，UI 行可点击触发云端下载）。
-    gpu_ffmpeg: Option<String>,
-    /// GPU 版 ffmpeg 的下载进度（已 / 总；`None` = 没在下载）
-    gpu下载: Option<(u64, u64)>,
-    /// GPU 版 ffmpeg 下载线程的回传通道
-    gpu下载_rx: Option<std::sync::mpsc::Receiver<T::GPU下载消息>>,
+    ffmpeg_mui: Option<String>,
+    /// ffmpeg_mui 的下载进度（已 / 总；`None` = 没在下载）
+    mui下载: Option<(u64, u64)>,
+    /// ffmpeg_mui 下载线程的回传通道
+    mui下载_rx: Option<std::sync::mpsc::Receiver<T::MUI下载消息>>,
     /// 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值 → 少量漏删，绝不误删）
     跳过去块滤波: bool,
     /// NCC 计算硬件下标（0 = CPU〔内部自动 AVX2〕/ 1 = CUDA〔预留，未启用〕）
@@ -348,11 +348,11 @@ impl App {
             cpu线程: engine::hw::默认线程(),
             工作池: engine::hw::默认池(), // SIMD 后实测无收益，默认关（UI 可开）
             分段数: 4, // 段版默认 4 段（2026-10-15 实测 3 段更快，默认暂不变）
-            gpu混合: false, // GPU 混合（需 GPU 版 ffmpeg，默认关）
+            gpu混合: false, // GPU 混合（需 ffmpeg_mui，默认关）
             gpu段位置: 0,   // 0 = 末尾段
-            gpu_ffmpeg: 探测gpu_ffmpeg(),
-            gpu下载: None,
-            gpu下载_rx: None,
+            ffmpeg_mui: 探测ffmpeg_mui(),
+            mui下载: None,
+            mui下载_rx: None,
             跳过去块滤波: true,
             流水线: true,
             ncc硬件: 0,
@@ -456,7 +456,7 @@ impl App {
             // GPU 混合（ffmpeg_mui + canvasgrab）：2026-10-15 从 CLI 上到 UI 性能组。
             gpu段数: if self.gpu混合 { 1 } else { 0 },
             gpu中后段: self.gpu段位置 == 1,
-            gpu_ffmpeg: self.gpu_ffmpeg.clone(),
+            ffmpeg_mui: self.ffmpeg_mui.clone(),
         }
     }
 
@@ -777,39 +777,39 @@ impl App {
         }
     }
 
-    /// 启动 GPU 版 ffmpeg 的云端下载（后台线程 + 通道回传）。
+    /// 启动 ffmpeg_mui 的云端下载（后台线程 + 通道回传）。
     ///
     /// 触发点：用户在「GPU 混合」行点「开」但 local 无 ffmpeg —— 意图明确才下载。
-    fn 开始下载gpu(&mut self) {
-        if self.gpu下载.is_some() {
+    fn 开始下载mui(&mut self) {
+        if self.mui下载.is_some() {
             return;
         }
-        self.gpu下载 = Some((0, 0));
+        self.mui下载 = Some((0, 0));
         engine::push_log(
             &self.shared,
-            "开始从云端下载 GPU 版 ffmpeg（ffmpeg_mui，约 13MB）……",
+            "开始从云端下载 ffmpeg_mui（约 13MB）……",
         );
-        let (tx, rx) = std::sync::mpsc::channel::<T::GPU下载消息>();
+        let (tx, rx) = std::sync::mpsc::channel::<T::MUI下载消息>();
         std::thread::spawn(move || {
             let r = {
                 let mut 报 = |已: u64, 总: u64| {
-                    let _ = tx.send(T::GPU下载消息::进度(已, 总));
+                    let _ = tx.send(T::MUI下载消息::进度(已, 总));
                 };
-                engine::ffmpeg_setup::下载GPU(&mut 报)
+                engine::ffmpeg_setup::下载mui(&mut 报)
             };
             let _ = match r {
-                Ok(p) => tx.send(T::GPU下载消息::完成(p)),
-                Err(e) => tx.send(T::GPU下载消息::失败(e)),
+                Ok(p) => tx.send(T::MUI下载消息::完成(p)),
+                Err(e) => tx.send(T::MUI下载消息::失败(e)),
             };
         });
-        self.gpu下载_rx = Some(rx);
+        self.mui下载_rx = Some(rx);
     }
 
     /// 轮询 GPU 下载线程的回传（每帧调）。
-    fn gpu_tick(&mut self, ctx: &egui::Context) {
+    fn mui_tick(&mut self, ctx: &egui::Context) {
         let mut 消息集 = Vec::new();
         let mut 清 = false;
-        if let Some(rx) = &self.gpu下载_rx {
+        if let Some(rx) = &self.mui下载_rx {
             loop {
                 match rx.try_recv() {
                     Ok(m) => 消息集.push(m),
@@ -823,34 +823,34 @@ impl App {
         }
         for m in 消息集 {
             match m {
-                T::GPU下载消息::进度(已, 总) => {
-                    self.gpu下载 = Some((已, 总));
+                T::MUI下载消息::进度(已, 总) => {
+                    self.mui下载 = Some((已, 总));
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
-                T::GPU下载消息::完成(p) => {
+                T::MUI下载消息::完成(p) => {
                     engine::push_log(
                         &self.shared,
                         format!(
-                            "GPU 版 ffmpeg 下载完成：{}（已自动开启 GPU 混合）",
+                            "ffmpeg_mui 下载完成：{}（已自动开启 GPU 混合）",
                             p.display()
                         ),
                     );
-                    self.gpu_ffmpeg = Some(p.to_string_lossy().to_string());
+                    self.ffmpeg_mui = Some(p.to_string_lossy().to_string());
                     self.gpu混合 = true; // 用户点开时才触发下载 → 完成即开
-                    self.gpu下载 = None;
+                    self.mui下载 = None;
                     清 = true;
                 }
-                T::GPU下载消息::失败(e) => {
-                    engine::push_log(&self.shared, format!("GPU 版 ffmpeg 下载失败：{e}"));
-                    self.gpu下载 = None;
+                T::MUI下载消息::失败(e) => {
+                    engine::push_log(&self.shared, format!("ffmpeg_mui 下载失败：{e}"));
+                    self.mui下载 = None;
                     清 = true;
                 }
             }
         }
         if 清 {
-            self.gpu下载_rx = None;
+            self.mui下载_rx = None;
         }
-        if self.gpu下载.is_some() {
+        if self.mui下载.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
@@ -928,7 +928,7 @@ impl App {
             self.检测ffmpeg();
         }
         self.ffmpeg_tick(ctx);
-        self.gpu_tick(ctx);
+        self.mui_tick(ctx);
 
         // 开箱**不自动加载任何素材**：要么用户拖文件 / 用菜单打开，要么是显式的 `--open`。
         //
@@ -1441,15 +1441,15 @@ impl App {
                     // ── GPU 混合：一段交给显卡（NVDEC + canvasgrab）—— 2026-10-15 落地 ──
                     //
                     // 实测（通用-1，3C+1G）8.9s / 3182 帧/秒（比纯 CPU 快 ~0.9s），
-                    // 输出逐字节等价（B59 全片 md5）。依赖：段版可用 + GPU 版 ffmpeg。
+                    // 输出逐字节等价（B59 全片 md5）。依赖：段版可用 + ffmpeg_mui。
                     // 缺 ffmpeg 时**不置灰**：点「开」= 从云端下载（13MB 单文件，完成自动开）。
                     {
                         let 硬卡因 = 段版可用(self.use_hud, self.工作池, self.冻结解码 == 0);
-                        let 缺ffmpeg = self.gpu_ffmpeg.is_none();
-                        let 下载中 = self.gpu下载.is_some();
+                        let 缺ffmpeg = self.ffmpeg_mui.is_none();
+                        let 下载中 = self.mui下载.is_some();
                         let 浮层 = if let Some(因) = 硬卡因 {
                             format!("【当前不可用】{因}\n\n{}", T::说明_GPU混合)
-                        } else if let Some((已, 总)) = self.gpu下载 {
+                        } else if let Some((已, 总)) = self.mui下载 {
                             format!(
                                 "正在从云端下载 ffmpeg_mui：{:.1} / {:.1} MB……",
                                 已 as f64 / 1048576.0,
@@ -1457,7 +1457,7 @@ impl App {
                             )
                         } else if 缺ffmpeg {
                             format!(
-                                "{}\n\n· 尚缺 GPU 版 ffmpeg —— 点「开」从云端下载（约 13MB，一次就好）",
+                                "{}\n\n· 尚缺 ffmpeg_mui —— 点「开」从云端下载（约 13MB，一次就好）",
                                 T::说明_GPU混合
                             )
                         } else {
@@ -1475,7 +1475,7 @@ impl App {
                                 if 缺ffmpeg {
                                     // 用户意图明确（点开）→ 触发下载；完成回调里自动开
                                     if !下载中 {
-                                        self.开始下载gpu();
+                                        self.开始下载mui();
                                     }
                                 } else {
                                     self.gpu混合 = true;
@@ -1488,7 +1488,7 @@ impl App {
                         }
                         // 下载进行中：行下方挂一条进度（点「开」触发的云端下载；
                         // 断点续传时进度从断点起跳）。缩进 26px 与属性行标签对齐。
-                        if let Some((已, 总)) = self.gpu下载 {
+                        if let Some((已, 总)) = self.mui下载 {
                             ui.horizontal(|ui| {
                                 ui.add_space(26.0);
                                 crate::theme::下载进度条(ui, 已, 总);
@@ -1502,7 +1502,7 @@ impl App {
                             self.use_hud,
                             self.工作池,
                             self.冻结解码 == 0,
-                            self.gpu_ffmpeg.is_some(),
+                            self.ffmpeg_mui.is_some(),
                         );
                         let 卡因 = if 混合卡因.is_some() {
                             混合卡因
@@ -3506,28 +3506,28 @@ fn 段版可用(依据hud: bool, 工作池: usize, 解码是cpu: bool) -> Option
 
 /// 「GPU 混合」的**可用性** —— 纯函数，便于单测。
 ///
-/// = [`段版可用`]（同三条结构性依赖）+ 额外一条：**GPU 版 ffmpeg 就绪**。
+/// = [`段版可用`]（同三条结构性依赖）+ 额外一条：**ffmpeg_mui 就绪**。
 /// （GPU 混合是段版的增强——把其中一段换成 NVDEC + canvasgrab 链。）
 fn gpu混合可用(
     依据hud: bool,
     工作池: usize,
     解码是cpu: bool,
-    gpu_ffmpeg就绪: bool,
+    ffmpeg_mui就绪: bool,
 ) -> Option<&'static str> {
     if let Some(因) = 段版可用(依据hud, 工作池, 解码是cpu) {
         return Some(因);
     }
-    if !gpu_ffmpeg就绪 {
+    if !ffmpeg_mui就绪 {
         return Some(T::GPU混合_禁用于_无ffmpeg);
     }
     None
 }
 
-/// 探测 GPU 版 ffmpeg（供「GPU 混合」用；启动时一次）。
+/// 探测 ffmpeg_mui（供「GPU 混合」用；启动时一次）。
 ///
-/// 转调引擎侧统一链：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → 收纳目录（下载落点）→ exe 旁旧位。
-fn 探测gpu_ffmpeg() -> Option<String> {
-    engine::ffmpeg_setup::找一个能用的GPU()
+/// 转调引擎侧统一链：`ZT_FFMPEG_MUI` → ini `ffmpeg_mui_path` → 收纳目录（下载落点）→ exe 旁旧位。
+fn 探测ffmpeg_mui() -> Option<String> {
+    engine::ffmpeg_setup::找一个能用的mui()
 }
 
 #[cfg(test)]
@@ -3637,13 +3637,13 @@ mod 段数测试 {
 mod gpu混合测试 {
     use super::gpu混合可用;
 
-    /// 段版条件全满足 + GPU 版 ffmpeg 就绪 → 放行。
+    /// 段版条件全满足 + ffmpeg_mui 就绪 → 放行。
     #[test]
     fn 就绪放行() {
         assert!(gpu混合可用(true, 0, true, true).is_none());
     }
 
-    /// GPU 版 ffmpeg 缺失 ⇒ 拦住（文案要说清怎么补）。
+    /// ffmpeg_mui 缺失 ⇒ 拦住（文案要说清怎么补）。
     #[test]
     fn 无ffmpeg就禁() {
         let 因 = gpu混合可用(true, 0, true, false).unwrap();

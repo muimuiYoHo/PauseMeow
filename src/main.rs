@@ -7,7 +7,7 @@
 //!   cargo run --release -- --dump [--open <视频>] egui 能力自检，打印报告后退出
 //!   cargo run --release -- --ffcheck           只核查 ffmpeg（逐条候选结论）
 //!   cargo run --release -- --ffget             下载定制 ffmpeg 到「喵干活的依赖」
-//!   cargo run --release -- --ffget-mui         下载 GPU 版 ffmpeg（ffmpeg_mui）到「喵干活的依赖」
+//!   cargo run --release -- --ffget-mui         下载 ffmpeg_mui 到「喵干活的依赖」
 //! ```
 //!
 //! ⚠️ 以前还有个「模拟分析」（`engine::sim` 造 2400 帧假数据）能让空界面看起来有内容，
@@ -143,7 +143,7 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--ffget") {
         return run_ffget();
     }
-    // 无头下载 GPU 版 ffmpeg（ffmpeg_mui，13MB；分片+断点续传，直链兜底）
+    // 无头下载 ffmpeg_mui（13MB；分片+断点续传，直链兜底）
     if args.iter().any(|a| a == "--ffget-mui") {
         return run_ffget_mui();
     }
@@ -633,7 +633,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             cfg.分片段数 = v;
         }
     }
-    // `--gpu-seg N` = 末尾 N 段用 GPU 链（ffmpeg_mui + canvasgrab；需 `ZT_GPUFFMPEG`）
+    // `--gpu-seg N` = 末尾 N 段用 GPU 链（ffmpeg_mui + canvasgrab；需 `ZT_FFMPEG_MUI`）
     if let Some(i) = args.iter().position(|a| a == "--gpu-seg") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
             cfg.gpu段数 = v;
@@ -1103,14 +1103,14 @@ fn run_ffget() -> eframe::Result<()> {
     Ok(())
 }
 
-/// 无头下载 GPU 版 ffmpeg（ffmpeg_mui）——GPU 混合专用，13MB 单文件
+/// 无头下载 ffmpeg_mui —— GPU 混合专用，13MB 单文件
 fn run_ffget_mui() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
-    let 目标 = F::GPU目标路径();
-    println!("GPU 版 ffmpeg（ffmpeg_mui）下载目标：{}", 目标.display());
+    let 目标 = F::mui目标路径();
+    println!("ffmpeg_mui 下载目标：{}", 目标.display());
     println!(
         "（约 {} MB；分片主通道 + 断点续传，直链兜底；SHA256 强校验，失败自动丢弃）",
-        F::GPU大小 / 1048576
+        F::MUI大小 / 1048576
     );
     let mut 上次 = 0u64;
     let mut 报 = |已: u64, 总: u64| {
@@ -1119,7 +1119,7 @@ fn run_ffget_mui() -> eframe::Result<()> {
             上次 = 已;
         }
     };
-    match F::下载GPU(&mut 报) {
+    match F::下载mui(&mut 报) {
         Ok(路径) => {
             println!("\n✓ 落盘：{}", 路径.display());
             match std::process::Command::new(&路径).arg("-version").output() {
