@@ -787,6 +787,29 @@ pub fn 属性只读行(ui: &mut egui::Ui, 标签: &str, 值显示: &str, 行提�
     );
 }
 
+/// **下载进度条** —— 图形化「下载中 x.x / y.y MB（NN%）」。
+///
+/// * `总 == 0`（大小未知）时不画：调用方自行退化为文字 / 转圈；
+/// * 填充色取主题蓝（`selection.bg_fill`），与自检页进度条同款几何；
+/// * **断点续传时「已」从断点起跳** —— 进度条天然把"不是从 0 开始"显示出来。
+pub fn 下载进度条(ui: &mut egui::Ui, 已: u64, 总: u64) {
+    if 总 == 0 {
+        return;
+    }
+    const MB: f64 = 1048576.0;
+    let 比例 = (已 as f64 / 总 as f64).clamp(0.0, 1.0) as f32;
+    ui.add(
+        egui::ProgressBar::new(比例)
+            .desired_width(220.0)
+            .text(format!(
+                "下载中 {:.1} / {:.1} MB（{:.0}%）",
+                已 as f64 / MB,
+                总 as f64 / MB,
+                比例 * 100.0
+            )),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn 属性行内(
     ui: &mut egui::Ui,

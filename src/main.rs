@@ -6,8 +6,8 @@
 //!   cargo run --release -- --bench <视频>        无头跑完整判据，打印统计 + 导 CSV
 //!   cargo run --release -- --dump [--open <视频>] egui 能力自检，打印报告后退出
 //!   cargo run --release -- --ffcheck           只核查 ffmpeg（逐条候选结论）
-//!   cargo run --release -- --ffget             下载定制 ffmpeg 到 exe 旁边
-//!   cargo run --release -- --ffget-mui         下载 GPU 版 ffmpeg（ffmpeg_mui）到 exe 旁边
+//!   cargo run --release -- --ffget             下载定制 ffmpeg 到「喵干活的依赖」
+//!   cargo run --release -- --ffget-mui         下载 GPU 版 ffmpeg（ffmpeg_mui）到「喵干活的依赖」
 //! ```
 //!
 //! ⚠️ 以前还有个「模拟分析」（`engine::sim` 造 2400 帧假数据）能让空界面看起来有内容，
@@ -139,11 +139,11 @@ fn main() -> eframe::Result<()> {
         return r;
     }
 
-    // 无头下载定制 ffmpeg 到 exe 旁边 —— 验证「下载 + 校验 + 解压」这条链路
+    // 无头下载定制 ffmpeg 到「喵干活的依赖」—— 验证「下载 + 校验 + 解压」这条链路
     if args.iter().any(|a| a == "--ffget") {
         return run_ffget();
     }
-    // 无头下载 GPU 版 ffmpeg（ffmpeg_mui，13MB 单文件）到 exe 旁边
+    // 无头下载 GPU 版 ffmpeg（ffmpeg_mui，13MB；分片+断点续传，直链兜底）
     if args.iter().any(|a| a == "--ffget-mui") {
         return run_ffget_mui();
     }
@@ -1062,7 +1062,7 @@ fn run_ffcheck() -> eframe::Result<()> {
             println!("\n最终采用：{p}");
             // 顺手验一下取帧链路真的通
             let dir = F::exe旁();
-            println!("exe 旁：{}", dir.display());
+            println!("程序目录：{}", dir.display());
             println!("目标路径：{}", F::目标路径().display());
         }
         None => {
@@ -1072,12 +1072,12 @@ fn run_ffcheck() -> eframe::Result<()> {
     Ok(())
 }
 
-/// 无头下载定制 ffmpeg（落盘到 exe 旁边，做一次能力核查）
+/// 无头下载定制 ffmpeg（落盘到「喵干活的依赖」，做一次能力核查）
 fn run_ffget() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
     let 目标 = F::目标路径();
     println!("下载目标：{}", 目标.display());
-    println!("（流式解压，不写 %TEMP%，不写 C 盘）");
+    println!("（分片并行 + 断点续传；不写 %TEMP%，不写 C 盘）");
     let mut 上次 = 0u64;
     let mut 报 = |已: u64, 总: u64| {
         // 每 1 MB 打一次，别把控制台刷爆
@@ -1109,7 +1109,7 @@ fn run_ffget_mui() -> eframe::Result<()> {
     let 目标 = F::GPU目标路径();
     println!("GPU 版 ffmpeg（ffmpeg_mui）下载目标：{}", 目标.display());
     println!(
-        "（约 {} MB，单文件、零 DLL 依赖；SHA256 强校验，失败自动丢弃）",
+        "（约 {} MB；分片主通道 + 断点续传，直链兜底；SHA256 强校验，失败自动丢弃）",
         F::GPU大小 / 1048576
     );
     let mut 上次 = 0u64;

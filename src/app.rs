@@ -151,7 +151,7 @@ pub struct App {
     /// GPU 段位置：0 = 末尾段（通用稳妥）/ 1 = 中后段（倒数第二段，抹平内容慢段）。
     gpu段位置: usize,
     /// GPU 版 ffmpeg 路径（启动时探测一次：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` →
-    /// exe 旁下载位置；无效 = `None`，UI 行可点击触发云端下载）。
+    /// 收纳目录下载位置 → exe 旁旧位；无效 = `None`，UI 行可点击触发云端下载）。
     gpu_ffmpeg: Option<String>,
     /// GPU 版 ffmpeg 的下载进度（已 / 总；`None` = 没在下载）
     gpu下载: Option<(u64, u64)>,
@@ -620,7 +620,8 @@ impl App {
         for c in &候选 {
             engine::push_log(&self.shared, T::日志_ffmpeg候选(c, "待核查"));
         }
-        // 顺带清掉上次下载中断的 .part（只看 exe 同目录）
+        // 顺带清理**旧位置**（exe 旁）的历史残留 —— 收纳改造前的散落文件；
+        // 收纳目录里的 .part / 分片缓存故意留着（断点续传资产，见 清理残留 文档）
         engine::ffmpeg_setup::清理残留();
         let _ = 候选;
 
@@ -1126,15 +1127,15 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(T::ffmpeg_标题).strong());
                 match (&self.ff, &self.下载, &self.ff_探测中) {
-                    // 下载中
+                    // 下载中：转圈 + 进度条（断点续传时进度从断点起跳）
                     (_, Some((已, 总, _)), _) => {
                         ui.spinner();
-                        let txt = if 总 > &0 {
-                            T::ffmpeg_下载中(*已, *总)
+                        if *总 > 0 {
+                            crate::theme::下载进度条(ui, *已, *总);
                         } else {
-                            T::ffmpeg_检测中.to_string()
-                        };
-                        ui.label(txt);
+                            // 总大小未知（还没收到第一个进度）—— 文字兜底
+                            ui.label(T::ffmpeg_检测中);
+                        }
                     }
                     // 就绪
                     (Some(p), None, _) => {
@@ -1482,6 +1483,14 @@ impl App {
                                 self.gpu混合 = false;
                                 self.selftest.mark("GPU混合", "关");
                             }
+                        }
+                        // 下载进行中：行下方挂一条进度（点「开」触发的云端下载；
+                        // 断点续传时进度从断点起跳）。缩进 26px 与属性行标签对齐。
+                        if let Some((已, 总)) = self.gpu下载 {
+                            ui.horizontal(|ui| {
+                                ui.add_space(26.0);
+                                crate::theme::下载进度条(ui, 已, 总);
+                            });
                         }
                     }
 
@@ -3514,7 +3523,7 @@ fn gpu混合可用(
 
 /// 探测 GPU 版 ffmpeg（供「GPU 混合」用；启动时一次）。
 ///
-/// 转调引擎侧统一链：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → exe 旁下载位置。
+/// 转调引擎侧统一链：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → 收纳目录（下载落点）→ exe 旁旧位。
 fn 探测gpu_ffmpeg() -> Option<String> {
     engine::ffmpeg_setup::找一个能用的GPU()
 }

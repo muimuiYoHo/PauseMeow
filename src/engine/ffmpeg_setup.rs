@@ -28,10 +28,14 @@
 //!
 //! ## "不能在 C 盘留任何文件"是怎么保证的
 //!
-//! 我们**只写两处**，且都在 exe 旁边：
+//! 我们**只在 exe 旁的收纳目录 `喵干活的依赖/` 里写**（2026-10-15 起）：
 //!
-//! * 下载的 `ffmpeg.exe`（最终产物，用户要的）
-//! * 中途的 `ffmpeg.exe.part`（完成后立刻改名，失败则删除）
+//! * 下载的 `ffmpeg.exe` / `ffmpeg_mui.exe`（最终产物，用户要的）
+//! * 中途的 `.part` 与分片缓存（**断点续传资产**：成功即清、校验失败清、中断保留）
+//! * `zanting-miao.ini`（设置）与 `.cap.ini` / `.probe.ini`（缓存）
+//!
+//! 读取兼容三层：收纳目录（新）→ exe 旁（旧版遗留）→ `%APPDATA%`（只读环境兜底）；
+//! **写入只写收纳目录**（写不动才落 `%APPDATA%`）—— exe 旁边保持只有一个文件夹。
 //!
 //! 解压**完全流式**：zip 的每个条目边读边写，不落任何临时文件，
 //! 内存里只留 256 KB 缓冲区。既不会碰 `%TEMP%`，也不会碰 `%LOCALAPPDATA%`。
@@ -41,7 +45,6 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -108,6 +111,9 @@ pub const 分片大小: u64 = 8_763_802;
 /// 末片字节
 pub const 末片大小: u64 = 8_763_798;
 /// 全部分片和 = 完整 ffmpeg.exe 大小
+///
+/// 运行期由 [`原版规格`] 现算（片表），本常量留给测试断言（见 `分片常量自洽`）。
+#[allow(dead_code)]
 pub const 分片总大小: u64 = 分片大小 * 9 + 末片大小;
 
 /// 拼接后必须匹配的 SHA256。
@@ -259,12 +265,13 @@ static 缓存: Mutex<Vec<(String, Option<能力>)>> = Mutex::new(Vec::new());
 const 能力缓存名: &str = "zanting-miao.cap.ini";
 
 /// 旁路文件（程序顺手存的小文件：缓存 / 记录）的候选位置 ——
-/// **exe 旁优先，`%APPDATA%\MeowZanting` 兜底**（与配置文件同一策略）。
+/// **收纳目录优先 → exe 旁（旧版遗留兼容）→ `%APPDATA%\MeowZanting` 兜底**。
 ///
 /// 生命周期约定：程序目录可写就跟着程序走（整个目录能拷 U 盘带走）；
 /// 程序目录只读（装在 Program Files 等）就落到 `%APPDATA%`。
+/// 写入时按同一顺序试第一个成功的位置（见各写函数），读取时逐候选找。
 pub fn 旁路文件候选(名: &str) -> Vec<PathBuf> {
-    let mut v = vec![exe旁().join(名)];
+    let mut v = vec![依赖目录().join(名), exe旁().join(名)];
     v.extend(备用配置路径().map(|p| p.with_file_name(名)));
     v
 }
@@ -384,6 +391,16 @@ pub fn exe旁() -> PathBuf {
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
+/// 收纳目录名（exe 旁）—— 下载物 / 设置 / 缓存统一收进这里，exe 旁保持干净
+pub const 依赖目录名: &str = "喵干活的依赖";
+
+/// 收纳目录（`exe 旁/喵干活的依赖`）—— 所有"干活的家伙"的家。
+///
+/// 用户视角：exe 旁边只有一个文件夹，装什么都在里面，桌面上不散落。
+pub fn 依赖目录() -> PathBuf {
+    exe旁().join(依赖目录名)
+}
+
 /// 按优先级给出**候选**路径（不含能力核查）。
 ///
 /// 顺序：**用户自定义（最高）→ 环境变量 → exe 旁 → PATH → 已知位置**。
@@ -408,7 +425,9 @@ pub fn 候选(explicit: &str) -> Vec<String> {
     if let Ok(p) = std::env::var("ZT_FFMPEG") {
         加(p);
     }
-    // exe 旁边：ffmpeg.exe 与 bin\ffmpeg.exe（解压出来的目录结构两种都可能）
+    // 收纳目录（2026-10-15 起的下载落点）：`喵干活的依赖\ffmpeg.exe`
+    加(依赖目录().join("ffmpeg.exe").to_string_lossy().into_owned());
+    // exe 旁边：ffmpeg.exe 与 bin\ffmpeg.exe（旧版位置兼容 / 解压出来的目录结构）
     let dir = exe旁();
     加(dir.join("ffmpeg.exe").to_string_lossy().into_owned());
     加(dir.join("bin").join("ffmpeg.exe").to_string_lossy().into_owned());
@@ -425,12 +444,13 @@ pub fn 候选(explicit: &str) -> Vec<String> {
 // ══════════════════════════ 自定义路径（持久化） ══════════════════════════
 //
 // 用户要能指定一个自己的 ffmpeg.exe，且**下次启动还在**。
-// 存哪儿：
-//   * **exe 旁 `zanting-miao.ini`**（第一选择，跟程序在一起、搬家时一起走）
-//   * 读不到就退到 `%APPDATA%\MeowZanting\ffmpeg.ini`（程序目录不可写时的兜底）
+// 存哪儿（2026-10-15 收纳改造后）：
+//   * **`喵干活的依赖\zanting-miao.ini`**（第一选择，跟程序在一起、搬家时一起走）
+//   * 再找不到就退到 `%APPDATA%\MeowZanting\zanting-miao.ini`（程序目录不可写时的兜底）
+//   * 旧版放在 exe 旁根目录的配置**继续读**（兼容），但不再写
 //
-// 为什么不用 `%APPDATA%` 作首选：ffmpeg.exe 最终也落在 exe 旁，
-// 配置跟着 exe 走最符合直觉 —— 整个程序目录可以直接拷到 U 盘带走。
+// 为什么不用 `%APPDATA%` 作首选：ffmpeg 最终也落在收纳目录里，
+// 配置跟着程序走最符合直觉 —— 整个程序目录可以直接拷到 U 盘带走。
 
 /// 配置里自定义 ffmpeg 的键
 const 键: &str = "ffmpeg_path";
@@ -441,12 +461,24 @@ const 键GPU: &str = "gpu_ffmpeg_path";
 /// 自定义路径的配置文件名
 const 配置名: &str = "zanting-miao.ini";
 
-/// exe 旁的配置文件
-fn 配置路径() -> PathBuf {
-    exe旁().join(配置名)
+/// 配置的**读取**候选：收纳目录 → exe 旁（旧版遗留）→ `%APPDATA%` 兜底。
+fn 配置候选们() -> Vec<PathBuf> {
+    let mut v = vec![依赖目录().join(配置名), exe旁().join(配置名)];
+    v.extend(备用配置路径());
+    v
 }
 
-/// 兜底：`%APPDATA%\MeowZanting\ffmpeg.ini`
+/// 配置的**写入**目标：收纳目录优先 → `%APPDATA%` 兜底。
+///
+/// 不写 exe 旁旧位置：程序目录可写 ⇒ 收纳目录必然可建（两者可写性一体），
+/// 分两处写反而容易产生"两份配置不一致"。
+fn 配置写入目标们() -> Vec<PathBuf> {
+    let mut v = vec![依赖目录().join(配置名)];
+    v.extend(备用配置路径());
+    v
+}
+
+/// 兜底：`%APPDATA%\MeowZanting\zanting-miao.ini`
 fn 备用配置路径() -> Option<PathBuf> {
     std::env::var("APPDATA").ok().map(|p| PathBuf::from(p).join("MeowZanting").join(配置名))
 }
@@ -465,11 +497,9 @@ pub fn 记住的GPU路径() -> String {
     读取键值(键GPU)
 }
 
-/// 从配置候选位置（exe 旁优先、`%APPDATA%` 兜底）里读一个键的值。
+/// 从配置候选位置（收纳目录 → exe 旁旧位 → `%APPDATA%` 兜底）里读一个键的值。
 fn 读取键值(键名: &str) -> String {
-    let mut 目标们 = vec![配置路径()];
-    目标们.extend(备用配置路径());
-    for p in 目标们 {
+    for p in 配置候选们() {
         let Ok(s) = std::fs::read_to_string(&p) else {
             continue;
         };
@@ -503,9 +533,8 @@ pub fn 记住(路径: &str) -> Result<(), String> {
     let mut 错 = Vec::new();
     // ⚠️ 不能写成 `[配置路径(), 备用配置路径()]` —— 那是个
     //    `[PathBuf; 2]`（备用那边是 `Option`），元素类型不一致直接编译不过。
-    //    统一成 `Vec<PathBuf>`，并按「exe 旁优先」排序。
-    let mut 目标们 = vec![配置路径()];
-    目标们.extend(备用配置路径());
+    //    统一成 `Vec<PathBuf>`，并按「收纳目录优先」排序（内部已含 `%APPDATA%` 兜底）。
+    let 目标们 = 配置写入目标们();
     for 目标 in 目标们 {
         if let Some(父) = 目标.parent() {
             if !父.exists() && std::fs::create_dir_all(父).is_err() {
@@ -542,19 +571,31 @@ pub fn 找一个能用的(explicit: &str) -> Option<String> {
 
 // ══════════════════════════ 下载并落盘 ══════════════════════════
 
-/// 下载进度回调：`(已下载, 总大小)` —— 总大小未知时为 0
-pub type 进度回调<'a> = &'a mut dyn FnMut(u64, u64);
+/// 下载进度回调：`(已下载, 总大小)` —— 总大小未知时为 0。
+///
+/// `Send` 是刚需：分片下载在多个工作线程里**实时上报**（跨线程共享由 `Mutex` 串行化）。
+pub type 进度回调<'a> = &'a mut (dyn FnMut(u64, u64) + Send);
 
-/// 最终要落盘的位置（永远在 exe 旁边）
+/// 最终要落盘的位置（收纳目录里，见 [`依赖目录`]）
 pub fn 目标路径() -> PathBuf {
-    exe旁().join("ffmpeg.exe")
+    依赖目录().join("ffmpeg.exe")
 }
 
-/// 清理上次下载中途留下的 `.part`（只看 exe 同目录，绝不碰 C 盘）
+/// 清理**旧位置**（exe 旁）遗留的下载残留 —— 收纳改造（2026-10-15）前的散落文件。
+///
+/// ⚠️ 收纳目录里的 `.part` / 分片缓存**故意不清**：它们是断点续传的资产
+/// （下载成功、或 SHA256 校验失败时才由下载器自然清理）。
 pub fn 清理残留() {
-    let p = exe旁().join("ffmpeg.exe.part");
-    if p.exists() {
-        let _ = std::fs::remove_file(&p);
+    for 名 in ["ffmpeg.exe.part", "ffmpeg_mui.exe.part"] {
+        let p = exe旁().join(名);
+        if p.exists() {
+            let _ = std::fs::remove_file(&p);
+        }
+    }
+    // 旧版分片临时目录（旧实现无续传能力，每次开头清空——留着只会误导）
+    let 旧 = exe旁().join(".zt-ffmpeg-parts");
+    if 旧.is_dir() {
+        let _ = std::fs::remove_dir_all(&旧);
     }
 }
 
@@ -565,9 +606,12 @@ pub fn 清理残留() {
 // winpthread 静态化 = **单文件 13.0MB、零 DLL 依赖**（通用完整版 33.8MB 的 40%）。
 // 验收：与 cat-acc 金标逐字节（B72）；GPU 混合全链 CSV 逐字节（B72）。
 //
-// 「exe 旁边只留一个」：落盘前删旧文件再原子改名，任何失败都清 `.part`，永不堆副本。
+// 下载双通道（2026-10-15 起）：
+//   · 主通道 = 8 片分片（片级断点续传 + SHA256 整体校验）
+//   · 兜底 = 单文件直链（尝试性 Range 续传；服务端不支持就全量重下）
+// 「exe 旁边只留一个」：落盘前删旧文件再原子改名；断点缓存保留供续传。
 
-/// GPU 版 ffmpeg 的下载源（单文件直链——13MB 一次下完，无需分片）
+/// GPU 版 ffmpeg 的直链源（单文件兜底通道；分片源见 [`mui规格`]）
 pub const GPU源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/ffmpeg_mui.exe";
 
@@ -578,17 +622,71 @@ pub const GPU_SHA256: &str =
 /// GPU 版 ffmpeg 的字节数（Content-Length 预检 + 完整性校验）
 pub const GPU大小: u64 = 13_675_520;
 
-/// GPU 版 ffmpeg 的落盘位置（永远在 exe 旁边）
+/// GPU 版分片数（13_675_520 = 8 × 1_709_440，整除）
+pub const GPU分片数: usize = 8;
+/// GPU 版每片字节数
+pub const GPU分片大小: u64 = 1_709_440;
+/// GPU 版分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN`）
+pub const GPU分片源: &str =
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/parts/";
+/// 源列表（供 [`mui规格`] 引用；单源可扩双源）
+const MUI源列表: &[&str] = &[GPU分片源];
+
+/// GPU 版 ffmpeg 的落盘位置（收纳目录里，见 [`依赖目录`]）
 pub fn GPU目标路径() -> PathBuf {
-    exe旁().join("ffmpeg_mui.exe")
+    依赖目录().join("ffmpeg_mui.exe")
 }
 
-/// 下载 GPU 版 ffmpeg 到 exe 旁。阻塞式 —— 请在后台线程里调用。
+/// 下载 GPU 版 ffmpeg 到收纳目录。阻塞式 —— 请在后台线程里调用。
 ///
-/// 流程：流式下载到 `.part` → 尺寸 + SHA256 强校验 → **删旧文件** → 原子改名。
-/// 任何失败都会清掉 `.part` 并返回 Err（不留半个文件）。
+/// 双通道：① 分片（8 片，**片级断点续传**）；② 直链兜底（**尝试性 Range 续传**）。
+/// 两条路都带 SHA256 强校验；成功落盘时清掉另一通道的残留（「只留一个」）。
 pub fn 下载GPU(报进度: 进度回调) -> Result<PathBuf, String> {
     let 目标 = GPU目标路径();
+    let mut 错误集: Vec<String> = Vec::new();
+
+    // ① 主通道：分片（可断点续传、4 线程并行）
+    match 分片下载核心(&目标, &mui规格(), 报进度) {
+        Ok(()) => {
+            // 直链兜底可能留下的断点 .part 已无意义，清掉防混淆
+            let p = PathBuf::from(format!("{}.part", 目标.display()));
+            if p.exists() {
+                let _ = std::fs::remove_file(&p);
+            }
+            return Ok(目标);
+        }
+        Err(e) => 错误集.push(format!("分片源：{e}")),
+    }
+
+    // ② 兜底：单文件直链
+    match 直链下载(&目标, GPU源, GPU大小, GPU_SHA256, 报进度) {
+        Ok(()) => {
+            // 目标已就位，分片缓存用不上了，清掉防堆积
+            let 分片缓存目录 = 依赖目录().join(MUI缓存名);
+            let _ = std::fs::remove_dir_all(&分片缓存目录);
+            Ok(目标)
+        }
+        Err(e) => {
+            错误集.push(format!("直链源：{e}"));
+            Err(T::下载_全部失败(错误集.join("；")))
+        }
+    }
+}
+
+/// 单文件直链下载（**尝试性 Range 续传**）。
+///
+/// 云存储若支持 `Range`（HTTP 206）就从 `.part` 的断点续；不支持（200 全量）
+/// 就老实重下——对 13MB 来说两者都可接受，但支持时能省一次全量。
+/// 完成后 SHA256 强校验；失败原因分两类：
+/// * 网络不完整 → **保留 `.part`**（下次可续）
+/// * 校验失败 → 丢弃 `.part`（数据可疑，不能续）
+fn 直链下载(
+    目标: &Path,
+    源: &str,
+    预期大小: u64,
+    预期sha: &str,
+    报进度: 进度回调,
+) -> Result<(), String> {
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
     if let Some(父) = 目标.parent() {
         if !父.exists() {
@@ -596,71 +694,116 @@ pub fn 下载GPU(报进度: 进度回调) -> Result<PathBuf, String> {
         }
     }
 
+    // 断点：`.part` 已有部分字节 → 试 Range 续传（尺寸异常时当全量处理）
+    let mut 已有 = std::fs::metadata(&临时).map(|m| m.len()).unwrap_or(0);
+    if 已有 >= 预期大小 {
+        已有 = 0;
+    }
+
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(180))
         .user_agent(T::下载_UA)
         .build();
-    let resp = agent
-        .get(GPU源)
-        .call()
-        .map_err(|e| T::下载_请求失败(e.to_string()))?;
-    let 总长 = resp
+    let mut req = agent.get(源);
+    if 已有 > 0 {
+        req = req.set("Range", &format!("bytes={已有}-"));
+    }
+    let resp = req.call().map_err(|e| T::下载_请求失败(e.to_string()))?;
+    let 状态 = resp.status();
+    let 续传 = 状态 == 206 && 已有 > 0;
+    if 状态 != 200 && 状态 != 206 {
+        return Err(format!("HTTP {状态}"));
+    }
+    let cl = resp
         .header("Content-Length")
         .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
-    if 总长 != 0 && 总长 != GPU大小 {
-        return Err(format!("远端尺寸不符：{总长} ≠ {}", GPU大小));
+    if cl != 0 {
+        let 期望 = if 续传 { 预期大小 - 已有 } else { 预期大小 };
+        if cl != 期望 {
+            return Err(format!("远端尺寸不符：{cl} ≠ {期望}"));
+        }
+    }
+    if !续传 {
+        已有 = 0;
     }
 
-    let mut rdr = resp.into_reader();
-    let mut f = std::fs::File::create(&临时).map_err(|e| format!("建临时文件失败：{e}"))?;
     let mut hasher = Sha256::new();
-    let mut 已下 = 0u64;
+    if 续传 {
+        // 跨会话续传：把 `.part` 已有字节补喂哈希（读一遍 13MB 毫秒级）
+        let mut 旧 = std::fs::File::open(&临时).map_err(|e| format!("读断点文件失败：{e}"))?;
+        let mut buf = vec![0u8; 262144];
+        let mut 喂 = 0u64;
+        while 喂 < 已有 {
+            let 要 = ((已有 - 喂) as usize).min(buf.len());
+            let k = 旧.read(&mut buf[..要]).map_err(|e| format!("读断点文件：{e}"))?;
+            if k == 0 {
+                break;
+            }
+            hasher.update(&buf[..k]);
+            喂 += k as u64;
+        }
+        if 喂 != 已有 {
+            return Err("断点文件读取不完整".into());
+        }
+        报进度(已有, 预期大小);
+    }
+
+    let mut f = if 续传 {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&临时)
+            .map_err(|e| format!("打开断点文件失败：{e}"))?
+    } else {
+        std::fs::File::create(&临时).map_err(|e| format!("建临时文件失败：{e}"))?
+    };
+    let mut rdr = resp.into_reader();
     let mut buf = vec![0u8; 262144];
+    let mut 已 = 已有;
     loop {
         let k = match rdr.read(&mut buf) {
             Ok(0) => break,
             Ok(k) => k,
-            Err(e) => {
-                let _ = std::fs::remove_file(&临时);
-                return Err(format!("读流失败：{e}"));
-            }
+            // 网络断：已下部分保留在 `.part`（下次续），不删
+            Err(e) => return Err(format!("读流失败：{e}（已保留断点，可重试续传）")),
         };
         hasher.update(&buf[..k]);
         if let Err(e) = f.write_all(&buf[..k]) {
-            let _ = std::fs::remove_file(&临时);
-            return Err(format!("写盘失败：{e}"));
+            return Err(format!("写盘失败：{e}（已保留断点，可重试续传）"));
         }
-        已下 += k as u64;
-        报进度(已下, GPU大小);
+        已 += k as u64;
+        报进度(已, 预期大小);
     }
     f.flush().ok();
     drop(f);
-    if 已下 != GPU大小 {
-        let _ = std::fs::remove_file(&临时);
-        return Err(format!("下载不完整：{已下} ≠ {}", GPU大小));
+    if 已 != 预期大小 {
+        // 不完整：保留 `.part`（断点资产）
+        return Err(format!("下载不完整：{已} ≠ {预期大小}（已保留断点，可重试续传）"));
     }
     let got = 十六进制(&hasher.finish());
-    if !got.eq_ignore_ascii_case(GPU_SHA256) {
+    if !got.eq_ignore_ascii_case(预期sha) {
+        // 数据可疑：丢弃，不能续（续了也过不了校验）
         let _ = std::fs::remove_file(&临时);
         return Err(format!("SHA256 校验失败（got {got}）——已丢弃，请重试"));
     }
-    // 「exe 旁边只留一个」：删旧 → 原子改名（主 ffmpeg 同款语义）
+    // 「只留一个」：删旧 → 原子改名
     if 目标.exists() {
-        let _ = std::fs::remove_file(&目标);
+        let _ = std::fs::remove_file(目标);
     }
-    std::fs::rename(&临时, &目标).map_err(|e| {
+    std::fs::rename(&临时, 目标).map_err(|e| {
         let _ = std::fs::remove_file(&临时);
         format!("改名失败：{e}")
     })?;
-    Ok(目标)
+    清缓存();
+    Ok(())
 }
 
-/// 解析 GPU 版 ffmpeg 的可用路径：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → exe 旁。
+/// 解析 GPU 版 ffmpeg 的可用路径：
+/// `ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → 收纳目录（下载落点）→ exe 旁（旧版遗留）。
 ///
 /// UI（App 启动探测）与 CLI（`Cfg::default`）共用同一条链——
-/// 「下载到 exe 旁即零配置可用」。返回前校验文件存在；全都不存在 = `None`。
+/// 「下载到收纳目录即零配置可用」。返回前校验文件存在；全都不存在 = `None`。
 pub fn 找一个能用的GPU() -> Option<String> {
     let 候选 = std::env::var("ZT_GPUFFMPEG")
         .ok()
@@ -675,6 +818,15 @@ pub fn 找一个能用的GPU() -> Option<String> {
         })
         .or_else(|| {
             let p = GPU目标路径();
+            if p.is_file() {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            // 旧版落点（收纳改造前直接放 exe 旁）—— 兼容读取
+            let p = exe旁().join("ffmpeg_mui.exe");
             if p.is_file() {
                 Some(p.to_string_lossy().to_string())
             } else {
@@ -703,9 +855,9 @@ pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf
 
     let mut 错误集: Vec<String> = Vec::new();
 
-    // ① 分片并行（轻量云 + 云开发同时要片）—— 失败自动回退全量源
-    match 下载分片版(目标, 报进度) {
-        Ok(说明) => return Ok((说明, 目标.to_path_buf())),
+    // ① 分片并行 + 片级断点续传（轻量云 + 云开发同时要片）—— 失败自动回退全量源
+    match 分片下载核心(目标, &原版规格(), 报进度) {
+        Ok(()) => return Ok(("分片源（轻量云+云开发，断点续传）".to_string(), 目标.to_path_buf())),
         Err(e) => 错误集.push(format!("分片源：{e}")),
     }
 
@@ -734,76 +886,139 @@ pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf
     Err(T::下载_全部失败(错误集.join("；")))
 }
 
-// ── 分片并行下载实现 ──────────────────────────────────────────
+// ── 分片并行下载核心（原版 / mui 共用；带片级断点续传）─────────────
 
-fn 片大小(i: usize) -> u64 {
-    if i + 1 == 分片数 { 末片大小 } else { 分片大小 }
+/// 分片下载的规格 —— 原版 ffmpeg 与 ffmpeg_mui 共用同一套「下载 / 断点续传 / 校验」核心。
+struct 分片规格 {
+    /// 每片字节数（长度 = 片数，末片允许不同）
+    片们: Vec<u64>,
+    /// 分片源基址（轮换使用：每片 URL = 基址 + 前缀 + 两位序号）
+    源基址: &'static [&'static str],
+    /// 分片文件名前缀（"ffmpeg.part" → "ffmpeg.part00"）
+    前缀: &'static str,
+    /// 拼接后必须匹配的 SHA256（防劫持 / 损坏的最终防线）
+    整体sha: &'static str,
+    /// 续传缓存目录名（收纳目录下；片级断点就存在这里）
+    缓存名: &'static str,
 }
 
-/// 分片临时目录（只在 exe 旁边，绝不碰 C 盘其它位置）
-fn 分片临时目录() -> PathBuf {
-    exe旁().join(".zt-ffmpeg-parts")
+/// 原版的续传缓存目录名
+const 原版缓存名: &str = ".zt-ffmpeg-parts";
+
+/// mui 的续传缓存目录名（`下载GPU` 直链成功后的清理也用它）
+const MUI缓存名: &str = ".zt-ffmpeg_mui-parts";
+
+/// 原版 ffmpeg 的分片规格（10 片；分片源：轻量云 + 云开发）
+fn 原版规格() -> 分片规格 {
+    let mut 片们 = vec![分片大小; 分片数 - 1];
+    片们.push(末片大小);
+    分片规格 {
+        片们,
+        源基址: 分片源列表,
+        前缀: "ffmpeg.part",
+        整体sha: 整体SHA256,
+        缓存名: 原版缓存名,
+    }
 }
 
-/// 并行拉取全部分片 → 拼接 → SHA256 整体校验 → 原子改名。
-/// 任何失败都会清理临时目录并返回 Err。
-fn 下载分片版(目标: &Path, 报进度: 进度回调) -> Result<String, String> {
-    let 目录 = 分片临时目录();
-    let _ = std::fs::remove_dir_all(&目录);
-    std::fs::create_dir_all(&目录).map_err(|e| format!("建分片临时目录失败：{e}"))?;
+/// mui 的分片规格（8 片；分片源：CloudBase 单源，直链兜底见 [`GPU源`]）
+fn mui规格() -> 分片规格 {
+    分片规格 {
+        片们: vec![GPU分片大小; GPU分片数],
+        源基址: MUI源列表,
+        前缀: "ffmpeg_mui.part",
+        整体sha: GPU_SHA256,
+        缓存名: MUI缓存名,
+    }
+}
 
-    let 已完成 = AtomicU64::new(0);
-    let 队列 = std::sync::Mutex::new(
-        (0..分片数).collect::<std::collections::VecDeque<usize>>(),
-    );
-    let 错误集 = std::sync::Mutex::new(Vec::<String>::new());
+/// 分片并行下载核心（**片级断点续传**）→ 拼接 → 整体 SHA256 → 原子改名。
+///
+/// * 断点续传：完整尺寸的片保留并跳过；残缺片删除重下。并发 = min(4, 片数)。
+/// * 失败哲学：网络失败**保留已完成片**（下次续传）；SHA256 失败**清空全部片**
+///   （数据可疑，不能信任任何一片，下次从头来）。
+/// * 进度：下载阶段实时上报（含断点起跳）；拼接阶段不报（本地读+写，秒级）。
+fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进度回调) -> Result<(), String> {
+    let 总: u64 = 规格.片们.iter().sum();
+    let 目录 = 依赖目录().join(规格.缓存名);
+    std::fs::create_dir_all(&目录).map_err(|e| format!("建分片缓存目录失败：{e}"))?;
+    let 回调锁 = Mutex::new(报进度); // `&mut FnMut` 跨线程共享：锁串行化
 
-    // 4 个工作线程从同一个队列抡分片；偶数片先试轻量云、奇数片先试云开发，
-    // 默认就把出网流量对半分给两个源（首选源失败自动换下一个）。
-    let 并发 = 4.min(分片源列表.len()).max(1).min(分片数);
-    std::thread::scope(|s| {
-        for _ in 0..并发 {
-            s.spawn(|| loop {
-                let i = match 队列.lock().unwrap().pop_front() {
-                    Some(i) => i,
-                    None => break,
-                };
-                let mut 最后错误 = String::from("无可用分片源");
-                for k in 0..分片源列表.len() {
-                    let url = format!(
-                        "{}ffmpeg.part{:02}",
-                        分片源列表[(i + k) % 分片源列表.len()],
-                        i
-                    );
-                    let 落盘 = 目录.join(format!("p{i:02}.tmp"));
-                    match 拉一片(&url, 片大小(i), &落盘, &已完成) {
-                        Ok(()) => {
-                            最后错误.clear();
-                            break;
-                        }
-                        Err(e) => 最后错误 = format!("{url} → {e}"),
-                    }
+    // ── 断点扫描：完整片保留、残缺片删掉重下 ──
+    let mut 未完: Vec<usize> = Vec::new();
+    let mut 已完字节 = 0u64;
+    for (i, &sz) in 规格.片们.iter().enumerate() {
+        let p = 目录.join(format!("p{i:02}.tmp"));
+        match std::fs::metadata(&p) {
+            Ok(m) if m.len() == sz => 已完字节 += sz,
+            _ => {
+                if p.exists() {
+                    let _ = std::fs::remove_file(&p);
                 }
-                if !最后错误.is_empty() {
-                    错误集.lock().unwrap().push(format!("part{i:02} ← {最后错误}"));
-                }
-            });
+                未完.push(i);
+            }
         }
-    });
-
-    let 错误 = 错误集.into_inner().unwrap();
-    if !错误.is_empty() {
-        let _ = std::fs::remove_dir_all(&目录);
-        return Err(错误.join("；"));
+    }
+    if 已完字节 > 0 {
+        // 断点起跳：UI 进度条直接从已完成部分开始
+        if let Ok(mut cb) = 回调锁.lock() {
+            cb(已完字节, 总);
+        }
     }
 
-    // 按序拼接 + 整体 SHA256（防运营商劫持 / 传输损坏的最终防线）
+    if !未完.is_empty() {
+        let 已完成 = Mutex::new(已完字节);
+        let 队列 = Mutex::new(std::collections::VecDeque::from(未完));
+        let 错误集 = Mutex::new(Vec::<String>::new());
+
+        // 4 个工作线程从同一个队列抡分片；分片 URL 按 (片号 + 轮次) 轮换源
+        // （原版 = 轻量云/云开发对半分；mui = 单源）。首选源失败自动换下一个。
+        let 并发 = 4.min(规格.片们.len()).max(1);
+        std::thread::scope(|s| {
+            for _ in 0..并发 {
+                s.spawn(|| loop {
+                    let i = match 队列.lock().unwrap_or_else(|e| e.into_inner()).pop_front() {
+                        Some(i) => i,
+                        None => break,
+                    };
+                    let mut 最后错误 = String::from("无可用分片源");
+                    for k in 0..规格.源基址.len() {
+                        let url = format!(
+                            "{}{}{:02}",
+                            规格.源基址[(i + k) % 规格.源基址.len()],
+                            规格.前缀,
+                            i
+                        );
+                        let 落盘 = 目录.join(format!("p{i:02}.tmp"));
+                        match 拉一片(&url, 规格.片们[i], &落盘, &已完成, 总, &回调锁) {
+                            Ok(()) => {
+                                最后错误.clear();
+                                break;
+                            }
+                            Err(e) => 最后错误 = format!("{url} → {e}"),
+                        }
+                    }
+                    if !最后错误.is_empty() {
+                        错误集
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(format!("part{i:02} ← {最后错误}"));
+                    }
+                });
+            }
+        });
+        let 错误 = 错误集.into_inner().unwrap_or_else(|e| e.into_inner());
+        if !错误.is_empty() {
+            // ⚠️ 已完成片**保留**（断点资产）——只报错，不清目录
+            return Err(错误.join("；"));
+        }
+    }
+
+    // ── 拼接 + 整体 SHA256（防运营商劫持 / 传输损坏的最终防线）──
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
-    let mut out =
-        std::fs::File::create(&临时).map_err(|e| format!("建拼接文件失败：{e}"))?;
+    let mut out = std::fs::File::create(&临时).map_err(|e| format!("建拼接文件失败：{e}"))?;
     let mut hasher = Sha256::new();
-    let mut 拼好 = 0u64;
-    for i in 0..分片数 {
+    for i in 0..规格.片们.len() {
         let mut f = std::fs::File::open(目录.join(format!("p{i:02}.tmp")))
             .map_err(|e| format!("读分片 {i:02} 失败：{e}"))?;
         let mut buf = vec![0u8; 262144];
@@ -814,13 +1029,13 @@ fn 下载分片版(目标: &Path, 报进度: 进度回调) -> Result<String, Str
             }
             out.write_all(&buf[..k]).map_err(|e| format!("写拼接文件：{e}"))?;
             hasher.update(&buf[..k]);
-            拼好 += k as u64;
-            报进度(拼好, 分片总大小);
         }
     }
     out.flush().ok();
+    drop(out);
     let got = 十六进制(&hasher.finish());
-    if !got.eq_ignore_ascii_case(整体SHA256) {
+    if !got.eq_ignore_ascii_case(规格.整体sha) {
+        // 数据可疑：清空全部片（不能信任任何一片），下次从头来
         let _ = std::fs::remove_file(&临时);
         let _ = std::fs::remove_dir_all(&目录);
         return Err(format!("拼接后 SHA256 不符：got {got}"));
@@ -834,12 +1049,24 @@ fn 下载分片版(目标: &Path, 报进度: 进度回调) -> Result<String, Str
         format!("改名失败：{e}")
     })?;
     let _ = std::fs::remove_dir_all(&目录);
+    if let Ok(mut cb) = 回调锁.lock() {
+        cb(总, 总);
+    }
     清缓存();
-    Ok("分片源（轻量云+云开发 并行）".to_string())
+    Ok(())
 }
 
-/// 下载单个分片：校验 Content-Length、流式落盘、累加全局进度。
-fn 拉一片(url: &str, 预期: u64, 落盘: &Path, 已完成: &AtomicU64) -> Result<(), String> {
+/// 下载单个分片：校验 Content-Length、流式落盘、**实时上报总进度**。
+///
+/// 失败时把本片已累计的字节从进度里减掉（该片重来时重新计），残缺文件删除。
+fn 拉一片(
+    url: &str,
+    预期: u64,
+    落盘: &Path,
+    已完成: &Mutex<u64>,
+    总: u64,
+    回调: &Mutex<&mut (dyn FnMut(u64, u64) + Send)>,
+) -> Result<(), String> {
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
@@ -854,8 +1081,7 @@ fn 拉一片(url: &str, 预期: u64, 落盘: &Path, 已完成: &AtomicU64) -> Re
         return Err(format!("尺寸不符：远端 {cl} ≠ 预期 {预期}"));
     }
     let mut rdr = resp.into_reader();
-    let mut f =
-        std::fs::File::create(落盘).map_err(|e| format!("建临时文件失败：{e}"))?;
+    let mut f = std::fs::File::create(落盘).map_err(|e| format!("建临时文件失败：{e}"))?;
     let mut buf = vec![0u8; 131072];
     let mut n = 0u64;
     loop {
@@ -865,10 +1091,21 @@ fn 拉一片(url: &str, 预期: u64, 落盘: &Path, 已完成: &AtomicU64) -> Re
         }
         f.write_all(&buf[..k]).map_err(|e| format!("写盘失败：{e}"))?;
         n += k as u64;
-        已完成.fetch_add(k as u64, Ordering::Relaxed);
+        // 进度累计 + 上报（锁串行化回调，UI 侧 100ms 轮询取最新值）
+        let 当前 = {
+            let mut 已 = 已完成.lock().unwrap_or_else(|e| e.into_inner());
+            *已 += k as u64;
+            *已
+        };
+        if let Ok(mut cb) = 回调.lock() {
+            cb(当前, 总);
+        }
     }
     if n != 预期 {
         let _ = std::fs::remove_file(落盘);
+        // 本片作废：把进度减回去（重试时重新计）
+        let mut 已 = 已完成.lock().unwrap_or_else(|e| e.into_inner());
+        *已 = 已.saturating_sub(n);
         return Err(format!("下载不完整：{n} ≠ {预期}"));
     }
     Ok(())
@@ -1231,6 +1468,23 @@ mod tests {
         assert!(
             分片大小 == 末片大小 + 4,
             "分片大小({分片大小}) 应比末片({末片大小}) 大 4 字节（实测：8763802 vs 8763798）"
+        );
+    }
+
+    /// ★ mui 分片常量必须自洽 —— 13_675_520 = 8 × 1_709_440（整除）。
+    ///
+    /// 与「分片常量自洽」同理：片表是算术关系，手工维护极易改一个忘一个；
+    /// mui 每片**一样大**（不像原版末片差 4 字节），断言直接乘。
+    #[test]
+    fn mui分片常量自洽() {
+        assert_eq!(
+            GPU分片大小 * GPU分片数 as u64,
+            GPU大小,
+            "GPU 分片大小 × 片数 必须等于 GPU大小（否则整体 SHA 必失败）"
+        );
+        assert_eq!(
+            GPU大小, 13_675_520,
+            "GPU大小必须等于 dist 里定稿的 ffmpeg_mui.exe 实测大小"
         );
     }
 

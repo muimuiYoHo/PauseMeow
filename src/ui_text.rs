@@ -1110,17 +1110,10 @@ pub fn ffmpeg_缺失提示(缺什么: &str) -> String {
     format!("本机 ffmpeg 不可用：{}", 缺什么)
 }
 pub const ffmpeg_缺失说明: &str = "\
-本喵可以自动下载 ffmpeg.exe 并放到本程序旁边；
-也可以自己下载后把 ffmpeg.exe 放到本喵旁边。";
+本喵可以自动下载 ffmpeg.exe 并放进「喵干活的依赖」文件夹；
+也可以自己下载后把 ffmpeg.exe 放进「喵干活的依赖」文件夹。";
 pub const ffmpeg_未找到说明: &str = "本机没有检测到可用的 ffmpeg，点「下载定制 ffmpeg」本喵帮你取回来~";
 pub const ffmpeg_重新检测_提示: &str = "清掉缓存重新扫描一遍本机（下载完 / 自己放好 ffmpeg.exe 之后点这里）";
-pub fn ffmpeg_下载中(已: u64, 总: u64) -> String {
-    if 总 > 0 {
-        format!("下载中 {:.1} / {:.1} MB", 已 as f64 / 1048576.0, 总 as f64 / 1048576.0)
-    } else {
-        format!("下载中 {:.1} MB", 已 as f64 / 1048576.0)
-    }
-}
 
 // ── ffmpeg 自定义位置（用户 2026-10-11 要求）──
 
@@ -1132,7 +1125,8 @@ pub fn ffmpeg_自定义提示(当前: &str) -> String {
     if 当前.is_empty() {
         "\
 寻找顺序
--喵旁边的 ffmpeg.exe（或 bin\\ 下）
+-「喵干活的依赖」文件夹里的 ffmpeg.exe
+-程序旁边的 ffmpeg.exe（或 bin\\ 下，旧版位置）
 -系统 PATH 里的 ffmpeg
 -都不可用询问下载
 
@@ -1305,7 +1299,8 @@ pub const 说明_GPU混合: &str = "\
 把一段扫描交给显卡（NVDEC 解码 + canvasgrab 单下载链）：~970 帧/秒且不挑内容
 
 · 前提：GPU 版 ffmpeg（ffmpeg_mui，含 canvasgrab 滤镜）——
-  在 zanting-miao.ini 里加 gpu_ffmpeg_path=…（或设 ZT_GPUFFMPEG 环境变量）
+  没装时点「开」会自动从云端下载（约 13MB，放进「喵干活的依赖」文件夹）
+  （高级：也可自己把 ffmpeg_mui.exe 放进去，或 ini 里用 gpu_ffmpeg_path=… 指定）
 · 实测（3 段 CPU + 1 段 GPU）：8.9 秒 / 3182 帧/秒 —— 比纯 CPU 快约 0.9 秒
 · 混合时全链自动统一：禁「跳过去块滤波」+ 精度语义对齐（跨段像素基线一致）
 · 输出与纯 CPU 逐字节等价（全片 28425 帧 md5 验证 · 2026-10-15）
@@ -1314,8 +1309,8 @@ pub const 说明_GPU混合: &str = "\
 ";
 
 /// GPU 混合被禁：未找到 GPU 版 ffmpeg
-pub const GPU混合_禁用于_无ffmpeg: &str = "\
-未找到 GPU 版 ffmpeg —— 在 zanting-miao.ini 里加一行 gpu_ffmpeg_path=…（指向 ffmpeg_mui），或设 ZT_GPUFFMPEG 环境变量";
+pub const GPU混合_禁用于_无ffmpeg: &str =
+    "未找到 GPU 版 ffmpeg（ffmpeg_mui）—— 打开「GPU 混合」会自动从云端下载（约 13MB）";
 
 /// 「GPU 段位置」行
 pub const 参数_GPU段位置行: &str = "GPU 段位置";

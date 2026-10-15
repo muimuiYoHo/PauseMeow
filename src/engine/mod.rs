@@ -704,7 +704,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 硬件方案.备注.as_deref(),
             ),
         );
-        // ── GPU 混合会话（ZT_GPUFFMPEG + `--gpu-seg`）：像素基线统一为非 skip_lf ──
+        // ── GPU 混合会话（`--gpu-seg` + GPU 版 ffmpeg 就绪）：像素基线统一为非 skip_lf ──
         //
         // NVDEC 无法 skip_loop_filter（硬解必经 deblock）；若 CPU 段带 skip_lf 而
         // GPU 段不带，两类段的像素基线不一致，会干扰段间锚对齐与边界帧差。统一到
@@ -715,7 +715,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         if cfg.gpu段数 > 0 && cfg.gpu_ffmpeg.is_none() {
             push_log(
                 &sh,
-                "GPU 混合：设了 --gpu-seg 但 ZT_GPUFFMPEG 未设（不可用）——本会话按全 CPU 跑"
+                "GPU 混合：设了 --gpu-seg 但没找到 GPU 版 ffmpeg（ffmpeg_mui）——本会话按全 CPU 跑"
                     .to_string(),
             );
         }
