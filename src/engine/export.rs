@@ -774,6 +774,22 @@ fn 输入硬解参数(开: bool) -> Vec<String> {
 
 /// 跑一个 ffmpeg，解析 `-progress pipe:1` 推进进度；返回是否成功。
 fn 跑(ffmpeg: &str, 参数: &[String], sh: &Arc<Mutex<Shared>>, 总帧: usize) -> Result<(), String> {
+    跑_数帧(ffmpeg, 参数, sh, 总帧).map(|_| ())
+}
+
+/// 与 [`跑`] 相同，但额外返回 ffmpeg `-progress` 的**最终 `frame=` 计数**
+/// （参数里需带 `-progress pipe:1`；没有该参数时返回 0）。
+///
+/// 用途：直通「抽片段」的**帧数校验** —— `-c copy` 的输入 seek 落点在部分
+/// 容器（如无关键帧索引的 flv）上不可预测，会让片段丢帧/多帧；帧数对不上
+/// `(e - s)` 就否决直通（调用方回退重编码，宁慢勿错）。
+/// 根因与实测数据见 `文档/flv直通丢帧调查-2026-10-15.md`。
+fn 跑_数帧(
+    ffmpeg: &str,
+    参数: &[String],
+    sh: &Arc<Mutex<Shared>>,
+    总帧: usize,
+) -> Result<usize, String> {
     let mut child = Command::new(ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"])
         .args(参数)
@@ -782,14 +798,18 @@ fn 跑(ffmpeg: &str, 参数: &[String], sh: &Arc<Mutex<Shared>>, 总帧: usize) 
         .spawn()
         .map_err(|e| format!("启动 ffmpeg 失败：{e}"))?;
 
-    // `-progress pipe:1` 打在 stdout；逐行读 `frame=N` 换算进度。
+    // `-progress pipe:1` 打在 stdout；逐行读 `frame=N`（进度 + 最终帧数）。
+    let 帧数 = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut 读线程 = None;
     if let Some(out) = child.stdout.take() {
         let sh2 = sh.clone();
-        std::thread::spawn(move || {
+        let 帧数2 = 帧数.clone();
+        读线程 = Some(std::thread::spawn(move || {
             let r = BufReader::new(out);
             for line in r.lines().map_while(Result::ok) {
                 if let Some(v) = line.strip_prefix("frame=") {
                     let n: usize = v.trim().parse().unwrap_or(0);
+                    帧数2.store(n, std::sync::atomic::Ordering::Relaxed);
                     if let Ok(mut g) = sh2.lock() {
                         if 总帧 > 0 {
                             g.progress = (n as f32 / 总帧 as f32).min(1.0) * 0.98;
@@ -797,11 +817,14 @@ fn 跑(ffmpeg: &str, 参数: &[String], sh: &Arc<Mutex<Shared>>, 总帧: usize) 
                     }
                 }
             }
-        });
+        }));
     }
     let out = child.wait_with_output().map_err(|e| format!("等待 ffmpeg 失败：{e}"))?;
+    if let Some(t) = 读线程 {
+        let _ = t.join();
+    }
     if out.status.success() {
-        Ok(())
+        Ok(帧数.load(std::sync::atomic::Ordering::Relaxed))
     } else {
         let e = String::from_utf8_lossy(&out.stderr);
         Err(format!("ffmpeg 退出码 {:?}：{}", out.status.code(), e.trim().chars().take(400).collect::<String>()))
@@ -913,30 +936,34 @@ fn 音频复制流剪接(
         // 输入 seek 提前量：要盖过解复用器的 seek 粒度（本素材实测 ~2.1 s）。
         // 提前量本身不花钱（输入 seek 是常数开销），给足一点更稳。
         let 预跑 = 起.min(10.0);
+        let 输入起 = 起 - 预跑;
         let p = 目录.join(format!("{暂}.zca{i:04}.{音频中间容器}"));
-        跑(
-            ffmpeg,
-            &[
-                "-ss".into(),
-                format!("{:.6}", 起 - 预跑),
-                "-i".into(),
-                参.视频.clone(),
-                // ★ 输出 seek：把输入 seek 多带进来的那段丢掉。少了这一行，
-                //   每段会多出约 2.1 s（见函数头第 1 条）。
-                "-ss".into(),
-                format!("{预跑:.6}"),
-                "-t".into(),
-                format!("{时长:.6}"),
-                "-vn".into(),
-                "-map".into(),
-                "0:a".into(),
-                "-c:a".into(),
-                "copy".into(),
-                p.to_string_lossy().into_owned(),
-            ],
-            sh,
-            1,
-        )?;
+        let mut a: Vec<String> = Vec::new();
+        // `-ss 0` 省略不写（同抽片段：0 不需要 seek；flv 等容器对输入 seek 的
+        // 落点不可预测，无谓的 seek 反而可能丢内容）。
+        if 输入起 > 1e-9 {
+            a.push("-ss".into());
+            a.push(format!("{输入起:.6}"));
+        }
+        a.push("-i".into());
+        a.push(参.视频.clone());
+        if 预跑 > 1e-9 {
+            // ★ 输出 seek：把输入 seek 多带进来的那段丢掉。少了这一行，
+            //   每段会多出约 2.1 s（见函数头第 1 条）。
+            a.push("-ss".into());
+            a.push(format!("{预跑:.6}"));
+        }
+        a.extend([
+            "-t".into(),
+            format!("{时长:.6}"),
+            "-vn".into(),
+            "-map".into(),
+            "0:a".into(),
+            "-c:a".into(),
+            "copy".into(),
+            p.to_string_lossy().into_owned(),
+        ]);
+        跑(ffmpeg, &a, sh, 1)?;
         片段.push(p);
     }
     if 片段.is_empty() {
@@ -1474,7 +1501,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     if 参.保留原关键帧 {
         if let Some(g) = &直通用ffmpeg {
             if 区间全在关键帧上(&参.区间, 参.fps, &键) {
-                match 直通导出(sh, g, 参, &目录, 源有音频) {
+                match 直通导出(sh, g, 参, &目录, 源有音频, &键) {
                     Ok(实际) => {
                         let 用时 = t0.elapsed().as_secs_f32();
                         let 地板 = crate::engine::decode::读解码地板(&参.视频);
@@ -1803,6 +1830,7 @@ fn 直通导出(
     参: &选项,
     目录: &Path,
     源有音频: bool,
+    键: &[f32],
 ) -> Result<String, String> {
     let 暂 = 暂名(&参.输出);
 
@@ -1814,27 +1842,88 @@ fn 直通导出(
             g.progress = i as f32 / 参.区间.len() as f32 * 0.5;
         }
         let p = 目录.join(format!("{}.zcp{:04}.mkv", 暂, i));
-        跑(
-            ffmpeg,
-            &[
-                "-hide_banner".into(),
-                "-loglevel".into(),
-                "error".into(),
-                "-nostdin".into(),
-                "-ss".into(),
-                format!("{:.6}", *s as f64 / 参.fps as f64),
-                "-to".into(),
-                format!("{:.6}", *e as f64 / 参.fps as f64),
-                "-i".into(),
-                参.视频.clone(),
-                "-c".into(),
-                "copy".into(),
-                "-an".into(),
-                p.to_string_lossy().into_owned(),
-            ],
+        let 期望帧 = e - s;
+        let mut a: Vec<String> = vec![
+            "-hide_banner".into(),
+            "-loglevel".into(),
+            "error".into(),
+            "-nostdin".into(),
+        ];
+        // `-ss 0` 省略不写：0 不需要 seek，且部分容器（flv，无关键帧索引）的
+        // 输入 seek 落点不可预测 —— 实测 `-ss 0` 会落到第二个关键帧、丢头部
+        // 内容（见《flv直通丢帧调查-2026-10-15.md》）。
+        //
+        // > 0 时用**关键帧表的精确时刻**（而不是「帧号 / fps」换算）：帧号取整
+        // 会让目标落在关键帧时刻之前一点点，BACKWARD seek 于是退到**前一个
+        // 关键帧**、整段多出 1 个 GOP —— B94 实测期望 4445 帧、实际 4508 帧
+        // （多 2.1s），而多出的视频头会与按秒剪的音频错位。加半帧余量保证
+        // 「≤ 目标的最近关键帧」就是它自己（半帧远小于任何 GOP）。
+        let 目标秒 = if *s > 0 {
+            let 帧秒 = *s as f64 / 参.fps as f64;
+            let 半帧 = 0.5 / 参.fps as f64;
+            // ① 该起点对应的关键帧精确时刻（找不到就退回帧号换算）。
+            let 容差 = 1.0 / 参.fps as f64 + 1e-6;
+            let 键秒 = 键
+                .iter()
+                .map(|k| *k as f64)
+                .find(|k| (*k - 帧秒).abs() <= 容差)
+                .unwrap_or(帧秒);
+            // ② seek 目标要**越过**关键帧时刻一段余量：
+            //    容器「样本时间轴」与「理想 N/fps 时间轴」常有漂移（edit list、
+            //    错乱的 composition offset、双倍帧间隔……）——B94 实测某素材从
+            //    52s 起漂移超半帧、900s 处近 1 秒；目标不足时 BACKWARD seek 会
+            //    退到**前一个关键帧**（整段多 1 个 GOP、与按秒剪的音频错位）。
+            //    1.05s 余量实测覆盖 4s~900s 全部落点测试；但不能越过「下一个
+            //    关键帧」（否则 seek 直接跳到它），用键表封顶。
+            let 余量 = 1.05f64;
+            let 下一键 = 键
+                .iter()
+                .map(|k| *k as f64)
+                .filter(|k| *k > 键秒 + 0.001)
+                .fold(f64::INFINITY, f64::min);
+            let 上限 = (下一键 - 键秒 - 0.1).max(半帧);
+            键秒 + 余量.min(上限)
+        } else {
+            0.0
+        };
+        if *s > 0 {
+            a.push("-ss".into());
+            a.push(format!("{目标秒:.6}"));
+        }
+        a.extend([
+            "-to".into(),
+            format!("{:.6}", *e as f64 / 参.fps as f64),
+            "-i".into(),
+            参.视频.clone(),
+            "-c".into(),
+            "copy".into(),
+            "-an".into(),
+            // ★ 数帧（校验用）：seek 落点漂移会让片段丢帧/多帧，帧数对不上
+            //   `(e - s)` 就否决直通（调用方回退重编码）。
+            "-progress".into(),
+            "pipe:1".into(),
+            p.to_string_lossy().into_owned(),
+        ]);
+        let 实际帧 = 跑_数帧(ffmpeg, &a, sh, 期望帧)?;
+        push_log(
             sh,
-            1,
-        )?;
+            format!(
+                "抽片段 {}/{}：起 {:.4}s（帧 {s}）· 期望 {期望帧} 帧 · 实际 {实际帧} 帧",
+                i + 1,
+                参.区间.len(),
+                目标秒,
+            ),
+        );
+        // 容差 ±4 帧：正常「边界抖动」（-ss/-to 取整、B 帧重排、时间戳错乱素材
+        // 的停止边界）可达 3~4 帧；而「seek 落错关键帧」是整 GOP 级（≥30 帧）
+        // 的差异——两者量级悬殊，±4 足以区分。
+        if 实际帧.abs_diff(期望帧) > 4 {
+            let _ = std::fs::remove_file(&p);
+            return Err(format!(
+                "抽片段 {} 帧数校验失败：期望 {期望帧}，实际 {实际帧}（seek 落点不可信）",
+                i + 1
+            ));
+        }
         片段.push(p);
     }
 
