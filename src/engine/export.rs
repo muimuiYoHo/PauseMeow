@@ -750,6 +750,10 @@ fn 编码参数(编名: &str, 源码率_kbps: Option<u32>) -> Vec<String> {
     if 名 == "libx265" || 名.starts_with("hevc") {
         v.extend(["-tag:v", "hvc1"].map(String::from));
     }
+    // 高位深统一降到 8bit（用户定案 2026-10-15「静默降 8」）——
+    // 无条件 `yuv420p`：x264/x265（8bit-only 构建）不再报错、hevc_nvenc 也统一出
+    // 8bit，编码出口行为完全一致；x264 若不强制会直接报 not compiled 错误。
+    // 无损直通（`-c copy`）不经过编码器，不受影响。
     v.extend(["-pix_fmt", "yuv420p"].map(String::from));
     v
 }
@@ -864,8 +868,12 @@ fn 导出一块(
     a.push("-i".to_owned());
     a.push(参.视频.clone());
 
+    // ⚠️ `-filter_complex_script` 在 ffmpeg 9.0 已被**删除**（7.1 起弃用）——
+    //    我们的 mui（9.0.2）直接报 Unrecognized option（2026-10-15 B96 实锤：
+    //    GPU 重编码经 mui 全挂）。新语法 `-/filter_complex <文件>` 在 7.1
+    //    （cat / gyan）与 9.0.2（mui）上都可用，统一用它（语义完全等价）。
     a.extend([
-        "-filter_complex_script".to_owned(),
+        "-/filter_complex".to_owned(),
         脚本.to_string_lossy().into_owned(),
         "-map".to_owned(),
         "[outv]".to_owned(),
@@ -1077,7 +1085,8 @@ fn 剪音频_重编(
         &[
             "-i".into(),
             参.视频.clone(),
-            "-filter_complex_script".into(),
+            // 同 `导出一块`：9.0 删除了 -filter_complex_script，统一 `-/filter_complex`。
+            "-/filter_complex".into(),
             脚本.to_string_lossy().into_owned(),
             "-map".into(),
             "[outa]".into(),
@@ -1532,6 +1541,14 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
 
     // ── ③ 单遍滤镜编码（按 Python 版的分组上限切块）──
     //（源有音频已在 ①.5 探测，直通 / 重编码两条路径共用，不再重复 spawn）
+
+    // ★ 高位深（10bit+）**静默降 8bit** 编码（2026-10-15 用户定案，取代早间的
+    //   「直接拒绝」）：不失败、不弹错——`编码参数` 统一强制 `yuv420p` 把降位
+    //   显式化（x264 原本会直接报 not compiled、x265 会隐式转换，行为不一）。
+    //   无损直通全链 `-c copy`，不经过这里、不受影响。
+    if 源.位深 > 8 {
+        push_log(sh, crate::ui_text::日志_高位深降位(源.位深));
+    }
 
     let 暂 = 暂名(&参.输出);
     let 块数 = 参.区间.len().div_ceil(每块区间上限).max(1);

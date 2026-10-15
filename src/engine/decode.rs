@@ -422,12 +422,60 @@ fn probe_frames_裸(ffmpeg: &str, video: &str) -> Option<usize> {
 }
 
 /// 源视频的编码信息 —— 导出时「视频参数照抄不动」就靠它。
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct 源视频 {
     /// 编码家族，例如 `h264` / `hevc` / `av1`（取 `Video:` 后第一个词）
     pub 编码: Option<String>,
     /// **视频轨**码率（kb/s）
     pub 码率_kbps: Option<u32>,
+    /// 像素格式位深（8 = 普通；10/12/16 = 高位深）。探测不到按 8 处理。
+    pub 位深: u8,
+}
+
+impl Default for 源视频 {
+    fn default() -> Self {
+        Self {
+            编码: None,
+            码率_kbps: None,
+            位深: 8,
+        }
+    }
+}
+
+/// 从 `ffmpeg -i` 的 Video 流行里取像素格式：`Video:` 后的**第二个逗号段**
+/// （第一段是编码名 + tag），去掉 `(...)` 后缀。
+/// `... Video: h264 (High) (avc1 / 0x31637661), yuv420p(tv, bt709), ...` → `yuv420p`
+fn 从视频行取像素格式(行: &str) -> Option<String> {
+    let 尾 = 行.split_once("Video:").map(|(_, t)| t)?;
+    尾.split(',')
+        .nth(1)
+        .map(|t| t.trim().split('(').next().unwrap_or("").trim().to_owned())
+}
+
+/// 从像素格式名判位深：只认常见「高位深后缀」（`...p10le` / `p010le` / `gray16be`）。
+/// 不认识的（含 nv12 这类名字带数字的 8bit）一律 8 —— 宁可漏报（编码器层面还会
+/// 再报错），绝不误报（误报会把正常 8bit 导出挡死）。
+fn 像素格式位深(名: &str) -> u8 {
+    const 后缀表: &[(&str, u8)] = &[
+        ("10le", 10),
+        ("10be", 10),
+        ("12le", 12),
+        ("12be", 12),
+        ("14le", 14),
+        ("14be", 14),
+        ("16le", 16),
+        ("16be", 16),
+        ("48le", 48),
+        ("48be", 48),
+        ("64le", 64),
+        ("64be", 64),
+    ];
+    for (尾, 深) in 后缀表 {
+        if 名.ends_with(尾) {
+            return *深;
+        }
+    }
+    8
 }
 
 /// 探测源视频的编码家族与视频轨码率。
@@ -466,6 +514,11 @@ pub fn probe_source_video(ffmpeg: &str, video: &str) -> 源视频 {
             .find(|t| !t.is_empty())
             .map(|t| t.to_owned());
     }
+
+    // 位深：给导出侧的「高位深直拒」用（10bit+ 源不许进 8bit-only 编码器）。
+    信息.位深 = 从视频行取像素格式(行)
+        .map(|px| 像素格式位深(&px))
+        .unwrap_or(8);
 
     // "..., 5968 kb/s, 60 fps, ..." → 取 " kb/s" 前面那个数
     if let Some(i) = 行.find(" kb/s") {
@@ -2332,6 +2385,43 @@ pub fn scan_hud_池(
 mod tests {
     use super::*;
     use crate::engine::跳帧判据::{定长, 状态窗口};
+
+    #[test]
+    fn 位深解析_常见像素格式不误报() {
+        // 8bit（含名字里带数字、容易误报的）
+        for px in [
+            "yuv420p",
+            "yuvj420p",
+            "nv12",
+            "nv16",
+            "nv24",
+            "yuv422p",
+            "bgr0",
+            "argb",
+        ] {
+            assert_eq!(像素格式位深(px), 8, "{px} 不应被判成高位深");
+        }
+        // 高位深
+        assert_eq!(像素格式位深("yuv420p10le"), 10);
+        assert_eq!(像素格式位深("p010le"), 10);
+        assert_eq!(像素格式位深("gray10be"), 10);
+        assert_eq!(像素格式位深("yuv422p12le"), 12);
+        assert_eq!(像素格式位深("gbrp16le"), 16);
+        assert_eq!(像素格式位深("x2rgb10le"), 10);
+        assert_eq!(像素格式位深("rgb48le"), 48);
+    }
+
+    #[test]
+    fn 位深解析_从视频行取像素格式() {
+        let 行 = "Stream #0:0(und): Video: h264 (High 10) (avc1 / 0x31637661), yuv420p10le(tv, bt709), 1920x1080 [SAR 1:1 DAR 16:9], 5968 kb/s, 30 fps, 30 tbr, 1k tbn";
+        assert_eq!(从视频行取像素格式(行).as_deref(), Some("yuv420p10le"));
+
+        let 行8 = "Stream #0:0: Video: h264 (High) (avc1 / 0x31637661), yuv420p, 1920x1080, 2000 kb/s, 30 fps";
+        assert_eq!(从视频行取像素格式(行8).as_deref(), Some("yuv420p"));
+
+        let 行hevc = "Stream #0:0: Video: hevc (Main 10) (hev1 / 0x31657668), yuv420p10le(tv, progressive), 320x240, 30 fps";
+        assert_eq!(从视频行取像素格式(行hevc).as_deref(), Some("yuv420p10le"));
+    }
 
     /// **重放状态机 vs 在线参考**：同一帧序列，两条路径必须逐位一致。
     ///

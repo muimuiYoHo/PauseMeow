@@ -1,6 +1,6 @@
 #!/bin/bash
 # B93：build_min2（mui 音频能力补全版）验收
-# ① 体积 ② DLL 依赖 ③ B92 能力矩阵（应全 OK） ④ canvasgrab == 同构建 CPU（两段×300 逐字节）
+# ① 体积 ② DLL 依赖 ③ B92 能力矩阵（应全 OK） ③.5 容器/多格式矩阵（mp4 muxer） ④ canvasgrab == 同构建 CPU（两段×300 逐字节）
 # ⑤ GPU 混合全链 == 纯 CPU（同构建自比）+ 与旧基准回归 ⑥ 速度烟雾
 set -u
 cd /d/work/MeowZanting/PauseMeow || exit 1
@@ -22,6 +22,25 @@ MSYSTEM=MINGW64 /d/ProgramData/msys64/usr/bin/bash -lc "objdump -p $NEW | grep '
 echo
 echo "=========== ③ B92 能力矩阵（新构建，应全 OK）==========="
 MUI_BIN="$NEW" bash 开发工具/解码内耗时分析/B92_mui音频能力调查.sh
+
+echo
+echo "=========== ③.5 容器与多格式矩阵（v4：mp4 muxer 补齐）==========="
+for ext in mp4 mkv mov; do
+  rm -f "$OUT/b93_mux.$ext"
+  "$NEW" -y -hide_banner -loglevel error -nostdin -i "$V" -frames:v 5 -c:v libx264 -an "$OUT/b93_mux.$ext" 2>&1 | head -1
+  if [ -f "$OUT/b93_mux.$ext" ]; then echo "  写 $ext : OK（$(stat -c%s "$OUT/b93_mux.$ext") 字节）"; else echo "  写 $ext : ✗ 失败"; fi
+done
+rm -f "$OUT/b93_mux_fs.mp4"
+"$NEW" -y -hide_banner -loglevel error -nostdin -i "$V" -frames:v 5 -c:v libx264 -an -movflags +faststart "$OUT/b93_mux_fs.mp4" 2>&1 | head -1
+[ -f "$OUT/b93_mux_fs.mp4" ] && echo "  faststart : OK" || echo "  faststart : ✗"
+rm -f "$OUT/b93_mux_hevc.mp4"
+"$NEW" -y -hide_banner -loglevel error -nostdin -i "$V" -frames:v 5 -c:v libx265 -an "$OUT/b93_mux_hevc.mp4" 2>&1 | head -1
+[ -f "$OUT/b93_mux_hevc.mp4" ] && echo "  HEVC-in-mp4 : OK" || echo "  HEVC-in-mp4 : ✗"
+echo "  多格式输入（解复用抽验 3 帧）："
+for f in 基础.mp4 mkv_hevc.mkv mov_h264.mov avi_mpeg4.avi flv_h264.flv webm_vp9.webm ts_h264.ts 混搭三轨.mkv; do
+  msg=$("$NEW" -hide_banner -loglevel error -nostdin -i "测试集/多格式/$f" -frames:v 3 -f null - 2>&1 | head -1)
+  [ -z "$msg" ] && echo "    $f : OK" || echo "    $f : ✗ ${msg:0:80}"
+done
 
 echo
 echo "=========== ④ canvasgrab == 同构建 CPU 链（逐字节）==========="
