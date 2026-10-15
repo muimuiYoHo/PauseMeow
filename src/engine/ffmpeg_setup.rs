@@ -558,6 +558,136 @@ pub fn 清理残留() {
     }
 }
 
+// ══════════════════ ffmpeg_mui（GPU 混合专用版，2026-10-15）══════════════════
+//
+// 与主 ffmpeg **独立下载**：自编译 ffmpeg 9.0.2 —— NVDEC/cuvid + 自写 canvasgrab
+// 滤镜（单核全链、单次下载），min 构建（--disable-everything 精确清单）+
+// winpthread 静态化 = **单文件 13.0MB、零 DLL 依赖**（通用完整版 33.8MB 的 40%）。
+// 验收：与 cat-acc 金标逐字节（B72）；GPU 混合全链 CSV 逐字节（B72）。
+//
+// 「exe 旁边只留一个」：落盘前删旧文件再原子改名，任何失败都清 `.part`，永不堆副本。
+
+/// GPU 版 ffmpeg 的下载源（单文件直链——13MB 一次下完，无需分片）
+pub const GPU源: &str =
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/ffmpeg_mui.exe";
+
+/// GPU 版 ffmpeg 的 SHA256（强校验——防 CDN 劫持/传输损坏，不过关直接丢弃）
+pub const GPU_SHA256: &str =
+    "660bdfc15921f4abdc55ebd792770d5ad6b362d417a278471a153f79d9f628c1";
+
+/// GPU 版 ffmpeg 的字节数（Content-Length 预检 + 完整性校验）
+pub const GPU大小: u64 = 13_675_520;
+
+/// GPU 版 ffmpeg 的落盘位置（永远在 exe 旁边）
+pub fn GPU目标路径() -> PathBuf {
+    exe旁().join("ffmpeg_mui.exe")
+}
+
+/// 下载 GPU 版 ffmpeg 到 exe 旁。阻塞式 —— 请在后台线程里调用。
+///
+/// 流程：流式下载到 `.part` → 尺寸 + SHA256 强校验 → **删旧文件** → 原子改名。
+/// 任何失败都会清掉 `.part` 并返回 Err（不留半个文件）。
+pub fn 下载GPU(报进度: 进度回调) -> Result<PathBuf, String> {
+    let 目标 = GPU目标路径();
+    let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
+    if let Some(父) = 目标.parent() {
+        if !父.exists() {
+            std::fs::create_dir_all(父).map_err(|e| format!("建目录失败：{e}"))?;
+        }
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout_read(Duration::from_secs(180))
+        .user_agent(T::下载_UA)
+        .build();
+    let resp = agent
+        .get(GPU源)
+        .call()
+        .map_err(|e| T::下载_请求失败(e.to_string()))?;
+    let 总长 = resp
+        .header("Content-Length")
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
+    if 总长 != 0 && 总长 != GPU大小 {
+        return Err(format!("远端尺寸不符：{总长} ≠ {}", GPU大小));
+    }
+
+    let mut rdr = resp.into_reader();
+    let mut f = std::fs::File::create(&临时).map_err(|e| format!("建临时文件失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut 已下 = 0u64;
+    let mut buf = vec![0u8; 262144];
+    loop {
+        let k = match rdr.read(&mut buf) {
+            Ok(0) => break,
+            Ok(k) => k,
+            Err(e) => {
+                let _ = std::fs::remove_file(&临时);
+                return Err(format!("读流失败：{e}"));
+            }
+        };
+        hasher.update(&buf[..k]);
+        if let Err(e) = f.write_all(&buf[..k]) {
+            let _ = std::fs::remove_file(&临时);
+            return Err(format!("写盘失败：{e}"));
+        }
+        已下 += k as u64;
+        报进度(已下, GPU大小);
+    }
+    f.flush().ok();
+    drop(f);
+    if 已下 != GPU大小 {
+        let _ = std::fs::remove_file(&临时);
+        return Err(format!("下载不完整：{已下} ≠ {}", GPU大小));
+    }
+    let got = 十六进制(&hasher.finish());
+    if !got.eq_ignore_ascii_case(GPU_SHA256) {
+        let _ = std::fs::remove_file(&临时);
+        return Err(format!("SHA256 校验失败（got {got}）——已丢弃，请重试"));
+    }
+    // 「exe 旁边只留一个」：删旧 → 原子改名（主 ffmpeg 同款语义）
+    if 目标.exists() {
+        let _ = std::fs::remove_file(&目标);
+    }
+    std::fs::rename(&临时, &目标).map_err(|e| {
+        let _ = std::fs::remove_file(&临时);
+        format!("改名失败：{e}")
+    })?;
+    Ok(目标)
+}
+
+/// 解析 GPU 版 ffmpeg 的可用路径：`ZT_GPUFFMPEG` → ini `gpu_ffmpeg_path` → exe 旁。
+///
+/// UI（App 启动探测）与 CLI（`Cfg::default`）共用同一条链——
+/// 「下载到 exe 旁即零配置可用」。返回前校验文件存在；全都不存在 = `None`。
+pub fn 找一个能用的GPU() -> Option<String> {
+    let 候选 = std::env::var("ZT_GPUFFMPEG")
+        .ok()
+        .filter(|p| !p.trim().is_empty())
+        .or_else(|| {
+            let p = 记住的GPU路径();
+            if p.trim().is_empty() {
+                None
+            } else {
+                Some(p)
+            }
+        })
+        .or_else(|| {
+            let p = GPU目标路径();
+            if p.is_file() {
+                Some(p.to_string_lossy().to_string())
+            } else {
+                None
+            }
+        })?;
+    if std::path::Path::new(&候选).is_file() {
+        Some(候选)
+    } else {
+        None
+    }
+}
+
 /// 从远端下载并解压到 `目标`。阻塞式 —— 请在后台线程里调用。
 ///
 /// 返回 `(成功源说明, 落盘的 ffmpeg 路径)`。

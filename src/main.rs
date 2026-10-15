@@ -7,6 +7,7 @@
 //!   cargo run --release -- --dump [--open <视频>] egui 能力自检，打印报告后退出
 //!   cargo run --release -- --ffcheck           只核查 ffmpeg（逐条候选结论）
 //!   cargo run --release -- --ffget             下载定制 ffmpeg 到 exe 旁边
+//!   cargo run --release -- --ffget-mui         下载 GPU 版 ffmpeg（ffmpeg_mui）到 exe 旁边
 //! ```
 //!
 //! ⚠️ 以前还有个「模拟分析」（`engine::sim` 造 2400 帧假数据）能让空界面看起来有内容，
@@ -141,6 +142,10 @@ fn main() -> eframe::Result<()> {
     // 无头下载定制 ffmpeg 到 exe 旁边 —— 验证「下载 + 校验 + 解压」这条链路
     if args.iter().any(|a| a == "--ffget") {
         return run_ffget();
+    }
+    // 无头下载 GPU 版 ffmpeg（ffmpeg_mui，13MB 单文件）到 exe 旁边
+    if args.iter().any(|a| a == "--ffget-mui") {
+        return run_ffget_mui();
     }
 
     let dump = args.iter().any(|a| a == "--dump");
@@ -1088,6 +1093,41 @@ fn run_ffget() -> eframe::Result<()> {
             match F::核查缓存(&路径.to_string_lossy()) {
                 Some(a) => println!("✓ 核查：{}", a.摘要()),
                 None => println!("✗ 核查失败：文件跑不起来"),
+            }
+        }
+        Err(e) => {
+            println!("\n✗ 失败：{e}");
+            std::process::exit(1);
+        }
+    }
+    Ok(())
+}
+
+/// 无头下载 GPU 版 ffmpeg（ffmpeg_mui）——GPU 混合专用，13MB 单文件
+fn run_ffget_mui() -> eframe::Result<()> {
+    use engine::ffmpeg_setup as F;
+    let 目标 = F::GPU目标路径();
+    println!("GPU 版 ffmpeg（ffmpeg_mui）下载目标：{}", 目标.display());
+    println!(
+        "（约 {} MB，单文件、零 DLL 依赖；SHA256 强校验，失败自动丢弃）",
+        F::GPU大小 / 1048576
+    );
+    let mut 上次 = 0u64;
+    let mut 报 = |已: u64, 总: u64| {
+        if 已 / 1048576 != 上次 / 1048576 || 已 == 总 {
+            println!("  {} / {} MB", 已 / 1048576, 总 / 1048576);
+            上次 = 已;
+        }
+    };
+    match F::下载GPU(&mut 报) {
+        Ok(路径) => {
+            println!("\n✓ 落盘：{}", 路径.display());
+            match std::process::Command::new(&路径).arg("-version").output() {
+                Ok(o) if o.status.success() => println!("✓ 可执行"),
+                _ => {
+                    println!("✗ 文件跑不起来（可能被安全软件拦截）");
+                    std::process::exit(1);
+                }
             }
         }
         Err(e) => {

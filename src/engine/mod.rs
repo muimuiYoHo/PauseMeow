@@ -381,7 +381,7 @@ impl Default for Cfg {
             工作池: hw::默认池(),
             分片段数: 0,
             gpu段数: 0,
-            gpu_ffmpeg: std::env::var("ZT_GPUFFMPEG").ok(),
+            gpu_ffmpeg: ffmpeg_setup::找一个能用的GPU(),
             gpu中后段: false,
         }
     }

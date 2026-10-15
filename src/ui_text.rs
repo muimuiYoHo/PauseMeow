@@ -1163,6 +1163,14 @@ pub enum 下载消息 {
     失败(String),
 }
 
+/// GPU 版 ffmpeg（ffmpeg_mui）下载线程 → UI 的进度消息
+#[derive(Debug)]
+pub enum GPU下载消息 {
+    进度(u64, u64),
+    完成(std::path::PathBuf),
+    失败(String),
+}
+
 /// 第 2 遍走工作池时的日志（线程数 + 真正进池算过的帧数）
 pub fn 日志_工作池(线程数: usize, 进池帧: usize) -> String {
     format!("HUD 走工作池：{线程数} 线程 · {进池帧} 帧进池")
