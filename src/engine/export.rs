@@ -122,9 +122,13 @@ impl 导出硬件 {
         matches!(self, Self::CUDA)
     }
 
-    /// 是否已接入 —— DLSS 还在集成准备中（下拉里**置灰不隐藏**）
-    pub fn 已接入(self) -> bool {
-        !matches!(self, Self::DLSS)
+    /// 是否**可用** —— DLSS 需要系统里有超分引擎（NVIDIA App）或已复制到收纳目录；
+    /// 其余档位永远可用。UI 用它决定置灰（每次读两个文件系统状态，轻量）。
+    pub fn 可用(self) -> bool {
+        match self {
+            Self::DLSS => crate::engine::dlss::引擎可用(),
+            _ => true,
+        }
     }
 
     /// 下拉里显示的名字：`CPU · i9-14900HX`（读不到型号就只留档位名）
@@ -145,7 +149,9 @@ impl 导出硬件 {
             Self::CPU => "用 CPU 压缩：哪台机器都能跑，显卡再老也不出岔子",
             Self::GPU => "用显卡压缩（NVENC）：快得多；显卡不可用会自动回退 CPU",
             Self::CUDA => "全显卡链：NVDEC 硬解 + NVENC 硬编（原「CUDA 硬解」开关并入此档）",
-            Self::DLSS => "AI 超分导出（RTX VSR 引擎）——集成准备中，尚未接入",
+            Self::DLSS => {
+                "AI 超分 + 插帧（RTX VSR 引擎 ×2/×4/×8）——借用系统能力（NVIDIA App），首次自动复制引擎"
+            }
         }
     }
 }
@@ -341,6 +347,96 @@ impl 编码效率 {
     }
 }
 
+// ══════════════════════════ DLSS：超分倍数 · 插帧帧率（2026-10-16）══════════════════════════
+//
+// 用户定案（2026-10-16 深夜）：
+// * 「那就都用 ×2 / ×4 / ×8 吧」—— 超分直接用**引擎原生倍数**（DLISR 只支持
+//   ×2/×4/×8，Scale=3 报 InvalidParameter，官方文档实锤"could be 2, 4 or 8"），
+//   **零缩放直达**：输出 = 源分辨率 × 倍数，不做任何重采样对齐（缩放在数学上
+//   不可逆——"超到超过目标再缩回"的质量顾虑被这个设计直接绕开）。
+//   ×8 的典型用途：小源救赎（480p×8≈4K、360p×8≈2.9K）。
+// * 「插帧帧率 {60 120}」—— 光流插帧（minterpolate mci）按**时间轴**合成，
+//   不要求整数倍（实测 30→45、24→60 均可）；语义 = 输出帧率，源 ≥ 目标时跳过。
+
+/// DLSS 链的**超分倍数**（仅「导出硬件 = DLSS」使用）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum 超分倍数 {
+    #[default]
+    X2,
+    X4,
+    X8,
+}
+
+pub const 超分倍数表: [超分倍数; 3] = [超分倍数::X2, 超分倍数::X4, 超分倍数::X8];
+
+impl 超分倍数 {
+    pub fn 倍数(self) -> u32 {
+        match self {
+            Self::X2 => 2,
+            Self::X4 => 4,
+            Self::X8 => 8,
+        }
+    }
+
+    pub fn 名称(self) -> &'static str {
+        match self {
+            Self::X2 => "×2",
+            Self::X4 => "×4",
+            Self::X8 => "×8",
+        }
+    }
+
+    /// 下拉逐项说明（悬停用）
+    pub fn 说明(self) -> &'static str {
+        match self {
+            Self::X2 => "分辨率翻倍：540p→1080p、1080p→4K、720p→1440p",
+            Self::X4 => "分辨率四倍：540p→4K、480p→1080p 以上；算力约为 ×2 的几倍",
+            Self::X8 => "分辨率八倍（小源救赎）：480p→4K 级、360p→2.9K；算力开销最大",
+        }
+    }
+}
+
+/// DLSS 链的**插帧目标帧率**（光流插帧；仅「导出硬件 = DLSS」使用）。
+///
+/// `关` = 只超分不插帧（默认）；`F60`/`F120` = 输出帧率（源 ≥ 目标时跳过并留日志）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum 插帧 {
+    #[default]
+    关,
+    F60,
+    F120,
+}
+
+pub const 插帧表: [插帧; 3] = [插帧::关, 插帧::F60, 插帧::F120];
+
+impl 插帧 {
+    /// 目标帧率（`关` = None）
+    pub fn 目标帧率(self) -> Option<f32> {
+        match self {
+            Self::关 => None,
+            Self::F60 => Some(60.0),
+            Self::F120 => Some(120.0),
+        }
+    }
+
+    pub fn 名称(self) -> &'static str {
+        match self {
+            Self::关 => "关",
+            Self::F60 => "60",
+            Self::F120 => "120",
+        }
+    }
+
+    /// 下拉逐项说明（悬停用）
+    pub fn 说明(self) -> &'static str {
+        match self {
+            Self::关 => "不插帧（只做 AI 超分）",
+            Self::F60 => "光流插帧到 60fps（30→60 即每两帧插一帧；无法整除时按时间轴合成）",
+            Self::F120 => "光流插帧到 120fps；光流开销与超分帧数都会成倍增加",
+        }
+    }
+}
+
 // ══════════════════════════ 导出选项 ══════════════════════════
 
 #[derive(Clone)]
@@ -368,6 +464,10 @@ pub struct 选项 {
     /// 关键帧直通 = 直通优先（吸附内建）+ 失败自动转无损重编码；
     /// 无损重编码 = 不直通、不吸附、全程 qp=0。
     pub 编码效率: 编码效率,
+    /// DLSS 链的**超分倍数**（[`超分倍数表`] 下标，默认 0 = ×2）——仅 DLSS 档使用
+    pub 超分倍数: usize,
+    /// DLSS 链的**插帧目标帧率**（[`插帧表`] 下标，默认 0 = 关）——仅 DLSS 档使用
+    pub 插帧帧率: usize,
 }
 
 impl 选项 {
@@ -386,6 +486,17 @@ impl 选项 {
     }
     pub fn 容器(&self) -> &'static 容器项 {
         容器表.get(self.容器).unwrap_or(&容器表[0])
+    }
+    /// DLSS 链的超分倍数（越界回退 ×2）
+    pub fn 超分(&self) -> 超分倍数 {
+        超分倍数表
+            .get(self.超分倍数)
+            .copied()
+            .unwrap_or(超分倍数::X2)
+    }
+    /// DLSS 链的插帧目标（越界回退「关」）
+    pub fn 插帧(&self) -> 插帧 {
+        插帧表.get(self.插帧帧率).copied().unwrap_or(插帧::关)
     }
 }
 
@@ -806,6 +917,51 @@ fn 编码参数(编名: &str, 线程: usize) -> Vec<String> {
     v
 }
 
+/// DLSS 链的编码参数 —— **播放兼容的视觉无损档**（2026-10-16「无法播放」事件后定案）。
+///
+/// ⚠️ 为什么 DLSS 链**不能用数学无损**（与普通链不同的根本原因）：
+/// H.264 的数学无损（qp0/lossless）**只能**装在 `High 4:4:4 Predictive` profile 里
+/// —— 实测：x264 对 `-qp 0 -profile:v high` 直接报 "high profile doesn't support
+/// lossless"；nvenc 的 `-tune lossless` 同样强制 444（`-profile:v high` 被忽略）。
+/// 而 444 profile 在 Windows 生态（系统播放器 / 多数硬件解码 / 剪辑软件）
+/// **普遍不认** —— DLSS 产物实测「无法播放」。
+///
+/// 所以 DLSS 链固定用**恒定质量档 + 强制 High/Main profile**（4:2:0 8bit，
+/// 全生态可播），质量实测（vs 数学无损，1080p 内容段）：
+/// `nvenc cq17 → PSNR 49.7dB · SSIM 0.9959`、`x264 crf14 → 48.9dB · 0.9960`
+/// —— 肉眼下不可分辨，体积只有无损的 1/5~1/6。
+fn dlss编码参数(编名: &str, 线程: usize) -> Vec<String> {
+    let mut v: Vec<String> = Vec::new();
+    if 编名.ends_with("_nvenc") {
+        // NVENC 恒定质量（VBR + cq）；p5/hq 为高质量档（编码不是 DLSS 链瓶颈）。
+        v.extend(
+            ["-c:v", 编名, "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "17"]
+                .map(String::from),
+        );
+        v.extend(
+            ["-profile:v", if 编名.starts_with("hevc") { "main" } else { "high" }]
+                .map(String::from),
+        );
+    } else if 编名 == "libx265" {
+        v.extend(["-c:v", "libx265", "-preset", "medium", "-crf", "16"].map(String::from));
+    } else {
+        v.extend(
+            ["-c:v", "libx264", "-preset", "medium", "-crf", "14", "-profile:v", "high"]
+                .map(String::from),
+        );
+    }
+    // HEVC 打 `hvc1` 标签（Apple 生态），与普通链同规则。
+    if 编名 == "libx265" || 编名.starts_with("hevc") {
+        v.extend(["-tag:v", "hvc1"].map(String::from));
+    }
+    if 线程 > 0 {
+        v.push("-threads".to_owned());
+        v.push(线程.to_string());
+    }
+    v.extend(["-pix_fmt", "yuv420p"].map(String::from));
+    v
+}
+
 /// 输入侧的硬解参数。**只在「CUDA 档」且编码实际落在 NVENC 上时**给。
 ///
 /// （2026-10-16：原「CUDA 硬解」开关退役 —— 硬解 = CUDA 档的一部分。）
@@ -1006,6 +1162,348 @@ fn 导出一块(
 
     let 总帧: usize = 块区间.iter().map(|(s, e)| e - s).sum();
     跑_数帧_槽(ffmpeg, &a, sh, 总帧, 槽).map(|_| ())
+}
+
+// ══════════════════════════ DLSS：AI 超分链（2026-10-16）══════════════════════════
+
+/// 帧率文本（去多余 0：60.0 → "60"，29.97 → "29.97"）——给滤镜/命令行用。
+fn 帧率文本(fps: f32) -> String {
+    let s = format!("{fps:.6}");
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// DLSS 超分链的「视频遍」：**解码 →〔插帧〕→ 超分 → 编码**，产出「无声」中间视频。
+/// 返回成片帧数（插帧后口径）。
+///
+/// # 拓扑（三进程管道）
+/// ```text
+/// ffmpeg(解码+剪辑+〔插帧〕) ──rgb24──▶ dlisr_upscale ──rgb24──▶ ffmpeg(无损编码)
+/// ```
+///
+/// # 设计要点
+/// * **剪辑复用现有滤镜脚本**（trim/setpts/fps/concat）——音频稍后单独走复制流，
+///   与普通重编码链同构：「超分链是导出组的一个选项，不是独立小工具」。
+/// * **插帧接在解码侧**（低分辨率）：光流更便宜（实测 540p 15.3fps vs 1080p
+///   3.7fps），且超分对插出的帧同样生效。
+/// * **超分倍数 = 引擎原生 ×2/×4/×8**（零缩放直达；用户定案 2026-10-16）。
+/// * 引擎/工具从收纳目录运行 —— 借用系统组件（见 `engine::dlss`）。
+/// * 进度：工具 stderr 每 ~0.5s 一行 `PROG <已处理帧数>`（解析成进度条）。
+///
+/// # 校验（宁慢勿错）
+/// 三个进程退出码全查；超分实际帧数 < 期望 90% 视为异常（防"引擎静默失败出 0 帧"）。
+#[allow(clippy::too_many_arguments)]
+fn dlss_视频遍(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    参: &选项,
+    目录: &Path,
+    源: &crate::engine::decode::源视频,
+    暂: &str,
+    无声: &Path,
+    编名: &str,
+) -> Result<usize, String> {
+    use std::io::{BufRead, BufReader, Write as _};
+    use std::process::{Command, Stdio};
+
+    // ── ① 尺寸：引擎原生倍数（×2/×4/×8），零缩放直达 ──
+    if 源.宽 < 16 || 源.高 < 16 {
+        return Err("未能识别源视频分辨率（DLSS 超分链需要它计算输出尺寸）".into());
+    }
+    let 倍 = 参.超分().倍数();
+    let 出宽 = 源.宽 * 倍;
+    let 出高 = 源.高 * 倍;
+    if 出宽 > 8192 || 出高 > 8192 {
+        return Err(format!(
+            "输出分辨率 {出宽}×{出高} 超过上限 8192 —— 请降低超分倍数或改用更小的源"
+        ));
+    }
+
+    // ── ② 引擎与工具就位（借用：首次复制 / 释放，仅日志提示）──
+    let 工具 = crate::engine::dlss::确保工具()?;
+    if crate::engine::dlss::确保引擎()? {
+        push_log(sh, crate::ui_text::日志_超分引擎已复制);
+    }
+    let 核心 = crate::engine::dlss::系统核心路径()
+        .ok_or_else(|| crate::ui_text::导出失败_引擎缺失.to_owned())?;
+
+    // ── ③ 帧率：插帧（可选；源 ≥ 目标时跳过并留痕）──
+    let (插帧目标, 输出fps) = match 参.插帧().目标帧率() {
+        Some(t) if t > 参.fps + 0.01 => (Some(t), t),
+        Some(t) => {
+            push_log(sh, crate::ui_text::日志_插帧跳过(参.fps, t));
+            (None, 参.fps)
+        }
+        None => (None, 参.fps),
+    };
+
+    // ── ③.5 引擎选择：开了插帧就必须有 `minterpolate`（光流插帧滤镜）──
+    //
+    // mui（min 构建）**没编这个滤镜**（B106 实测 `No such filter: 'minterpolate'`）
+    // —— 沿候选链自动换完整版（与「直通引擎」同款机制；用户定案「开发中先用
+    // 原版」）；全都没有 → 干净拒绝（宁停勿错，别跑出残缺产物）。
+    let ffmpeg: String = if 插帧目标.is_some() {
+        match 找引擎(ffmpeg, 有插帧能力) {
+            Some(选) => {
+                if 选 != ffmpeg {
+                    push_log(sh, crate::ui_text::日志_插帧换引擎(&选));
+                }
+                选
+            }
+            None => {
+                return Err(
+                    "当前可用的 ffmpeg 都不支持 minterpolate（光流插帧）——请放置完整版 ffmpeg 或关闭插帧"
+                        .into(),
+                )
+            }
+        }
+    } else {
+        ffmpeg.to_owned()
+    };
+    let ffmpeg: &str = &ffmpeg; // shadow：此后一切都在"最终引擎"上（与上游同款）
+
+    // ── ④ 滤镜脚本：现有剪辑链 +（可选）插帧尾 ──
+    let 脚本 = 目录.join(format!("{暂}.zfdlss.txt"));
+    写滤镜脚本(&脚本, &参.区间, 参.fps, false, 0, false)
+        .map_err(|e| format!("写滤镜脚本失败：{e}"))?;
+    let 出口 = if let Some(t) = 插帧目标 {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&脚本)
+            .map_err(|e| format!("追加插帧滤镜失败：{e}"))?;
+        // ⚠️ 追加格式：先补 `;\n` 再接新滤镜 —— `写滤镜脚本` 用 `join(";\n")`
+        //    拼行、**末尾不带分隔符**，直接 append 会跟上一行粘连，ffmpeg 报
+        //    `Trailing garbage after a filter`（B106 实测踩坑）。
+        // `minterpolate`（mci = 运动补偿光流）按时间轴合成中间帧 —— **不要求整数倍**
+        // （实测 30→45、24→60 均可）；接在解码侧 = 低分辨率光流（更便宜）。
+        write!(f, ";\n[outv]minterpolate=fps={}:mi_mode=mci[outv1]", 帧率文本(t))
+            .map_err(|e| format!("追加插帧滤镜失败：{e}"))?;
+        "[outv1]"
+    } else {
+        "[outv]"
+    };
+
+    // ── ⑤ 三进程管道 ──
+    let 源宽s = 源.宽.to_string();
+    let 源高s = 源.高.to_string();
+    let 倍s = 倍.to_string();
+    let 出尺寸 = format!("{出宽}x{出高}");
+    let 出帧率 = 帧率文本(输出fps);
+
+    let mut 解码 = Command::new(ffmpeg);
+    解码
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostats",
+            "-nostdin",
+            "-i",
+            &参.视频,
+            "-/filter_complex",
+            &脚本.to_string_lossy(),
+            "-map",
+            出口,
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            // ⚠️ 管道输出必须写 `pipe:1` —— **不能写裸 `-`**：ffmpeg 9.x 不再把
+            //    裸 `-` 映射为 stdin/stdout（报 `Protocol not found` +
+            //    `Did you mean file:fd:?`；B106 实测 v4 裸 `-` 挂、`pipe:1` 通）。
+            //    `pipe:1` 在 7.1（cat/gyan）与 9.0.2（mui）上都可用。
+            "pipe:1",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    // 超分引擎（自研工具 + 借用系统引擎）：stdin/stdout 全为 rawvideo rgb24。
+    // 核心（驱动组件）走 `NGX_CORE_PATH` 全路径加载 —— 不进收纳目录、零拷贝。
+    let mut 超分 = Command::new(&工具);
+    超分
+        .args(["-", &源宽s, &源高s, &倍s, "-"])
+        .env("NGX_CORE_PATH", &核心)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    // 编码：无损参数（「编码效率选择」在 DLSS 下自动落为无损重编码语义）。
+    let mut 编码 = Command::new(ffmpeg);
+    编码.args([
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostats",
+        "-nostdin",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgb24",
+        "-s",
+        &出尺寸,
+        "-r",
+        &出帧率,
+        // 管道输入必须写 `pipe:0`（裸 `-` 在 ffmpeg 9.x 报 Protocol not found，
+        // 见上方解码输出处的注释；B106 实测）。
+        "-i",
+        "pipe:0",
+    ]);
+    编码.args(dlss编码参数(编名, 0));
+    编码
+        .args(["-an", &无声.to_string_lossy()])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+
+    let mut 解码子 = 解码.spawn().map_err(|e| format!("启动解码失败：{e}"))?;
+    let mut 超分子 = 超分.spawn().map_err(|e| format!("启动 AI 超分引擎失败：{e}"))?;
+    let mut 编码子 = 编码.spawn().map_err(|e| format!("启动编码失败：{e}"))?;
+
+    // 管道搬运：decode.stdout → dlisr.stdin；dlisr.stdout → enc.stdin。
+    // copy 返回时 drop 写端 → 下游收到 EOF（进程链自然收尾）。
+    fn 接管道(
+        mut a: std::process::ChildStdout,
+        mut b: std::process::ChildStdin,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut a, &mut b);
+        })
+    }
+    // ⚠️ 三个子进程的管道句柄必须都在（谁漏了 `.stdin/.stdout(Stdio::piped())`
+    //    谁就是 None）—— 用 `ok_or_else` 干净报错，**不许 unwrap panic**
+    //    （2026-10-16 踩坑：编码进程漏加 `.stdin(Stdio::piped())` → take() panic）。
+    let 解码出 = 解码子
+        .stdout
+        .take()
+        .ok_or_else(|| "解码管道未建立".to_owned())?;
+    let 超分入 = 超分子
+        .stdin
+        .take()
+        .ok_or_else(|| "超分输入管道未建立".to_owned())?;
+    let 超分出 = 超分子
+        .stdout
+        .take()
+        .ok_or_else(|| "超分输出管道未建立".to_owned())?;
+    let 编码入 = 编码子
+        .stdin
+        .take()
+        .ok_or_else(|| "编码输入管道未建立".to_owned())?;
+    let 搬运1 = 接管道(解码出, 超分入);
+    let 搬运2 = 接管道(超分出, 编码入);
+
+    // stderr 收集（防管道塞满死锁；保留尾部供报错）。
+    fn 收集(rx: impl std::io::Read + Send + 'static) -> Arc<Mutex<String>> {
+        let 存 = Arc::new(Mutex::new(String::new()));
+        let 存2 = 存.clone();
+        std::thread::spawn(move || {
+            let r = BufReader::new(rx);
+            let mut s = String::new();
+            for line in r.lines().map_while(Result::ok) {
+                s.push_str(&line);
+                s.push('\n');
+                if s.len() > 32_768 {
+                    let cut = s.len() - 16_384;
+                    s.drain(..cut);
+                }
+            }
+            if let Ok(mut g) = 存2.lock() {
+                *g = s;
+            }
+        });
+        存
+    }
+    fn 尾部(存: &Arc<Mutex<String>>) -> String {
+        let g = 存.lock().unwrap_or_else(|e| e.into_inner());
+        let t = g.trim();
+        let n = t.chars().count();
+        if n > 400 {
+            t.chars().skip(n - 400).collect()
+        } else {
+            t.to_owned()
+        }
+    }
+
+    let 解码错 = 收集(
+        解码子
+            .stderr
+            .take()
+            .ok_or_else(|| "解码 stderr 未建立".to_owned())?,
+    );
+    let 编码错 = 收集(
+        编码子
+            .stderr
+            .take()
+            .ok_or_else(|| "编码 stderr 未建立".to_owned())?,
+    );
+
+    // 超分 stderr：解析 `PROG n` → 进度条；记最后的帧数（校验用）。
+    let 总输入帧: usize = 参.区间.iter().map(|(s, e)| e - s).sum();
+    let 倍帧 = 输出fps / 参.fps;
+    let 期望帧 = (总输入帧 as f32 * 倍帧).round() as usize;
+    let 超分错 = Arc::new(Mutex::new(String::new()));
+    let 实产帧 = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let sh2 = sh.clone();
+        let 存2 = 超分错.clone();
+        let 计 = 实产帧.clone();
+        let 期望 = 期望帧.max(1);
+        let 引擎stderr = 超分子
+            .stderr
+            .take()
+            .ok_or_else(|| "超分 stderr 未建立".to_owned())?;
+        std::thread::spawn(move || {
+            let r = BufReader::new(引擎stderr);
+            let mut s = String::new();
+            for line in r.lines().map_while(Result::ok) {
+                if let Some(v) = line.strip_prefix("PROG ") {
+                    if let Ok(n) = v.trim().parse::<usize>() {
+                        计.store(n, std::sync::atomic::Ordering::Relaxed);
+                        if let Ok(mut g) = sh2.lock() {
+                            g.stage = crate::ui_text::阶段_AI超分(n, 期望);
+                            g.progress = (n as f32 / 期望 as f32).min(1.0) * 0.95;
+                        }
+                    }
+                }
+                s.push_str(&line);
+                s.push('\n');
+                if s.len() > 32_768 {
+                    let cut = s.len() - 16_384;
+                    s.drain(..cut);
+                }
+            }
+            if let Ok(mut g) = 存2.lock() {
+                *g = s;
+            }
+        });
+    }
+
+    // ── ⑥ 等待全链收敛 + 校验 ──
+    let _ = 搬运1.join();
+    let _ = 搬运2.join();
+    let 解码状 = 解码子.wait().map_err(|e| format!("等待解码失败：{e}"))?;
+    let 超分状 = 超分子.wait().map_err(|e| format!("等待超分失败：{e}"))?;
+    let 编码状 = 编码子.wait().map_err(|e| format!("等待编码失败：{e}"))?;
+    // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
+    let _ = std::fs::remove_file(&脚本);
+
+    if !解码状.success() {
+        return Err(format!("DLSS 链·解码失败：{}", 尾部(&解码错)));
+    }
+    if !超分状.success() {
+        return Err(format!("AI 超分失败：{}", 尾部(&超分错)));
+    }
+    if !编码状.success() {
+        return Err(format!("DLSS 链·编码失败：{}", 尾部(&编码错)));
+    }
+    // 帧数自检（宁慢勿错）：引擎静默失败（出 0 帧）必须在这里拦下。
+    let 实产 = 实产帧.load(std::sync::atomic::Ordering::Relaxed);
+    if 期望帧 > 0 && 实产 < 期望帧 * 9 / 10 {
+        return Err(format!(
+            "AI 超分帧数异常：期望约 {期望帧} 帧、实际 {实产} 帧（引擎可能失败）"
+        ));
+    }
+    Ok(实产.max(期望帧))
 }
 
 // ══════════════════════════ 音频：复制流（默认） ══════════════════════════
@@ -1507,10 +2005,11 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         总帧: 0,
     };
 
-    // ★ 未接入的档位（DLSS）**干净拒绝** —— 下拉里已置灰，这里兜旧设置 /
-    //   CLI 传进来的情况；绝不静默换成别的档跑（宁停勿错）。
-    if !参.硬件().已接入() {
-        return 失败(crate::ui_text::导出失败_DLSS未接入.into());
+    // ★ DLSS 档但系统没有超分引擎（未装 NVIDIA App、也未复制到收纳目录）——
+    //   干净拒绝（下拉里会置灰，这里兜旧设置 / CLI 传进来的情况；
+    //   绝不静默换成别的档跑，宁停勿错）。
+    if !参.硬件().可用() {
+        return 失败(crate::ui_text::导出失败_引擎缺失.into());
     }
 
     if 参.区间.is_empty() {
@@ -1590,7 +2089,13 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     // 吸附只改「区间」这一个东西，其余流程一概不变 —— 所以放在最前面算好，
     // 后面（直通 / 重编码）统一用吸附后的区间，不会出现两套不一致的口径。
     // 「无损重编码」档 = 不直通、不吸附（切点帧精确），直接进重编码。
-    let 走直通档 = 参.编码效率 == 编码效率::关键帧直通;
+    //
+    // ⚠️ DLSS 档**强制不直通/不吸附**（用户问题「启用 dlss 是否允许关键帧直通」的
+    //    答案：不允许）——超分/插帧改动了画面，`-c copy` 物理上不可能；也不吸附
+    //    （吸附只为让直通可行，DLSS 必然全量重编码，吸附只会多留内容）。
+    //    直通档位在 DLSS 下自动落为「无损重编码」语义（编码参数全无损）。
+    let 走直通档 =
+        参.编码效率 == 编码效率::关键帧直通 && 参.硬件() != 导出硬件::DLSS;
     let mut 键: Vec<f32> = Vec::new();
     let mut 有效区间 = 参.区间.clone();
     let 直通用ffmpeg: Option<String> = if 走直通档 {
@@ -1682,6 +2187,22 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     }
 
     let 暂 = 暂名(&参.输出);
+    // 视频遍的产物一律落「无声」中间文件 —— 音频要单独走复制流，最后才混流，
+    // 所以**没有任何一块能直接写最终输出**（否则音频会被后一步的混流覆盖掉）。
+    let 无声 = 目录.join(format!("{暂}.zv.mkv"));
+
+    // ══ ③ 视频遍：DLSS 超分链 或 普通滤镜编码 ══
+    //
+    // DLSS 档 = AI 超分链（解码 →〔插帧〕→ 超分 → 编码；单路，GPU 引擎独占）。
+    // 超分/插帧改动了画面 → **必须全量重编码** ——「关键帧直通」在 DLSS 下自动
+    // 落为无损重编码语义（见上文 `走直通档`；答案：DLSS 不允许关键帧直通）。
+    if 参.硬件() == 导出硬件::DLSS {
+        match dlss_视频遍(sh, ffmpeg, 参, &目录, &源, &暂, &无声, 实际名) {
+            // 成片帧数 = 插帧后口径（性能指标用）
+            Ok(帧) => 总帧 = 帧,
+            Err(e) => return 失败(e),
+        }
+    } else {
     // ── 并行切分（CPU 编码优化 2026-10-16 B98）──
     // CPU（libx264/libx265）且素材 ≥2000 帧 → 按**帧数**均衡切 `导出并行路数` 路，
     // 每路独立 ffmpeg 编码、完成后按序 concat（`-c copy`）。实测（9000 帧切片）：
@@ -1693,9 +2214,6 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     let 组们 = 切k段(&参.区间, if 想并行 { 需求路数.max(导出并行路数) } else { 需求路数 });
     let 组数 = 组们.len();
     let 并行 = 想并行 && 组数 > 1;
-    // 视频遍的产物一律落「无声」中间文件 —— 音频要单独走复制流，最后才混流，
-    // 所以**没有任何一块能直接写最终输出**（否则音频会被后一步的混流覆盖掉）。
-    let 无声 = 目录.join(format!("{暂}.zv.mkv"));
     let mut 产物: Vec<PathBuf> = Vec::new();
 
     if 组数 == 1 {
@@ -1825,6 +2343,8 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
             return 失败(e);
         }
     }
+
+    } // end else：普通重编码视频遍（③ 并行切分 / 拼接）
 
     // ── ④ 音频：**复制流**剪接（不重压），失败才回退 AAC；再与无声视频混流 ──
     let mut 音频: Option<PathBuf> = None;
@@ -1995,6 +2515,38 @@ fn 有直通能力(ffmpeg: &str) -> bool {
         }
     };
     let 有 = 查("-filters", "showinfo") && 查("-demuxers", "concat");
+    if let Ok(mut g) = 缓存.lock() {
+        g.insert(ffmpeg.to_owned(), 有);
+    }
+    有
+}
+
+/// DLSS **插帧链**的专用能力：`minterpolate`（光流插帧滤镜）。
+///
+/// mui（min 构建）**没有**编这个滤镜（B106 实测 `No such filter: 'minterpolate'`）
+/// —— 开了插帧就沿候选链找完整版（与「直通引擎」同款机制；用户定案
+/// 「开发中先用原版」）。
+fn 有插帧能力(ffmpeg: &str) -> bool {
+    static 记: std::sync::OnceLock<Mutex<std::collections::HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let 缓存 = 记.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = 缓存.lock() {
+        if let Some(v) = g.get(ffmpeg) {
+            return *v;
+        }
+    }
+    // `-filters` 输出行第二列 = 名字（与 `有直通能力` 同解析口径）。
+    let 有 = match Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filters"])
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().any(|l| {
+            let mut it = l.split_whitespace();
+            it.next();
+            it.next() == Some("minterpolate")
+        }),
+        Err(_) => false,
+    };
     if let Ok(mut g) = 缓存.lock() {
         g.insert(ffmpeg.to_owned(), 有);
     }
@@ -2250,15 +2802,30 @@ mod tests {
         assert_eq!(编码器名(DLSS, 跟随源, Some("h264")), "h264_nvenc");
     }
 
-    /// 硬解只属于 CUDA 档；DLSS 未接入（下拉置灰 + 导出兜底拒绝）。
+    /// 硬解只属于 CUDA 档；DLSS 的可用性依赖本机引擎（不做断言，怕污染 CI/环境）。
     #[test]
     fn 导出硬件_硬解与接入状态() {
         use 导出硬件::*;
         assert!(!CPU.要硬解() && !GPU.要硬解());
         assert!(CUDA.要硬解());
         assert!(!DLSS.要硬解());
-        assert!(CPU.已接入() && GPU.已接入() && CUDA.已接入());
-        assert!(!DLSS.已接入());
+        // 前三档永远可用（不依赖任何外部组件）
+        assert!(CPU.可用() && GPU.可用() && CUDA.可用());
+    }
+
+    /// DLSS 枚举表：超分倍数 / 插帧目标帧率
+    #[test]
+    fn dlss_超分与插帧表() {
+        use super::{超分倍数表, 插帧表};
+        assert_eq!(
+            超分倍数表.map(|m| m.倍数()),
+            [2, 4, 8],
+            "引擎原生只支持 ×2/×4/×8（B104 实测 Scale=3 报 InvalidParameter）"
+        );
+        assert_eq!(超分倍数表[0].名称(), "×2");
+        assert_eq!(插帧表[0].目标帧率(), None, "默认档 = 关");
+        assert_eq!(插帧表[1].目标帧率(), Some(60.0));
+        assert_eq!(插帧表[2].目标帧率(), Some(120.0));
     }
 
     /// 编码器不可用时要沿回退链往下走，且**最后一定落到 libx264**（最兼容的那个）

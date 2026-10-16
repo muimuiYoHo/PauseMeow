@@ -430,6 +430,10 @@ pub struct 源视频 {
     pub 码率_kbps: Option<u32>,
     /// 像素格式位深（8 = 普通；10/12/16 = 高位深）。探测不到按 8 处理。
     pub 位深: u8,
+    /// 宽（像素，0 = 未识别）—— DLSS 链计算输出尺寸（源 × 倍数）用
+    pub 宽: u32,
+    /// 高（像素，0 = 未识别）
+    pub 高: u32,
 }
 
 impl Default for 源视频 {
@@ -438,6 +442,8 @@ impl Default for 源视频 {
             编码: None,
             码率_kbps: None,
             位深: 8,
+            宽: 0,
+            高: 0,
         }
     }
 }
@@ -519,6 +525,32 @@ pub fn probe_source_video(ffmpeg: &str, video: &str) -> 源视频 {
     信息.位深 = 从视频行取像素格式(行)
         .map(|px| 像素格式位深(&px))
         .unwrap_or(8);
+
+    // 宽高：DLSS 链（超分）计算输出尺寸用 —— `1920x1080` 形如
+    // "h264 (High) (avc1 / 0x31637661), yuv420p, 1920x1080 [SAR 1:1 DAR 16:9], …"
+    // 按逗号分段找 `数字x数字`（注意排除 "0x31637661" 这类 hex：宽=0 会被滤掉）。
+    if let Some(尾) = 行.split_once("Video:").map(|(_, t)| t) {
+        for seg in 尾.split(',') {
+            let seg = seg.trim();
+            let Some((a, b)) = seg.split_once('x') else {
+                continue;
+            };
+            let w = a.trim().parse::<u32>().ok();
+            // "1080 [SAR 1:1 DAR 16:9]" → 取第一个空白前的数字
+            let h = b
+                .trim()
+                .split_whitespace()
+                .next()
+                .and_then(|t| t.parse::<u32>().ok());
+            if let (Some(w), Some(h)) = (w, h) {
+                if (16..=100_000).contains(&w) && (16..=100_000).contains(&h) {
+                    信息.宽 = w;
+                    信息.高 = h;
+                    break;
+                }
+            }
+        }
+    }
 
     // "..., 5968 kb/s, 60 fps, ..." → 取 " kb/s" 前面那个数
     if let Some(i) = 行.find(" kb/s") {
@@ -2516,21 +2548,25 @@ mod tests {
             (差, 掩码)
         };
 
-        let 预计算 = |帧们: &[Vec<u8>], P: usize| -> (Vec<f32>, Vec<f32>) {
+        let 预计算 = |帧们: &[Vec<u8>], 周期: usize| -> (Vec<f32>, Vec<f32>) {
             let mut d1 = Vec::new();
-            let mut dP = Vec::new();
+            let mut d周期 = Vec::new();
             for (p, f) in 帧们.iter().enumerate() {
                 d1.push(if p >= 1 { 帧差(f, &帧们[p - 1]) } else { 0.0 });
-                dP.push(if p >= P { 帧差(f, &帧们[p - P]) } else { 0.0 });
+                d周期.push(if p >= 周期 {
+                    帧差(f, &帧们[p - 周期])
+                } else {
+                    0.0
+                });
             }
-            (d1, dP)
+            (d1, d周期)
         };
 
         let (参考差, 参考掩码) = 参考(&帧们);
-        let (d1, dP) = 预计算(&帧们, 跳.窗口 + 1);
+        let (d1, d周期) = 预计算(&帧们, 跳.窗口 + 1);
 
         // d = 0（首段等价：从帧 0 起喂时钟）
-        let (重放差, 重放掩码) = 重放状态机(帧们.len(), 0, &d1, &dP, 跳);
+        let (重放差, 重放掩码) = 重放状态机(帧们.len(), 0, &d1, &d周期, 跳);
         assert_eq!(参考掩码, 重放掩码, "掩码必须逐位一致");
         assert_eq!(参考差.len(), 重放差.len());
         for (i, (a, b)) in 参考差.iter().zip(重放差.iter()).enumerate() {
@@ -2558,7 +2594,7 @@ mod tests {
 
         // d = 2（段中等价：跳过前 2 帧起喂）
         let (参考差2, 参考掩码2) = 参考(&帧们[2..]);
-        let (重放差2, 重放掩码2) = 重放状态机(帧们.len() - 2, 2, &d1, &dP, 跳);
+        let (重放差2, 重放掩码2) = 重放状态机(帧们.len() - 2, 2, &d1, &d周期, 跳);
         assert_eq!(参考掩码2, 重放掩码2, "d=2 掩码必须一致");
         for (i, (a, b)) in 参考差2.iter().zip(重放差2.iter()).enumerate() {
             assert_eq!(a.to_bits(), b.to_bits(), "d=2 帧 {i} 不一致：{a} vs {b}");

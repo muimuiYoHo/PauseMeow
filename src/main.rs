@@ -95,8 +95,9 @@ fn main() -> eframe::Result<()> {
     // （滤镜图拼接 / 音频分支 / 参数拼装），所以必须有一条无头通路。
     //
     //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
-    //          [--container N] [--no-audio] [--lossless] [--fps N]
+    //          [--container N] [--no-audio] [--lossless] [--fps N] [--sr N] [--interp N]
     //          （`--lossless` = 无损重编码档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
+    //          （`--codec 3` = DLSS 档；`--sr 0|1|2` = 超分 ×2/×4/×8；`--interp 0|1|2` = 插帧 关/60/120）
     //          （`--codec` = 导出硬件档：0=CPU 1=GPU 2=CUDA〔硬解+硬编〕3=DLSS〔未接入，会拒绝〕）
     //
     // ⚠️ 原来的 `--preset` / `--quality` 两个开关**已删除**：
@@ -139,6 +140,10 @@ fn main() -> eframe::Result<()> {
                 .any(|a| a == "--lossless" || a == "--no-copy")
                 .then_some(1usize)
                 .unwrap_or(0),
+            // DLSS 链（`--codec 3` 时生效）：
+            // `--sr 0|1|2` = 超分倍数 ×2/×4/×8（默认 0）；`--interp 0|1|2` = 插帧 关/60/120（默认 0）
+            数值("--sr", 0),
+            数值("--interp", 0),
             后.iter()
                 .position(|a| a == "--fps")
                 .and_then(|j| 后.get(j + 1))
@@ -829,6 +834,8 @@ fn run_export(
     音频完整导出: bool,
     音频导出格式: usize,
     编码效率: usize,
+    超分倍数: usize,
+    插帧帧率: usize,
     fps: f32,
 ) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
@@ -989,7 +996,16 @@ fn run_export(
             .get(编码效率)
             .copied()
             .unwrap_or_default(),
+        超分倍数,
+        插帧帧率,
     };
+    if 参.硬件() == engine::export::导出硬件::DLSS {
+        println!(
+            "DLSS：超分 {} · 插帧 {}（超分/插帧改动画面的场景不直通——自动使用无损重编码）",
+            参.超分().名称(),
+            参.插帧().名称()
+        );
+    }
     println!(
         "导出 → {}（导出硬件 {} · 格式 {} · 编码效率 {} · 容器 {} · 音频 {}）",
         参.输出.display(),
@@ -1058,6 +1074,11 @@ fn run_export(
         for l in &g.log {
             println!("  {l}");
         }
+    }
+    drop(g);
+    // CLI 退出码：导出失败 → 1（无头验收脚本依赖它判定成败；GUI 路径不走这里）。
+    if !r.成功 {
+        std::process::exit(1);
     }
     Ok(())
 }

@@ -13,6 +13,7 @@
 
 pub mod classify;
 pub mod decode;
+pub mod dlss;
 pub mod export;
 pub mod ffmpeg_setup;
 pub mod hud;

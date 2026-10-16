@@ -125,6 +125,12 @@ pub struct App {
     /// 2026-10-16 用户设计：取代原「保留原关键帧」「切点吸附关键帧」两个开关；
     /// **两档都零损失**（关键帧直通 / 无损重编码），由 `engine::export::编码效率` 承载。
     编码效率: usize,
+    /// DLSS 链的超分倍数（`engine::export::超分倍数表` 下标，默认 0 = ×2）——
+    /// 仅「导出硬件 = DLSS」时生效（引擎原生 ×2/×4/×8，零缩放直达）。
+    超分倍数: usize,
+    /// DLSS 链的插帧目标帧率（`engine::export::插帧表` 下标，默认 0 = 关）——
+    /// 仅「导出硬件 = DLSS」时生效（光流插帧，源 ≥ 目标时自动跳过）。
+    插帧帧率: usize,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
     /// 音频处理方式（2026-10-15 用户设计）：false = 跟随剪切（默认）；
@@ -352,6 +358,8 @@ impl App {
             skip: d.skip,
             // ★ 默认「关键帧直通」（用户 2026-10-16 定）：直通优先、两档都零损失
             编码效率: 0,
+            超分倍数: 0, // DLSS 链：×2（最常用档）
+            插帧帧率: 0, // DLSS 链：关（只超分不插帧）
             keep_audio: true,
             音频完整导出: false, // 默认跟随剪切（完整导出是可选模式）
             音频导出格式: 0,     // 0 = 跟随原格式（复制优先）
@@ -525,6 +533,8 @@ impl App {
         取到布(&mut self.音频完整导出, "set_audio_mode", &mut 变了);
         取到(&mut self.音频导出格式, "set_audio_fmt", 4, &mut 变了);
         取到(&mut self.编码效率, "set_enc_eff", 1, &mut 变了);
+        取到(&mut self.超分倍数, "set_sr_scale", 2, &mut 变了);
+        取到(&mut self.插帧帧率, "set_interp", 2, &mut 变了);
         // 旧键迁移（2026-10-16「编码效率选择」取代 保留原关键帧/吸附 两开关）：
         // 此前「保留原关键帧 = 关」= 总是重编码 → 对应新档「无损重编码」(1)。
         if 读("set_enc_eff").is_empty() && 读("set_keyframe") == "0" && self.编码效率 != 1 {
@@ -633,6 +643,8 @@ impl App {
             ("set_audio_mode", 布(self.音频完整导出)),
             ("set_audio_fmt", self.音频导出格式.to_string()),
             ("set_enc_eff", self.编码效率.to_string()),
+            ("set_sr_scale", self.超分倍数.to_string()),
+            ("set_interp", self.插帧帧率.to_string()),
         ];
         let _ = engine::ffmpeg_setup::写配置键们(&条目);
     }
@@ -775,6 +787,8 @@ impl App {
                 .get(self.编码效率)
                 .copied()
                 .unwrap_or_default(),
+            超分倍数: self.超分倍数,
+            插帧帧率: self.插帧帧率,
         };
 
         self.exporting = true;
@@ -2045,6 +2059,8 @@ impl App {
                     self.编码格式 = 0;
                     self.container = 0;
                     self.编码效率 = 0;
+                    self.超分倍数 = 0;
+                    self.插帧帧率 = 0;
                     self.keep_audio = true;
                     self.音频完整导出 = false;
                     self.音频导出格式 = 0;
@@ -2097,11 +2113,12 @@ impl App {
                         let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
                         let 说: Vec<&str> =
                             engine::export::导出硬件表.iter().map(|h| h.说明()).collect();
-                        // 未接入的档位（DLSS）在弹层里**置灰** —— 看得见、点不着、有说明
+                        // DLSS 需要系统里有超分引擎（NVIDIA App）或已复制到收纳目录 ——
+                        // 缺引擎就置灰（看得见、点不着、有说明）。
                         let 禁项: Vec<usize> = engine::export::导出硬件表
                             .iter()
                             .enumerate()
-                            .filter(|(_, h)| !h.已接入())
+                            .filter(|(_, h)| !h.可用())
                             .map(|(i, _)| i)
                             .collect();
                         if let Some(i) = crate::theme::属性下拉(
@@ -2118,6 +2135,21 @@ impl App {
                             self.selftest
                                 .mark("导出硬件下拉", engine::export::导出硬件表[i].短名());
                             self.存性能设置();
+                            // ★ 首次启用 DLSS：后台把 AI 超分引擎从 NVIDIA App 复制到
+                            //   收纳目录（仅日志提示；导出时还会兜底检查一次）。
+                            //   借用户自己的系统组件 —— 不随应用分发（用户定案）。
+                            if engine::export::导出硬件表[i] == engine::export::导出硬件::DLSS
+                                && !engine::dlss::本地引擎().is_file()
+                            {
+                                let sh = self.shared.clone();
+                                std::thread::spawn(move || match engine::dlss::确保引擎() {
+                                    Ok(true) => engine::push_log(&sh, T::日志_超分引擎已复制),
+                                    Ok(false) => {}
+                                    Err(e) => {
+                                        engine::push_log(&sh, format!("AI 超分引擎复制失败：{e}"))
+                                    }
+                                });
+                            }
                         }
                     }
                     {
@@ -2149,7 +2181,13 @@ impl App {
                     // ── 编码效率选择（2026-10-16 用户设计）：两档都零损失 ──
                     //    取代原「保留原关键帧」「切点吸附关键帧」两个开关：
                     //    关键帧直通（吸附内建，失败自动转无损重编码）/ 无损重编码。
+                    //
+                    //    ⚠️ DLSS 档时**置灰**（答案：不允许关键帧直通）——超分/插帧
+                    //    改动了画面，`-c copy` 物理上不可能；自动落为无损重编码语义，
+                    //    显示值亦切成「无损重编码」。
                     {
+                        let dlss = engine::export::导出硬件表.get(self.导出硬件)
+                            == Some(&engine::export::导出硬件::DLSS);
                         let 名: Vec<&str> = engine::export::编码效率表
                             .iter()
                             .map(|m| m.名称())
@@ -2158,14 +2196,22 @@ impl App {
                             .iter()
                             .map(|m| m.说明())
                             .collect();
+                        let 浮层 = if dlss {
+                            format!(
+                                "{}\n\n【当前不可用】DLSS 超分/插帧必须重新编码（无法关键帧直通）——已自动使用「无损重编码」",
+                                T::说明_编码效率
+                            )
+                        } else {
+                            T::说明_编码效率.to_owned()
+                        };
                         if let Some(i) = crate::theme::属性下拉(
                             ui,
                             T::参数_编码效率行,
                             &名,
-                            self.编码效率,
+                            if dlss { 1 } else { self.编码效率 },
                             &说,
-                            T::说明_编码效率,
-                            false,
+                            &浮层,
+                            dlss,
                             &[],
                         ) {
                             self.编码效率 = i;
@@ -2173,6 +2219,72 @@ impl App {
                                 "编码效率选择",
                                 engine::export::编码效率表[i].名称(),
                             );
+                            self.存性能设置();
+                        }
+                    }
+                    // ── DLSS 链专属：超分分辨率 / 插帧帧率（2026-10-16）──
+                    //    仅「导出硬件 = DLSS」时可用；其余档位置灰 + 浮层解释。
+                    {
+                        let dlss = engine::export::导出硬件表.get(self.导出硬件)
+                            == Some(&engine::export::导出硬件::DLSS);
+                        let 名: Vec<&str> = engine::export::超分倍数表
+                            .iter()
+                            .map(|m| m.名称())
+                            .collect();
+                        let 说: Vec<&str> = engine::export::超分倍数表
+                            .iter()
+                            .map(|m| m.说明())
+                            .collect();
+                        let 浮层 = if dlss {
+                            T::说明_超分分辨率.to_owned()
+                        } else {
+                            format!("【当前不可用】{}", T::超分插帧_禁用于)
+                        };
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_超分分辨率行,
+                            &名,
+                            self.超分倍数,
+                            &说,
+                            &浮层,
+                            !dlss,
+                            &[],
+                        ) {
+                            self.超分倍数 = i;
+                            self.selftest
+                                .mark("超分分辨率", engine::export::超分倍数表[i].名称());
+                            self.存性能设置();
+                        }
+                    }
+                    {
+                        let dlss = engine::export::导出硬件表.get(self.导出硬件)
+                            == Some(&engine::export::导出硬件::DLSS);
+                        let 名: Vec<&str> = engine::export::插帧表
+                            .iter()
+                            .map(|m| m.名称())
+                            .collect();
+                        let 说: Vec<&str> = engine::export::插帧表
+                            .iter()
+                            .map(|m| m.说明())
+                            .collect();
+                        let 浮层 = if dlss {
+                            T::说明_插帧帧率.to_owned()
+                        } else {
+                            format!("【当前不可用】{}", T::超分插帧_禁用于)
+                        };
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_插帧帧率行,
+                            &名,
+                            self.插帧帧率,
+                            &说,
+                            &浮层,
+                            !dlss,
+                            &[],
+                        ) {
+                            self.插帧帧率 = i;
+                            self.selftest
+                                .mark("插帧帧率", engine::export::插帧表[i].名称());
                             self.存性能设置();
                         }
                     }
