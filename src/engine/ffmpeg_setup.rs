@@ -798,7 +798,7 @@ pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
 /// 完成后 SHA256 强校验；失败原因分两类：
 /// * 网络不完整 → **保留 `.part`**（下次可续）
 /// * 校验失败 → 丢弃 `.part`（数据可疑，不能续）
-fn 直链下载(
+pub fn 直链下载(
     目标: &Path,
     源: &str,
     预期大小: u64,
@@ -1011,17 +1011,18 @@ pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf
 // ── 分片并行下载核心（原版 / mui 共用；带片级断点续传）─────────────
 
 /// 分片下载的规格 —— 原版 ffmpeg 与 ffmpeg_mui 共用同一套「下载 / 断点续传 / 校验」核心。
-struct 分片规格 {
+/// 分片下载规格（ffmpeg / ffmpeg_mui / DLSS 引擎共用，见 [`分片下载核心`]）。
+pub struct 分片规格 {
     /// 每片字节数（长度 = 片数，末片允许不同）
-    片们: Vec<u64>,
+    pub 片们: Vec<u64>,
     /// 分片源基址（轮换使用：每片 URL = 基址 + 前缀 + 两位序号）
-    源基址: &'static [&'static str],
+    pub 源基址: &'static [&'static str],
     /// 分片文件名前缀（"ffmpeg.part" → "ffmpeg.part00"）
-    前缀: &'static str,
+    pub 前缀: &'static str,
     /// 拼接后必须匹配的 SHA256（防劫持 / 损坏的最终防线）
-    整体sha: &'static str,
+    pub 整体sha: &'static str,
     /// 续传缓存目录名（收纳目录下；片级断点就存在这里）
-    缓存名: &'static str,
+    pub 缓存名: &'static str,
 }
 
 /// 原版的续传缓存目录名
@@ -1060,7 +1061,7 @@ fn mui规格() -> 分片规格 {
 /// * 失败哲学：网络失败**保留已完成片**（下次续传）；SHA256 失败**清空全部片**
 ///   （数据可疑，不能信任任何一片，下次从头来）。
 /// * 进度：下载阶段实时上报（含断点起跳）；拼接阶段不报（本地读+写，秒级）。
-fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进度回调) -> Result<(), String> {
+pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进度回调) -> Result<(), String> {
     let 总: u64 = 规格.片们.iter().sum();
     let 目录 = 依赖目录().join(规格.缓存名);
     std::fs::create_dir_all(&目录).map_err(|e| format!("建分片缓存目录失败：{e}"))?;

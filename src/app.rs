@@ -99,6 +99,20 @@ pub const 默认停靠: [停靠位; 4] = [
     停靠位::下, // 时间轴
 ];
 
+/// 「额外组件」窗口的状态快照（打开时 / 手动刷新 / 下载完成时重建）
+#[derive(Default, Clone)]
+struct 组件快照 {
+    ffmpeg: bool,
+    mui: bool,
+    /// None = 缺失；Some(版本串) = 就绪（版本串可能为空）
+    帧生成: Option<String>,
+    dlaa: Option<String>,
+    dlisr: bool,
+    核心: bool,
+    工具zt: bool,
+    工具超分: bool,
+}
+
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 用 Arc 包住：57327 帧的分析结果约 520 KB，若每帧深拷贝会白烧几百 MB/s
@@ -177,6 +191,14 @@ pub struct App {
     mui下载: Option<(u64, u64)>,
     /// ffmpeg_mui 下载线程的回传通道
     mui下载_rx: Option<std::sync::mpsc::Receiver<T::MUI下载消息>>,
+    /// AI 引擎（帧生成/DLAA）的下载进度：引擎名 + 已/总；`None` = 没在下载
+    dlss下载: Option<(String, u64, u64)>,
+    /// AI 引擎下载线程的回传通道
+    dlss下载_rx: Option<std::sync::mpsc::Receiver<T::DLSS下载消息>>,
+    /// 「额外组件」窗口开关
+    show_components: bool,
+    /// 「额外组件」窗口的状态快照
+    组件快照: 组件快照,
     /// 跳过 H.264 去块滤波（解码提速 ~9.5%，会改像素值 → 少量漏删，绝不误删）
     跳过去块滤波: bool,
     /// NCC 计算硬件下标（0 = CPU〔内部自动 AVX2〕/ 1 = CUDA〔预留，未启用〕）
@@ -378,6 +400,10 @@ impl App {
             ffmpeg_mui: 探测ffmpeg_mui(),
             mui下载: None,
             mui下载_rx: None,
+            dlss下载: None,
+            dlss下载_rx: None,
+            show_components: false,
+            组件快照: 组件快照::default(),
             跳过去块滤波: true,
             流水线: true,
             ncc硬件: 0,
@@ -995,6 +1021,9 @@ impl App {
                     // 重新做一次核查，把状态条点亮
                     self.ff_已检测 = false;
                     self.检测ffmpeg();
+                    if self.show_components {
+                        self.刷新组件快照();
+                    }
                 }
                 T::下载消息::失败(e) => {
                     engine::push_log(&self.shared, format!("下载失败：{e}"));
@@ -1077,6 +1106,9 @@ impl App {
                     self.存性能设置();
                     self.mui下载 = None;
                     清 = true;
+                    if self.show_components {
+                        self.刷新组件快照();
+                    }
                 }
                 T::MUI下载消息::失败(e) => {
                     engine::push_log(&self.shared, format!("ffmpeg_mui 下载失败：{e}"));
@@ -1090,6 +1122,240 @@ impl App {
         }
         if self.mui下载.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    // ══════════════════ AI 引擎（帧生成/DLAA）下载 ══════════════════
+
+    /// 开始下载缺失的 AI 引擎（帧生成 → DLAA 依次；缺哪个下哪个）。
+    fn 开始下载dlss缺失(&mut self) {
+        let 缺: Vec<&'static str> = [engine::dlss::帧生成引擎名, engine::dlss::DLAA引擎名]
+            .into_iter()
+            .filter(|n| !engine::dlss::本地帧生成引擎(n).is_file())
+            .collect();
+        self.开始下载dlss引擎们(缺);
+    }
+
+    /// 开始下载指定的 AI 引擎（依次进行；被占用时忽略）。
+    fn 开始下载dlss引擎们(&mut self, 名们: Vec<&'static str>) {
+        if self.dlss下载.is_some() {
+            return;
+        }
+        let 缺: Vec<&'static str> = 名们
+            .into_iter()
+            .filter(|n| !engine::dlss::本地帧生成引擎(n).is_file())
+            .collect();
+        if 缺.is_empty() {
+            return;
+        }
+        self.dlss下载 = Some((缺[0].to_string(), 0, 0));
+        engine::push_log(
+            &self.shared,
+            "开始从云端下载 AI 引擎（帧生成 ~7.2MB / DLAA ~56MB，可断点续传）……".to_owned(),
+        );
+        let (tx, rx) = std::sync::mpsc::channel::<T::DLSS下载消息>();
+        std::thread::spawn(move || {
+            for 名 in 缺 {
+                let mut 报 = |已: u64, 总: u64| {
+                    let _ = tx.send(T::DLSS下载消息::进度(名.to_string(), 已, 总));
+                };
+                match engine::dlss::下载引擎(名, &mut 报) {
+                    Ok(p) => {
+                        let _ = tx.send(T::DLSS下载消息::完成(名.to_string(), p));
+                    }
+                    Err(e) => {
+                        let _ = tx.send(T::DLSS下载消息::失败(名.to_string(), e));
+                        break;
+                    }
+                }
+            }
+        });
+        self.dlss下载_rx = Some(rx);
+    }
+
+    /// 轮询 AI 引擎下载线程的回传（每帧调）。
+    fn dlss_tick(&mut self, ctx: &egui::Context) {
+        let mut 消息集 = Vec::new();
+        let mut 清 = false;
+        if let Some(rx) = &self.dlss下载_rx {
+            loop {
+                match rx.try_recv() {
+                    Ok(m) => 消息集.push(m),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        清 = true;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                }
+            }
+        }
+        for m in 消息集 {
+            match m {
+                T::DLSS下载消息::进度(名, 已, 总) => {
+                    self.dlss下载 = Some((名, 已, 总));
+                    ctx.request_repaint_after(std::time::Duration::from_millis(80));
+                }
+                T::DLSS下载消息::完成(名, p) => {
+                    engine::push_log(
+                        &self.shared,
+                        format!("AI 引擎 {名} 下载完成：{}", p.display()),
+                    );
+                    self.dlss下载 = None;
+                    if self.show_components {
+                        self.刷新组件快照();
+                    }
+                }
+                T::DLSS下载消息::失败(名, e) => {
+                    engine::push_log(&self.shared, format!("AI 引擎 {名} 下载失败：{e}"));
+                    self.dlss下载 = None;
+                }
+            }
+        }
+        if 清 {
+            self.dlss下载_rx = None;
+        }
+        if self.dlss下载.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+    }
+
+    // ══════════════════ 额外组件窗口（2026-10-16）══════════════════
+
+    /// 重建「额外组件」快照（版本读取等重操作集中在这里）。
+    fn 刷新组件快照(&mut self) {
+        use engine::dlss;
+        let 版本串 = |p: &std::path::Path| -> String {
+            dlss::读文件版本(p)
+                .map(|v| format!("{}.{}.{}", v.0, v.1, v.2))
+                .unwrap_or_default()
+        };
+        let 帧生成路径 = dlss::本地帧生成引擎(dlss::帧生成引擎名);
+        let dlaa路径 = dlss::本地帧生成引擎(dlss::DLAA引擎名);
+        self.组件快照 = 组件快照 {
+            ffmpeg: self.ff.is_some(),
+            mui: self.ffmpeg_mui.is_some(),
+            帧生成: 帧生成路径.is_file().then(|| 版本串(&帧生成路径)),
+            dlaa: dlaa路径.is_file().then(|| 版本串(&dlaa路径)),
+            dlisr: dlss::本地引擎().is_file(),
+            核心: dlss::系统核心路径().is_some(),
+            工具zt: dlss::本地帧生成引擎(dlss::帧生成工具名).is_file(),
+            工具超分: engine::ffmpeg_setup::依赖目录()
+                .join(dlss::工具名)
+                .is_file(),
+        };
+    }
+
+    /// 「额外组件」窗口内容：所有组件状态 + 下载/就位动作。
+    fn 组件窗口内容(&mut self, ui: &mut egui::Ui) {
+        ui.label(T::组件_说明);
+        ui.add_space(6.0);
+        crate::theme::内部分隔线(ui);
+        ui.add_space(6.0);
+
+        // ffmpeg
+        let ff进度 = self.下载.as_ref().map(|(已, 总, _)| (*已, *总));
+        if 组件行(
+            ui,
+            T::组件_ffmpeg名,
+            T::组件_ffmpeg说明,
+            self.组件快照.ffmpeg,
+            "",
+            ff进度,
+            (!self.组件快照.ffmpeg).then_some(T::组件_下载),
+        ) {
+            self.开始下载();
+        }
+        // ffmpeg_mui
+        let mui进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
+        if 组件行(
+            ui,
+            T::组件_mui名,
+            T::组件_mui说明,
+            self.组件快照.mui,
+            "",
+            mui进度,
+            (!self.组件快照.mui).then_some(T::组件_下载),
+        ) {
+            self.开始下载mui();
+        }
+        // AI 引擎 · 帧生成
+        let 帧生成进度 = self
+            .dlss下载
+            .as_ref()
+            .filter(|(n, _, _)| n == engine::dlss::帧生成引擎名)
+            .map(|(_, 已, 总)| (*已, *总));
+        if 组件行(
+            ui,
+            T::组件_帧生成名,
+            T::组件_帧生成说明,
+            self.组件快照.帧生成.is_some(),
+            self.组件快照.帧生成.as_deref().unwrap_or(""),
+            帧生成进度,
+            self.组件快照
+                .帧生成
+                .is_none()
+                .then_some(T::组件_下载),
+        ) {
+            self.开始下载dlss引擎们(vec![engine::dlss::帧生成引擎名]);
+        }
+        // AI 引擎 · DLAA
+        let dlaa进度 = self
+            .dlss下载
+            .as_ref()
+            .filter(|(n, _, _)| n == engine::dlss::DLAA引擎名)
+            .map(|(_, 已, 总)| (*已, *总));
+        if 组件行(
+            ui,
+            T::组件_dlaa名,
+            T::组件_dlaa说明,
+            self.组件快照.dlaa.is_some(),
+            self.组件快照.dlaa.as_deref().unwrap_or(""),
+            dlaa进度,
+            self.组件快照.dlaa.is_none().then_some(T::组件_下载),
+        ) {
+            self.开始下载dlss引擎们(vec![engine::dlss::DLAA引擎名]);
+        }
+        // DLISR 引擎（从 NVIDIA App 就位）
+        if 组件行(
+            ui,
+            T::组件_dlisr名,
+            T::组件_dlisr说明,
+            self.组件快照.dlisr,
+            "",
+            None,
+            (!self.组件快照.dlisr).then_some(T::组件_就位),
+        ) {
+            let shared = self.shared.clone();
+            std::thread::spawn(move || match engine::dlss::确保引擎() {
+                Ok(true) => engine::push_log(&shared, "DLISR 引擎已从 NVIDIA App 复制就位".to_owned()),
+                Ok(false) => engine::push_log(&shared, "DLISR 引擎已在收纳目录".to_owned()),
+                Err(e) => engine::push_log(&shared, format!("DLISR 引擎就位失败：{e}")),
+            });
+        }
+        // NGX 核心（状态显示，无动作）
+        let _ = 组件行(
+            ui,
+            T::组件_核心名,
+            T::组件_核心说明,
+            self.组件快照.核心,
+            "",
+            None,
+            None,
+        );
+        // 内嵌工具（状态显示，无动作）
+        let 工具齐 = self.组件快照.工具zt && self.组件快照.工具超分;
+        let _ = 组件行(
+            ui,
+            T::组件_工具名,
+            T::组件_工具说明,
+            工具齐,
+            "",
+            None,
+            None,
+        );
+        ui.add_space(2.0);
+        if ui.small_button(T::组件_刷新).clicked() {
+            self.刷新组件快照();
         }
     }
 
@@ -1167,6 +1433,7 @@ impl App {
         }
         self.ffmpeg_tick(ctx);
         self.mui_tick(ctx);
+        self.dlss_tick(ctx);
         // 性能设置落盘（变更安静 220ms 后合并写一次，见 设置落盘_tick）
         self.设置落盘_tick(ctx);
 
@@ -1337,6 +1604,15 @@ impl App {
                     .response
                     .on_hover_text(T::布局_说明);
                 });
+                // 额外组件（2026-10-16 用户要求：在「帮助」前面）：点开 = 所有组件状态 + 下载
+                if ui
+                    .button(T::菜单_额外组件)
+                    .on_hover_text("所有可选组件的状态与下载")
+                    .clicked()
+                {
+                    self.show_components = true;
+                    self.刷新组件快照();
+                }
                 // 帮助：三项各开**自己那一个**窗（索引与 `帮助_条目` 一一对应）。
                 ui.menu_button(T::菜单_帮助, |ui| {
                     for (i, 名) in T::帮助_条目.iter().enumerate() {
@@ -2288,6 +2564,52 @@ impl App {
                             self.存性能设置();
                         }
                     }
+                    // ── AI 引擎状态行（帧生成/DLAA 引擎借用状态 + 缺失下载）──
+                    {
+                        let 帧生 = engine::dlss::帧生成引擎可用();
+                        let dlaa = engine::dlss::dlaa引擎可用();
+                        let 齐 = 帧生 && dlaa;
+                        let mut 触发下载 = false;
+                        ui.horizontal(|ui| {
+                            ui.add_space(26.0);
+                            ui.label(
+                                egui::RichText::new(T::参数_AI引擎行)
+                                    .color(crate::theme::弱文字色(ui))
+                                    .size(12.5),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if let Some((_名, 已, 总)) = &self.dlss下载 {
+                                        ui.spinner();
+                                        if *总 > 0 {
+                                            crate::theme::下载进度条(ui, *已, *总);
+                                        } else {
+                                            ui.label("下载准备中…");
+                                        }
+                                    } else if !齐 {
+                                        if ui
+                                            .button(T::AI引擎_下载按钮)
+                                            .on_hover_text("从云端下载缺失的 AI 引擎")
+                                            .clicked()
+                                        {
+                                            触发下载 = true;
+                                        }
+                                    }
+                                    let 色 = if 齐 {
+                                        egui::Color32::from_rgb(80, 190, 110)
+                                    } else {
+                                        egui::Color32::from_rgb(230, 170, 70)
+                                    };
+                                    ui.colored_label(色, T::AI引擎_状态(帧生, dlaa))
+                                        .on_hover_text(T::AI引擎_提示(帧生, dlaa));
+                                },
+                            );
+                        });
+                        if 触发下载 {
+                            self.开始下载dlss缺失();
+                        }
+                    }
                     if let Some(i) = crate::theme::属性开关(
                         ui,
                         "保留音频",
@@ -2894,6 +3216,26 @@ impl App {
                 });
             if !开 {
                 self.show_about[i] = false;
+            }
+        }
+
+        // ── 额外组件（2026-10-16）──
+        if self.show_components {
+            let mut 开 = true;
+            egui::Window::new(T::组件_窗口标题)
+                .open(&mut 开)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(600.0)
+                .default_pos(egui::pos2(430.0, 110.0))
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(520.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| self.组件窗口内容(ui));
+                });
+            if !开 {
+                self.show_components = false;
             }
         }
 
@@ -3839,7 +4181,7 @@ fn 关于_本喵页(ui: &mut egui::Ui) {
     );
     ui.add_space(6.0);
     crate::theme::内部分隔线(ui);
-    ui.label(format!("暂停喵 · beta1.1 · v{}", env!("CARGO_PKG_VERSION")));
+    ui.label(format!("暂停喵 · beta2 · v{}", env!("CARGO_PKG_VERSION")));
     ui.label(T::关于_版本("0.36.2", "0.36.2"));
 }
 
@@ -3892,6 +4234,56 @@ fn 关于_许可页(ui: &mut egui::Ui) {
 /// ⚠️ 用 `default_pos` 而**不是** `anchor`：`Area` 每帧都按锚点重设位置，
 ///    锚定过的窗根本拖不动（拖完下一帧就弹回去）。三个错开一点，
 ///    同时开三个也不会完全叠在一起。
+/// 组件窗口的一行：名称（左）+ 状态/按钮（右）+ 说明（小字）；返回 true = 点了动作按钮。
+fn 组件行(
+    ui: &mut egui::Ui,
+    名: &str,
+    说明: &str,
+    就绪: bool,
+    版本: &str,
+    下载中: Option<(u64, u64)>,
+    按钮: Option<&str>,
+) -> bool {
+    let mut 点了 = false;
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(名).strong().size(13.0));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some((已, 总)) = 下载中 {
+                ui.spinner();
+                if 总 > 0 {
+                    crate::theme::下载进度条(ui, 已, 总);
+                } else {
+                    ui.label(crate::ui_text::组件_下载中);
+                }
+            } else {
+                if 就绪 {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(80, 190, 110),
+                        crate::ui_text::组件_就绪版本(版本),
+                    );
+                } else {
+                    ui.colored_label(
+                        egui::Color32::from_rgb(230, 170, 70),
+                        crate::ui_text::组件_缺失,
+                    );
+                }
+                if let Some(文案) = 按钮 {
+                    if ui.button(文案).clicked() {
+                        点了 = true;
+                    }
+                }
+            }
+        });
+    });
+    ui.label(
+        egui::RichText::new(说明)
+            .size(11.5)
+            .color(crate::theme::弱文字色(ui)),
+    );
+    ui.add_space(6.0);
+    点了
+}
+
 fn 关于窗默认位(i: usize) -> egui::Pos2 {
     // 错开得**比窗宽的一半还多**：窗默认 560 pt 宽，只错 60 pt 的话三个窗几乎全叠住，
     // 用户得自己一个个拖开才知道有三个。对角排开一眼就见得到。

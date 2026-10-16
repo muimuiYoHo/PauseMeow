@@ -15,7 +15,7 @@
 // ══════════════════════════ 窗口 / 应用 ══════════════════════════
 
 /// 窗口标题（也用于任务栏）
-pub const 应用标题: &str = "暂停喵 — beta1-功能性测试";
+pub const 应用标题: &str = "暂停喵 — beta2-功能性测试";
 
 // ══════════════════════════ 面板与布局 ══════════════════════════
 
@@ -56,6 +56,52 @@ pub const 菜单_文件: &str = "文件";
 pub const 菜单_编辑: &str = "编辑";
 pub const 菜单_视图: &str = "视图";
 pub const 菜单_帮助: &str = "帮助";
+
+// ══════════════════════════ 额外组件（2026-10-16）══════════════════════════
+
+/// 菜单项（「帮助」前面）——所有可选组件的状态与下载
+pub const 菜单_额外组件: &str = "额外组件";
+
+pub const 组件_窗口标题: &str = "额外组件";
+
+pub const 组件_说明: &str = "\
+所有可选组件的状态与下载入口。
+
+· ffmpeg / ffmpeg_mui：分析与 GPU 混合的引擎（云端下载）
+· AI 引擎（帧生成 / DLAA）：优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到可云端下载
+· 组件均按需下载：只在缺失且点「下载」时才联网（可断点续传）";
+
+pub const 组件_ffmpeg名: &str = "ffmpeg（定制版）";
+pub const 组件_ffmpeg说明: &str = "分析链核心引擎（约 87MB）。缺失时无法开始分析。";
+pub const 组件_mui名: &str = "ffmpeg_mui（GPU 混合）";
+pub const 组件_mui说明: &str = "GPU 混合 / DLSS 链专用定制版（约 13MB，自编译）。";
+pub const 组件_帧生成名: &str = "AI 引擎 · 帧生成";
+pub const 组件_帧生成说明: &str = "DLSS 帧生成（nvngx_dlssg.dll）。优先借用：驱动 / NVIDIA App / 已装游戏（绝区零、终末地、星穹铁道等自带副本）；借不到可云端下载（约 7.2MB）。";
+pub const 组件_dlaa名: &str = "AI 引擎 · DLAA";
+pub const 组件_dlaa说明: &str = "DLSS 超分/画质增强（nvngx_dlss.dll）。来源同上；云端下载约 56MB。";
+pub const 组件_dlisr名: &str = "DLISR 引擎（VSR 超分）";
+pub const 组件_dlisr说明: &str = "NVIDIA App 的画面超分引擎（nvngx_dlisr.dll，约 56MB）。从本机 NVIDIA App 复制，可直接「就位」。";
+pub const 组件_核心名: &str = "NGX 核心（驱动）";
+pub const 组件_核心说明: &str = "NVIDIA 驱动自带的运行时核心（_nvngx.dll）。随驱动安装，无需下载。";
+pub const 组件_工具名: &str = "内嵌工具";
+pub const 组件_工具说明: &str = "zt_dlssg.exe（帧生成/DLAA 管道工具）与 dlisr_upscale.exe（超分工具），随应用自动释放。";
+
+pub const 组件_就绪: &str = "就绪";
+pub const 组件_缺失: &str = "缺失";
+pub const 组件_就绪于: &str = "就绪";
+pub const 组件_下载: &str = "下载";
+pub const 组件_就位: &str = "就位";
+pub const 组件_刷新: &str = "刷新状态";
+pub const 组件_下载中: &str = "下载中…";
+
+/// 「就绪 · v310.6.0」样式的版本后缀（版本为空则只有「就绪」）
+pub fn 组件_就绪版本(v: &str) -> String {
+    if v.is_empty() {
+        组件_就绪.to_owned()
+    } else {
+        format!("就绪 · v{v}")
+    }
+}
 
 pub const 文件_打开_系统对话框: &str = "打开视频(Windows)";
 pub const 文件_打开_内置选择器: &str = "打开视频(Rust)";
@@ -225,25 +271,58 @@ pub const 参数_编码格式行: &str = "编码格式";
 pub const 参数_编码效率行: &str = "编码效率选择";
 
 /// 「超分分辨率」行（DLSS 链专属，2026-10-16）
-pub const 参数_超分分辨率行: &str = "超分分辨率";
+pub const 参数_超分分辨率行: &str = "超分辨率";
 
 pub const 说明_超分分辨率: &str = "\
 AI 超分（DLSS 档专属）：输出 = 源分辨率 × 倍数
 
-引擎原生只支持 ×2 / ×4 / ×8（整数倍）——**零缩放直达**，不做重采样对齐：
+DLAA = 不变分辨率（1×）的画面增强：DLSS 抗锯齿引擎去锯齿/微锐化/颗粒收敛。
+×2 / ×4 / ×8 = 引擎原生倍数**零缩放直达**，不做重采样对齐：
 540p×2=1080p、1080p×2=4K、480p×8≈4K 级。";
 
 /// 「插帧帧率」行（DLSS 链专属，2026-10-16）
-pub const 参数_插帧帧率行: &str = "插帧帧率";
+pub const 参数_插帧帧率行: &str = "帧生成";
 
 pub const 说明_插帧帧率: &str = "\
-光流插帧（DLSS 档专属）：按时间轴合成中间帧到目标帧率
+DLSS 帧生成（DLSS 档专属）：在相邻帧之间 AI 生成中间帧
 
-不要求整数倍（30→60、24→60 都可以）；源帧率 ≥ 目标时自动跳过。
-插帧会让超分帧数成倍增加（30→60 即 ×2）——耗时也成倍增加。";
+×2 = 帧数翻倍（30→60fps）；×4 = 两级连乘（30→120fps）。
+内置场景切换检测（auto-reset）：镜头切换/菜单弹出处自动用干净帧替代插值伪影。
+插帧会让超分帧数成倍增加——耗时也成倍增加。";
 
 /// 超分/插帧两行在非 DLSS 档位的置灰原因（浮层用）。
 pub const 超分插帧_禁用于: &str = "仅在「导出硬件 = DLSS」时可用——AI 超分/插帧是 DLSS 链的能力";
+
+/// 「AI 引擎」行（DLSS 链专属，2026-10-16 深夜）：帧生成/DLAA 引擎的借用状态
+pub const 参数_AI引擎行: &str = "AI 引擎";
+
+/// 引擎状态文本（帧生成 / DLAA）
+pub fn AI引擎_状态(帧生成: bool, dlaa: bool) -> String {
+    match (帧生成, dlaa) {
+        (true, true) => "帧生成 ✓ · DLAA ✓".to_owned(),
+        (true, false) => "帧生成 ✓ · DLAA 缺失".to_owned(),
+        (false, true) => "帧生成 缺失 · DLAA ✓".to_owned(),
+        (false, false) => "缺失（帧生成 + DLAA）".to_owned(),
+    }
+}
+
+pub const AI引擎_下载按钮: &str = "下载";
+
+/// 引擎行悬停说明（借用来源清单 + 下载大小提示）
+pub fn AI引擎_提示(帧生成: bool, dlaa: bool) -> String {
+    let mut s = String::from("AI 引擎（借用 NVIDIA 组件，不随本包分发）：\n\n");
+    s += "需要时自动借用：驱动 / NVIDIA App / 已安装游戏（绝区零、星穹铁道、原神等自带副本）\n";
+    s += "都找不到 → 点「下载」从云端获取\n\n";
+    s += match (帧生成, dlaa) {
+        (true, true) => "· 帧生成 nvngx_dlssg.dll 已就位\n· DLAA nvngx_dlss.dll 已就位",
+        (true, false) => "· 帧生成 nvngx_dlssg.dll 已就位\n· DLAA nvngx_dlss.dll 缺失（约 56MB）",
+        (false, true) => "· 帧生成 nvngx_dlssg.dll 缺失（约 7.2MB）\n· DLAA nvngx_dlss.dll 已就位",
+        (false, false) => {
+            "· 帧生成 nvngx_dlssg.dll 缺失（约 7.2MB）\n· DLAA nvngx_dlss.dll 缺失（约 56MB）"
+        }
+    };
+    s
+}
 
 pub const 说明_编码效率: &str = "\
 两档都是**零损失**（一点画质都不丢），区别在效率与切点精度：
@@ -943,12 +1022,14 @@ pub const 日志_超分引擎已复制: &str =
     "AI 超分引擎已从 NVIDIA App 复制到本地（56MB，仅首次；借用系统组件，不随本工具分发）";
 
 /// 插帧目标 ≤ 源帧率时跳过（留痕，不静默）。
+#[allow(dead_code)]
 pub fn 日志_插帧跳过(源fps: f32, 目标: f32) -> String {
     format!("源帧率 {源fps:.0}fps 已达到插帧目标 {目标:.0}fps，跳过插帧")
 }
 
 /// AI 插帧需要 `minterpolate` 滤镜、当前引擎没有 → 已自动切换（用户定案：
 /// 「开发中先用原版」；mui 是精简构建，没编这个滤镜）。
+#[allow(dead_code)]
 pub fn 日志_插帧换引擎(实际: &str) -> String {
     format!("AI 插帧需要 minterpolate 滤镜（当前引擎不支持），已切换到：{实际}")
 }
@@ -1351,6 +1432,17 @@ pub enum MUI下载消息 {
     进度(u64, u64),
     完成(std::path::PathBuf),
     失败(String),
+}
+
+/// AI 引擎（帧生成/DLAA）下载线程 → UI 的进度消息
+#[derive(Debug)]
+pub enum DLSS下载消息 {
+    /// (引擎名, 已下载, 总大小)
+    进度(String, u64, u64),
+    /// (引擎名, 落盘路径)
+    完成(String, std::path::PathBuf),
+    /// (引擎名, 错误)
+    失败(String, String),
 }
 
 /// 第 2 遍走工作池时的日志（线程数 + 真正进池算过的帧数）

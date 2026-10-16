@@ -97,7 +97,7 @@ fn main() -> eframe::Result<()> {
     //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
     //          [--container N] [--no-audio] [--lossless] [--fps N] [--sr N] [--interp N]
     //          （`--lossless` = 无损重编码档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
-    //          （`--codec 3` = DLSS 档；`--sr 0|1|2` = 超分 ×2/×4/×8；`--interp 0|1|2` = 插帧 关/60/120）
+    //          （`--codec 3` = DLSS 档；`--sr 0|1|2|3` = 超分 DLAA/×2/×4/×8；`--interp 0|1|2` = 帧生成 1×/2×/4×）
     //          （`--codec` = 导出硬件档：0=CPU 1=GPU 2=CUDA〔硬解+硬编〕3=DLSS〔未接入，会拒绝〕）
     //
     // ⚠️ 原来的 `--preset` / `--quality` 两个开关**已删除**：
