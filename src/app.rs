@@ -125,7 +125,6 @@ pub struct App {
     /// 2026-10-16 用户设计：取代原「保留原关键帧」「切点吸附关键帧」两个开关；
     /// **两档都零损失**（关键帧直通 / 无损重编码），由 `engine::export::编码效率` 承载。
     编码效率: usize,
-    decode_hw: bool,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
     /// 音频处理方式（2026-10-15 用户设计）：false = 跟随剪切（默认）；
@@ -178,8 +177,8 @@ pub struct App {
     ncc硬件: usize,
     /// 两遍流水线（第 2 遍管道提前启动、按帧号待命，默认开）
     流水线: bool,
-    /// `engine::export::编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
-    编码硬件: usize,
+    /// `engine::export::导出硬件表` 的下标（CPU / GPU / CUDA / DLSS）—— 用哪套硬件跑导出
+    导出硬件: usize,
     /// `engine::export::编码格式表` 的下标（跟随源 / H.264 / H.265）—— 只管"压成什么"
     编码格式: usize,
     /// `engine::export::容器表` 的下标
@@ -353,7 +352,6 @@ impl App {
             skip: d.skip,
             // ★ 默认「关键帧直通」（用户 2026-10-16 定）：直通优先、两档都零损失
             编码效率: 0,
-            decode_hw: false,
             keep_audio: true,
             音频完整导出: false, // 默认跟随剪切（完整导出是可选模式）
             音频导出格式: 0,     // 0 = 跟随原格式（复制优先）
@@ -375,7 +373,7 @@ impl App {
             跳过去块滤波: true,
             流水线: true,
             ncc硬件: 0,
-            编码硬件: 0,
+            导出硬件: 0,
             编码格式: 0,
             container: 0,
             out_name: T::参数_输出名默认.into(),
@@ -520,7 +518,7 @@ impl App {
         取到(&mut self.ncc硬件, "set_ncc", 1, &mut 变了);
         取到布(&mut self.流水线, "set_pipeline", &mut 变了);
         // ── 导出组（2026-10-15 补：导出设置一并持久化）──
-        取到(&mut self.编码硬件, "set_enc_hw", 1, &mut 变了);
+        取到(&mut self.导出硬件, "set_enc_hw", 3, &mut 变了);
         取到(&mut self.编码格式, "set_enc_fmt", 2, &mut 变了);
         取到(&mut self.container, "set_container", 1, &mut 变了);
         取到布(&mut self.keep_audio, "set_audio", &mut 变了);
@@ -533,7 +531,6 @@ impl App {
             self.编码效率 = 1;
             变了 = true;
         }
-        取到布(&mut self.decode_hw, "set_dechw", &mut 变了);
 
         // ── 硬件联动纠正：存档直接把两个下拉的值塞了进来，可能不是它们会产生的组合
         //    （手改 ini / 版本变化）。跑一遍联动规则，非法组合自动拉回。──
@@ -629,14 +626,13 @@ impl App {
             ("set_ncc", self.ncc硬件.to_string()),
             ("set_pipeline", 布(self.流水线)),
             // 导出组（2026-10-15）
-            ("set_enc_hw", self.编码硬件.to_string()),
+            ("set_enc_hw", self.导出硬件.to_string()),
             ("set_enc_fmt", self.编码格式.to_string()),
             ("set_container", self.container.to_string()),
             ("set_audio", 布(self.keep_audio)),
             ("set_audio_mode", 布(self.音频完整导出)),
             ("set_audio_fmt", self.音频导出格式.to_string()),
             ("set_enc_eff", self.编码效率.to_string()),
-            ("set_dechw", 布(self.decode_hw)),
         ];
         let _ = engine::ffmpeg_setup::写配置键们(&条目);
     }
@@ -769,7 +765,7 @@ impl App {
             输出,
             fps: arc.fps,
             区间,
-            编码硬件: self.编码硬件,
+            导出硬件: self.导出硬件,
             编码格式: self.编码格式,
             容器: self.container,
             要音频: self.keep_audio,
@@ -779,7 +775,6 @@ impl App {
                 .get(self.编码效率)
                 .copied()
                 .unwrap_or_default(),
-            硬解: self.decode_hw,
         };
 
         self.exporting = true;
@@ -1581,6 +1576,7 @@ impl App {
                             &说,
                             T::参数_冻结解码_提示,
                             false,
+                            &[],
                         ) {
                             let (解, 算) = 联动硬件(true, i, self.冻结计算);
                             let 连累了计算 = 算 != self.冻结计算;
@@ -1624,6 +1620,7 @@ impl App {
                             &说,
                             T::参数_冻结计算_提示,
                             false,
+                            &[],
                         ) {
                             let (解, 算) = 联动硬件(false, i, self.冻结解码);
                             let 带上了解码 = 解 != self.冻结解码;
@@ -1715,6 +1712,7 @@ impl App {
                             &T::参数_分段数_选项说明,
                             &浮层,
                             卡因.is_some(),
+                            &[],
                         ) {
                             self.分段数 = T::参数_分段数_值[i];
                             self.selftest
@@ -1884,6 +1882,7 @@ impl App {
                             &说,
                             T::参数_NCC硬件_提示,
                             false,
+                            &[],
                         ) {
                             self.ncc硬件 = i;
                             self.selftest
@@ -2042,14 +2041,13 @@ impl App {
                     self.参数组展开[3] = !self.参数组展开[3];
                 }
                 if 重导 {
-                    self.编码硬件 = 0;
+                    self.导出硬件 = 0;
                     self.编码格式 = 0;
                     self.container = 0;
                     self.编码效率 = 0;
                     self.keep_audio = true;
                     self.音频完整导出 = false;
                     self.音频导出格式 = 0;
-                    self.decode_hw = true;
                     self.out_name = T::参数_输出名默认.to_string();
                     self.存性能设置();
                 }
@@ -2082,6 +2080,7 @@ impl App {
                             &说,
                             T::说明_编码格式,
                             false,
+                            &[],
                         ) {
                             self.编码格式 = i;
                             self.selftest
@@ -2091,25 +2090,33 @@ impl App {
                     }
                     {
                         // 显示名是**运行时**拼的（带本机 CPU/GPU 型号）
-                        let 名: Vec<String> = engine::export::编码硬件表
+                        let 名: Vec<String> = engine::export::导出硬件表
                             .iter()
                             .map(|h| h.显示名())
                             .collect();
                         let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
                         let 说: Vec<&str> =
-                            engine::export::编码硬件表.iter().map(|h| h.说明()).collect();
+                            engine::export::导出硬件表.iter().map(|h| h.说明()).collect();
+                        // 未接入的档位（DLSS）在弹层里**置灰** —— 看得见、点不着、有说明
+                        let 禁项: Vec<usize> = engine::export::导出硬件表
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, h)| !h.已接入())
+                            .map(|(i, _)| i)
+                            .collect();
                         if let Some(i) = crate::theme::属性下拉(
                             ui,
-                            "编码器",
+                            "导出硬件",
                             &名,
-                            self.编码硬件,
+                            self.导出硬件,
                             &说,
-                            T::说明_编码器,
+                            T::说明_导出硬件,
                             false,
+                            &禁项,
                         ) {
-                            self.编码硬件 = i;
+                            self.导出硬件 = i;
                             self.selftest
-                                .mark("编码器下拉", engine::export::编码硬件表[i].短名());
+                                .mark("导出硬件下拉", engine::export::导出硬件表[i].短名());
                             self.存性能设置();
                         }
                     }
@@ -2126,6 +2133,7 @@ impl App {
                             &说,
                             T::说明_容器,
                             false,
+                            &[],
                         ) {
                             self.container = i;
                             // 容器换了扩展名要跟着改，否则 mp4 里塞 mkv
@@ -2158,6 +2166,7 @@ impl App {
                             &说,
                             T::说明_编码效率,
                             false,
+                            &[],
                         ) {
                             self.编码效率 = i;
                             self.selftest.mark(
@@ -2198,6 +2207,7 @@ impl App {
                             &[],
                             &浮层,
                             卡因.is_some(),
+                            &[],
                         ) {
                             self.音频完整导出 = i == 1;
                             self.selftest.mark(
@@ -2236,6 +2246,7 @@ impl App {
                             &说,
                             &浮层,
                             卡因.is_some(),
+                            &[],
                         ) {
                             self.音频导出格式 = i.min(名.len().saturating_sub(1));
                             self.selftest
@@ -2243,17 +2254,8 @@ impl App {
                             self.存性能设置();
                         }
                     }
-                    if let Some(i) = crate::theme::属性开关(
-                        ui,
-                        "CUDA 硬解",
-                        &["开", "关"],
-                        if self.decode_hw { 0 } else { 1 },
-                        T::说明_CUDA硬解,
-                        false,
-                    ) {
-                        self.decode_hw = i == 0;
-                    }
-                    self.存性能设置();
+                    // （原「CUDA 硬解」开关 2026-10-16 退役：硬解 = 「导出硬件」的
+                    //   CUDA 档的一部分，见 engine::export::导出硬件）
                     // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
                     crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
 

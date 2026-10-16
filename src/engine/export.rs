@@ -46,7 +46,7 @@
 //! * Python 侧逐区间用「最近关键帧做输入 seek」优化；我们第一遍就把区间
 //!   收敛到通常只有几十段（57326 帧素材里真暂停约 2 分钟），单遍滤镜足够快。
 //! * Python 侧有 GPU 能力探测（qsv/amf/videotoolbox）；我们只暴露
-//!   **编码硬件 {CPU, GPU} × 编码格式 {跟随源, H.264, H.265} + 容器**，
+//!   **导出硬件 {CPU, GPU, CUDA, DLSS} × 编码格式 {跟随源, H.264, H.265} + 容器**，
 //!   真正的 `-c:v` 靠 `ffmpeg -encoders` 实测过滤 —— 没有就沿回退链降级。
 //! * ★ **Python 侧音频是重编码的**（滤镜 `atrim` 走一遍 → `-c:a aac`，直通路径
 //!   也重新压成 AAC 192k）。我们**不沿用这一条**：音频改走复制流，理由见上。
@@ -71,48 +71,67 @@ const 每块区间上限: usize = 200;
 /// 才是关键（与合并链段版的结论同源）。GPU（nvenc）不并行：并发会话有限。
 const 导出并行路数: usize = 4;
 
-// ══════════════════════════ 编码硬件 · 编码格式 · 容器 ══════════════════════════
+// ══════════════════════════ 导出硬件 · 编码格式 · 容器 ══════════════════════════
 //
-// 「用什么压」和「压成什么格式」是**两件正交的事**，所以拆成两张表：
+// 「用什么硬件跑导出」和「压成什么格式」是**两件正交的事**，所以拆成两张表：
 //
-//     硬件 ∈ { CPU, GPU }              ← 用户选，文案带本机型号
+//     硬件 ∈ { CPU, GPU, CUDA, DLSS }  ← 用户选（2026-10-16 定名「导出硬件」）
 //     格式 ∈ { 跟随源, H.264, H.265 }   ← 用户选
 //     真正的 `-c:v` = f(硬件, 格式, 源视频编码家族)   ← 见 `编码器名`
+//
+// 四档的含义（2026-10-16 用户定案）：
+//     CPU  = 软解 + 软编（最稳）
+//     GPU  = 软解 + NVENC 硬编
+//     CUDA = NVDEC 硬解 + NVENC 硬编（全显卡链；吸收原「CUDA 硬解」开关）
+//     DLSS = AI 超分链（RTX VSR 引擎）—— **尚未接入**，下拉里置灰
 //
 // 用户原话：「导出中独立一个编码选择，编码器不管格式」——
 // 之前那张表把两者捆成四个交叉项（`CPU (H.264)` / `GPU(H.265)` …），
 // 既啰嗦、又没地方写硬件型号。现在拆开，交叉点只在 `编码器名` 一处收口。
 
-/// 编码**硬件**档 —— 只管「用谁压」，**不管输出格式**。
+/// 导出**硬件**档 —— 选「用哪套硬件跑导出」，**不管输出格式**。
 ///
 /// ⚠️ 显示名里的型号是**运行时**从注册表读出来的（见 `engine::hw`），
 /// 所以这里给的是函数而不是常量字符串。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum 编码硬件 {
+pub enum 导出硬件 {
     CPU,
     GPU,
+    CUDA,
+    DLSS,
 }
 
-pub const 编码硬件表: [编码硬件; 2] = [编码硬件::CPU, 编码硬件::GPU];
+pub const 导出硬件表: [导出硬件; 4] =
+    [导出硬件::CPU, 导出硬件::GPU, 导出硬件::CUDA, 导出硬件::DLSS];
 
-impl 编码硬件 {
+impl 导出硬件 {
     pub fn 短名(self) -> &'static str {
         match self {
             Self::CPU => "CPU",
             Self::GPU => "GPU",
+            Self::CUDA => "CUDA",
+            Self::DLSS => "DLSS",
         }
     }
 
-    /// 是不是走显卡 —— 决定输入侧要不要硬解、以及能不能回退到软编
-    pub fn 是硬件(self) -> bool {
-        matches!(self, Self::GPU)
+    /// 输入侧要不要硬解（`-hwaccel cuda`）—— **只有 CUDA 档要**。
+    ///
+    /// CUDA 档 = NVDEC 硬解 + NVENC 硬编（全显卡链）；原「CUDA 硬解」开关
+    /// 并入此档后退役（2026-10-16 用户定案）。
+    pub fn 要硬解(self) -> bool {
+        matches!(self, Self::CUDA)
+    }
+
+    /// 是否已接入 —— DLSS 还在集成准备中（下拉里**置灰不隐藏**）
+    pub fn 已接入(self) -> bool {
+        !matches!(self, Self::DLSS)
     }
 
     /// 下拉里显示的名字：`CPU · i9-14900HX`（读不到型号就只留档位名）
     pub fn 显示名(self) -> String {
         let 型 = match self {
             Self::CPU => crate::engine::hw::紧凑cpu(),
-            Self::GPU => crate::engine::hw::紧凑gpu(),
+            Self::GPU | Self::CUDA | Self::DLSS => crate::engine::hw::紧凑gpu(),
         };
         if 型.is_empty() {
             self.短名().to_owned()
@@ -125,6 +144,8 @@ impl 编码硬件 {
         match self {
             Self::CPU => "用 CPU 压缩：哪台机器都能跑，显卡再老也不出岔子",
             Self::GPU => "用显卡压缩（NVENC）：快得多；显卡不可用会自动回退 CPU",
+            Self::CUDA => "全显卡链：NVDEC 硬解 + NVENC 硬编（原「CUDA 硬解」开关并入此档）",
+            Self::DLSS => "AI 超分导出（RTX VSR 引擎）——集成准备中，尚未接入",
         }
     }
 }
@@ -169,12 +190,15 @@ impl 编码格式 {
 }
 
 /// 硬件 × 格式 × 源编码 → ffmpeg 的 `-c:v` 值。**唯一的合成点。**
-pub fn 编码器名(硬: 编码硬件, 格: 编码格式, 源编码: Option<&str>) -> &'static str {
+///
+/// CUDA 档的编码同样走 NVENC（它的区别在**解码**侧，见 [`导出硬件::要硬解`]）；
+/// DLSS 档（未接入）将来也以 NVENC 出片 —— 先按同族占位。
+pub fn 编码器名(硬: 导出硬件, 格: 编码格式, 源编码: Option<&str>) -> &'static str {
     match (硬, 格.要265(源编码)) {
-        (编码硬件::CPU, false) => "libx264",
-        (编码硬件::CPU, true) => "libx265",
-        (编码硬件::GPU, false) => "h264_nvenc",
-        (编码硬件::GPU, true) => "hevc_nvenc",
+        (导出硬件::CPU, false) => "libx264",
+        (导出硬件::CPU, true) => "libx265",
+        (导出硬件::GPU | 导出硬件::CUDA | 导出硬件::DLSS, false) => "h264_nvenc",
+        (导出硬件::GPU | 导出硬件::CUDA | 导出硬件::DLSS, true) => "hevc_nvenc",
     }
 }
 
@@ -326,8 +350,8 @@ pub struct 选项 {
     pub fps: f32,
     /// 保留区间（左闭右开）
     pub 区间: Vec<(usize, usize)>,
-    /// `编码硬件表` 的下标（CPU / GPU）—— 只管"用谁压"
-    pub 编码硬件: usize,
+    /// `导出硬件表` 的下标（CPU / GPU / CUDA / DLSS）—— 用哪套硬件跑导出
+    pub 导出硬件: usize,
     /// `编码格式表` 的下标（跟随源 / H.264 / H.265）—— 只管"压成什么"
     pub 编码格式: usize,
     pub 容器: usize,
@@ -344,13 +368,11 @@ pub struct 选项 {
     /// 关键帧直通 = 直通优先（吸附内建）+ 失败自动转无损重编码；
     /// 无损重编码 = 不直通、不吸附、全程 qp=0。
     pub 编码效率: 编码效率,
-    /// 输入侧硬解（`-hwaccel cuda`）
-    pub 硬解: bool,
 }
 
 impl 选项 {
-    pub fn 硬件(&self) -> 编码硬件 {
-        编码硬件表.get(self.编码硬件).copied().unwrap_or(编码硬件::CPU)
+    pub fn 硬件(&self) -> 导出硬件 {
+        导出硬件表.get(self.导出硬件).copied().unwrap_or(导出硬件::CPU)
     }
     pub fn 格式档(&self) -> 编码格式 {
         编码格式表
@@ -784,7 +806,9 @@ fn 编码参数(编名: &str, 线程: usize) -> Vec<String> {
     v
 }
 
-/// 输入侧的硬解参数。**只在「编码器选了显卡档」且用户开了硬解时**给。
+/// 输入侧的硬解参数。**只在「CUDA 档」且编码实际落在 NVENC 上时**给。
+///
+/// （2026-10-16：原「CUDA 硬解」开关退役 —— 硬解 = CUDA 档的一部分。）
 ///
 /// 为什么要求显卡编码：滤镜链里有 `scale/format=gray` 两步**软件**滤镜，
 /// 帧无论如何都要回内存。若解码在显卡、编码在 CPU，等于凭空多一次显存往返 ——
@@ -957,7 +981,9 @@ fn 导出一块(
         .map_err(|e| format!("写滤镜脚本失败：{e}"))?;
 
     // ── 输入侧：只有主输入一路 ──
-    let mut a: Vec<String> = 输入硬解参数(参.硬解 && 参.硬件().是硬件());
+    // 硬解只看两件事：用户选了 CUDA 档 + 编码**实际**落在 NVENC 上（回退成软编
+    // 时自动撤掉，不再产生「硬解 + 软编」的白往返）。
+    let mut a: Vec<String> = 输入硬解参数(参.硬件().要硬解() && 编名.ends_with("_nvenc"));
     a.push("-i".to_owned());
     a.push(参.视频.clone());
 
@@ -1481,6 +1507,12 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         总帧: 0,
     };
 
+    // ★ 未接入的档位（DLSS）**干净拒绝** —— 下拉里已置灰，这里兜旧设置 /
+    //   CLI 传进来的情况；绝不静默换成别的档跑（宁停勿错）。
+    if !参.硬件().已接入() {
+        return 失败(crate::ui_text::导出失败_DLSS未接入.into());
+    }
+
     if 参.区间.is_empty() {
         return 失败(crate::ui_text::导出失败_无保留区间.into());
     }
@@ -1540,6 +1572,11 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     let (用ffmpeg, 实际名) = 选编码器(ffmpeg, 期望名, sh);
     if 实际名 != 期望名 {
         push_log(sh, crate::ui_text::日志_编码器不可用(期望名, 实际名));
+    }
+    // 硬解留痕（「必须留痕」哲学）：CUDA 档只有在编码**实际**落在 NVENC 上时
+    // 才会给 `-hwaccel cuda`；回退成软编时这行不出现（也就没吃白往返）。
+    if 参.硬件().要硬解() && 实际名.ends_with("_nvenc") {
+        push_log(sh, crate::ui_text::日志_输入硬解);
     }
     let ffmpeg: &str = &用ffmpeg; // shadow：此后一切都在"最终引擎"上
 
@@ -2191,11 +2228,11 @@ pub fn 保留区间(states: &[u8], frames: usize) -> Vec<(usize, usize)> {
 mod tests {
     use super::*;
 
-    /// 「硬件」「格式」「源编码」三者正交 —— 八种组合必须一一对上。
+    /// 「硬件」「格式」「源编码」三者正交 —— 每种组合必须一一对上。
     #[test]
     fn 编码器名_是硬件与格式的交叉() {
         use 编码格式::{跟随源, H264, H265};
-        use 编码硬件::{CPU, GPU};
+        use 导出硬件::{CPU, CUDA, DLSS, GPU};
         // 跟随源：看源视频的编码家族
         assert_eq!(编码器名(CPU, 跟随源, Some("h264")), "libx264");
         assert_eq!(编码器名(CPU, 跟随源, Some("hevc")), "libx265");
@@ -2207,6 +2244,21 @@ mod tests {
         // 明确指定格式时**不看源**
         assert_eq!(编码器名(CPU, H265, Some("h264")), "libx265");
         assert_eq!(编码器名(GPU, H264, Some("hevc")), "h264_nvenc");
+        // CUDA / DLSS 的编码出口也是 NVENC（CUDA 的区别在**解码**侧）
+        assert_eq!(编码器名(CUDA, 跟随源, Some("hevc")), "hevc_nvenc");
+        assert_eq!(编码器名(CUDA, H264, Some("hevc")), "h264_nvenc");
+        assert_eq!(编码器名(DLSS, 跟随源, Some("h264")), "h264_nvenc");
+    }
+
+    /// 硬解只属于 CUDA 档；DLSS 未接入（下拉置灰 + 导出兜底拒绝）。
+    #[test]
+    fn 导出硬件_硬解与接入状态() {
+        use 导出硬件::*;
+        assert!(!CPU.要硬解() && !GPU.要硬解());
+        assert!(CUDA.要硬解());
+        assert!(!DLSS.要硬解());
+        assert!(CPU.已接入() && GPU.已接入() && CUDA.已接入());
+        assert!(!DLSS.已接入());
     }
 
     /// 编码器不可用时要沿回退链往下走，且**最后一定落到 libx264**（最兼容的那个）

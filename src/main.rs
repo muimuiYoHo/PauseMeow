@@ -97,6 +97,7 @@ fn main() -> eframe::Result<()> {
     //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
     //          [--container N] [--no-audio] [--lossless] [--fps N]
     //          （`--lossless` = 无损重编码档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
+    //          （`--codec` = 导出硬件档：0=CPU 1=GPU 2=CUDA〔硬解+硬编〕3=DLSS〔未接入，会拒绝〕）
     //
     // ⚠️ 原来的 `--preset` / `--quality` 两个开关**已删除**：
     //    视频参数不再有可调档位 —— 编码一律无损（「编码效率选择」两档都零损失）。
@@ -978,7 +979,7 @@ fn run_export(
             .join(&输出名),
         fps,
         区间,
-        编码硬件: codec,
+        导出硬件: codec,
         编码格式: format,
         容器: container,
         要音频,
@@ -988,10 +989,9 @@ fn run_export(
             .get(编码效率)
             .copied()
             .unwrap_or_default(),
-        硬解: true,
     };
     println!(
-        "导出 → {}（编码器 {} · 格式 {} · 编码效率 {} · 容器 {} · 音频 {}）",
+        "导出 → {}（导出硬件 {} · 格式 {} · 编码效率 {} · 容器 {} · 音频 {}）",
         参.输出.display(),
         参.硬件().显示名(),
         参.格式档().名称(),

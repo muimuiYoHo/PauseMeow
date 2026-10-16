@@ -1045,6 +1045,9 @@ fn 属性行内(
 /// （`Sense::hover()` 而非 click），**浮层照常弹** —— 原因由调用方拼进 `行提示`；
 /// 且禁用时调用方应传**实际生效值**当 `当前`，别显示「用户存的值」。
 ///
+/// `禁项` = 个别选项的下标列表，命中的选项在弹层里**置灰**（点不着，
+/// 但各自的说明照常弹）—— 用于「功能已列队、尚未接入」的档位（如 DLSS）。
+///
 /// 返回被选中的下标（没改、或禁用时返回 `None`）。
 #[allow(clippy::too_many_arguments)]
 pub fn 属性下拉(
@@ -1055,6 +1058,7 @@ pub fn 属性下拉(
     说明: &[&str],
     行提示: &str,
     禁用: bool,
+    禁项: &[usize],
 ) -> Option<usize> {
     let 宽 = ui.available_width();
     let (rect, 行响应) = ui.allocate_exact_size(egui::vec2(宽, 属性行高), egui::Sense::hover());
@@ -1152,10 +1156,17 @@ pub fn 属性下拉(
         .show(|ui| {
             ui.set_min_width(项宽);
             for (i, 名) in 选项.iter().enumerate() {
-                if ui
-                    .selectable_label(i == cur, *名)
+                let 项禁用 = 禁项.contains(&i);
+                let 项响应 = if 项禁用 {
+                    // egui 0.36：SelectableLabel 已并入 Button::selectable
+                    ui.add_enabled(false, egui::Button::selectable(false, *名))
+                } else {
+                    ui.selectable_label(i == cur, *名)
+                };
+                if 项响应
                     .on_hover_text(说明.get(i).copied().unwrap_or(""))
                     .clicked()
+                    && !项禁用
                 {
                     选中 = Some(i);
                     ui.close();
