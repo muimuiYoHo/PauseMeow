@@ -95,10 +95,11 @@ fn main() -> eframe::Result<()> {
     // （滤镜图拼接 / 音频分支 / 参数拼装），所以必须有一条无头通路。
     //
     //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
-    //          [--container N] [--no-audio] [--no-copy] [--fps N]
+    //          [--container N] [--no-audio] [--lossless] [--fps N]
+    //          （`--lossless` = 无损重编码档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
     //
     // ⚠️ 原来的 `--preset` / `--quality` 两个开关**已删除**：
-    //    视频参数照抄源视频（同族编码器 + 源码率），没有可调档位了。
+    //    视频参数不再有可调档位 —— 编码一律无损（「编码效率选择」两档都零损失）。
     //    这两个参数现在传了也无效（不再解析），保留删除痕迹是为了让人知道
     //    「不是忘了实现」，而是产品决策上砍掉了。
     if let Some(i) = args.iter().position(|a| a == "--export") {
@@ -131,9 +132,12 @@ fn main() -> eframe::Result<()> {
             后.iter().any(|a| a == "--audio-full"),
             // `--audio-format N`：完整导出格式（0=跟随原格式 1=FLAC 2=WAV 3=MP3 4=AAC）
             数值("--audio-format", 0),
-            !后.iter().any(|a| a == "--no-copy"),
-            // `--snap`：切点吸附关键帧（默认关，与 GUI 一致）—— 用于无头验证直通提速
-            后.iter().any(|a| a == "--snap"),
+            // 编码效率：默认 0 = 关键帧直通（吸附内建，直通失败自动转无损重编码）；
+            // `--lossless`（或其前身 `--no-copy`）→ 1 = 无损重编码（不直通、切点帧精确）。
+            后.iter()
+                .any(|a| a == "--lossless" || a == "--no-copy")
+                .then_some(1usize)
+                .unwrap_or(0),
             后.iter()
                 .position(|a| a == "--fps")
                 .and_then(|j| 后.get(j + 1))
@@ -823,8 +827,7 @@ fn run_export(
     要音频: bool,
     音频完整导出: bool,
     音频导出格式: usize,
-    保留原关键帧: bool,
-    吸附关键帧: bool,
+    编码效率: usize,
     fps: f32,
 ) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
@@ -981,15 +984,18 @@ fn run_export(
         要音频,
         音频完整导出,
         音频导出格式,
-        保留原关键帧,
-        吸附关键帧,
+        编码效率: engine::export::编码效率表
+            .get(编码效率)
+            .copied()
+            .unwrap_or_default(),
         硬解: true,
     };
     println!(
-        "导出 → {}（编码器 {} · 格式 {} · 码率照抄源视频 · 容器 {} · 音频 {} · 直通 {} · 吸附 {}）",
+        "导出 → {}（编码器 {} · 格式 {} · 编码效率 {} · 容器 {} · 音频 {}）",
         参.输出.display(),
         参.硬件().显示名(),
         参.格式档().名称(),
+        参.编码效率.名称(),
         参.容器().扩展名,
         if !要音频 {
             "不保留"
@@ -1001,8 +1007,6 @@ fn run_export(
         } else {
             "跟随剪切"
         },
-        if 保留原关键帧 { "开" } else { "关" },
-        if 吸附关键帧 { "开" } else { "关" },
     );
 
     // 导出比分析还长（重编码一趟常见 4~5 分钟），**不能全程静默** ——

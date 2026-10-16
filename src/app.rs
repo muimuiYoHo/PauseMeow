@@ -121,10 +121,10 @@ pub struct App {
     per_frame: bool,
     /// 跳帧：每分析 1 帧跳过几帧（0 = 不跳，见 `engine::decode::跳帧器`）
     skip: usize,
-    keyframe_copy: bool,
-    /// 切点吸附关键帧（**默认关**）—— 见 `Cfg::吸附关键帧`。
-    /// 开 = 保留区间起点向前吸到关键帧，大部分区间能走零重编码直通（导出快数十倍）。
-    吸附关键帧: bool,
+    /// 编码效率选择（`engine::export::编码效率表` 下标，默认 0 = 关键帧直通）。
+    /// 2026-10-16 用户设计：取代原「保留原关键帧」「切点吸附关键帧」两个开关；
+    /// **两档都零损失**（关键帧直通 / 无损重编码），由 `engine::export::编码效率` 承载。
+    编码效率: usize,
     decode_hw: bool,
     /// 保留音频（复用 Python 版的音频拼接方案）
     keep_audio: bool,
@@ -351,9 +351,8 @@ impl App {
             use_hud: d.use_hud,
             per_frame: d.per_frame,
             skip: d.skip,
-            keyframe_copy: true,
-            // ★ 默认**关**（用户 2026-10-12 定）：开了会移动切点，属行为变更
-            吸附关键帧: false,
+            // ★ 默认「关键帧直通」（用户 2026-10-16 定）：直通优先、两档都零损失
+            编码效率: 0,
             decode_hw: false,
             keep_audio: true,
             音频完整导出: false, // 默认跟随剪切（完整导出是可选模式）
@@ -527,8 +526,13 @@ impl App {
         取到布(&mut self.keep_audio, "set_audio", &mut 变了);
         取到布(&mut self.音频完整导出, "set_audio_mode", &mut 变了);
         取到(&mut self.音频导出格式, "set_audio_fmt", 4, &mut 变了);
-        取到布(&mut self.keyframe_copy, "set_keyframe", &mut 变了);
-        取到布(&mut self.吸附关键帧, "set_snap", &mut 变了);
+        取到(&mut self.编码效率, "set_enc_eff", 1, &mut 变了);
+        // 旧键迁移（2026-10-16「编码效率选择」取代 保留原关键帧/吸附 两开关）：
+        // 此前「保留原关键帧 = 关」= 总是重编码 → 对应新档「无损重编码」(1)。
+        if 读("set_enc_eff").is_empty() && 读("set_keyframe") == "0" && self.编码效率 != 1 {
+            self.编码效率 = 1;
+            变了 = true;
+        }
         取到布(&mut self.decode_hw, "set_dechw", &mut 变了);
 
         // ── 硬件联动纠正：存档直接把两个下拉的值塞了进来，可能不是它们会产生的组合
@@ -631,8 +635,7 @@ impl App {
             ("set_audio", 布(self.keep_audio)),
             ("set_audio_mode", 布(self.音频完整导出)),
             ("set_audio_fmt", self.音频导出格式.to_string()),
-            ("set_keyframe", 布(self.keyframe_copy)),
-            ("set_snap", 布(self.吸附关键帧)),
+            ("set_enc_eff", self.编码效率.to_string()),
             ("set_dechw", 布(self.decode_hw)),
         ];
         let _ = engine::ffmpeg_setup::写配置键们(&条目);
@@ -772,8 +775,10 @@ impl App {
             要音频: self.keep_audio,
             音频完整导出: self.音频完整导出,
             音频导出格式: self.音频导出格式,
-            保留原关键帧: self.keyframe_copy,
-            吸附关键帧: self.吸附关键帧,
+            编码效率: engine::export::编码效率表
+                .get(self.编码效率)
+                .copied()
+                .unwrap_or_default(),
             硬解: self.decode_hw,
         };
 
@@ -2040,8 +2045,7 @@ impl App {
                     self.编码硬件 = 0;
                     self.编码格式 = 0;
                     self.container = 0;
-                    self.keyframe_copy = true;
-                    self.吸附关键帧 = false;
+                    self.编码效率 = 0;
                     self.keep_audio = true;
                     self.音频完整导出 = false;
                     self.音频导出格式 = 0;
@@ -2060,7 +2064,7 @@ impl App {
                     //
                     // ⚠️ 这里原来还有「预设」和「质量（CRF）」两个下拉 —— 已删除。
                     //    本工具只负责剪掉暂停段，**不做转码决策**：
-                    //    码率照抄源视频，想调画质请用别的转码器。
+                    //    视频一律无损（「编码效率选择」两档都零损失），想调画质请用别的转码器。
                     {
                         let 名: Vec<&str> = engine::export::编码格式表
                             .iter()
@@ -2134,38 +2138,35 @@ impl App {
                             self.存性能设置();
                         }
                     }
-                    // ── 三个开关 ──
-                    if let Some(i) = crate::theme::属性开关(
-                        ui,
-                        "保留原关键帧",
-                        &["开", "关"],
-                        if self.keyframe_copy { 0 } else { 1 },
-                        T::说明_保留原关键帧,
-                        false,
-                    ) {
-                        self.keyframe_copy = i == 0;
+                    // ── 编码效率选择（2026-10-16 用户设计）：两档都零损失 ──
+                    //    取代原「保留原关键帧」「切点吸附关键帧」两个开关：
+                    //    关键帧直通（吸附内建，失败自动转无损重编码）/ 无损重编码。
+                    {
+                        let 名: Vec<&str> = engine::export::编码效率表
+                            .iter()
+                            .map(|m| m.名称())
+                            .collect();
+                        let 说: Vec<&str> = engine::export::编码效率表
+                            .iter()
+                            .map(|m| m.说明())
+                            .collect();
+                        if let Some(i) = crate::theme::属性下拉(
+                            ui,
+                            T::参数_编码效率行,
+                            &名,
+                            self.编码效率,
+                            &说,
+                            T::说明_编码效率,
+                            false,
+                        ) {
+                            self.编码效率 = i;
+                            self.selftest.mark(
+                                "编码效率选择",
+                                engine::export::编码效率表[i].名称(),
+                            );
+                            self.存性能设置();
+                        }
                     }
-                    self.存性能设置();
-                    // 切点吸附关键帧 —— 只在「保留原关键帧」开着时才有意义
-                    // （它是让直通真的能生效的手段；直通关了就没有可吸附的东西了）。
-                    // 开不了就**置灰**：不是静默忽略点击，用户看得见、也知道为什么。
-                    let 行 = crate::theme::属性开关(
-                        ui,
-                        T::参数_切点吸附,
-                        &["开", "关"],
-                        if self.吸附关键帧 { 0 } else { 1 },
-                        if self.keyframe_copy {
-                            T::说明_切点吸附
-                        } else {
-                            "「保留原关键帧」关着时不生效：没有直通可走，吸附也就无从谈起"
-                        },
-                        !self.keyframe_copy,
-                    );
-                    // 置灰时 `属性开关` 自己就不返回点击，这里直接收
-                    if let Some(i) = 行 {
-                        self.吸附关键帧 = i == 0;
-                    }
-                    self.存性能设置();
                     if let Some(i) = crate::theme::属性开关(
                         ui,
                         "保留音频",
