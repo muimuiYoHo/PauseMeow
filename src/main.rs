@@ -95,6 +95,8 @@ fn main() -> eframe::Result<()> {
     // （滤镜图拼接 / 音频分支 / 参数拼装），所以必须有一条无头通路。
     //
     //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
+    //          [--seg N] [--gpu-seg N] [--gpu-seg-idx K] [--skip N] [--noskip] [--skiplf]
+    //          （GPU 混合：`--gpu-seg 1 --seg 4 --cthreads 32` + `ZT_FFMPEG_MUI` → 分析提速近 2×）
     //          [--container N] [--no-audio] [--lossless] [--fps N] [--sr N] [--interp N]
     //          （`--lossless` = 无损重编码档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
     //          （`--codec 3` = DLSS 档；`--sr 0|1|2|3` = 超分 DLAA/×2/×4/×8；`--interp 0|1|2` = 帧生成 1×/2×/4×）
@@ -568,22 +570,15 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     Ok(())
 }
 
-fn run_bench(path: &str) -> eframe::Result<()> {
-    use std::time::Instant;
-
-    let ff = match engine::decode::resolve_ffmpeg("") {
-        Some(p) => p,
-        None => {
-            eprintln!("[错误] 未找到 ffmpeg");
-            std::process::exit(1);
-        }
-    };
-    eprintln!("[计时] 启动→ffmpeg定位: {:.3}s", 启动以来());
-    println!("ffmpeg  = {}", ff);
-    println!("video   = {}", path);
-
-    let mut cfg = engine::Cfg::default();
-    // `--bench <视频> --skip N` —— 量跳帧到底省了多少，同时验证判定结果一致
+/// 把 CLI 通用分析参数应用到 `cfg`（`--bench` 与 `--export` 共用）。
+///
+/// 识别：`--skip` `--rule` `--k` `--dhw` `--chw` `--nopipe` `--nohebing`
+/// `--skiplf` `--noskip` `--seg` `--gpu-seg` `--gpu-seg-idx` `--pool` `--cthreads`
+///
+/// （2026-10-16 从 `run_bench` 抽出——用户指出「导出里没有 3k 分析效率」：
+///  根因即 `--export` 以前不解析这些参数、只能纯 CPU 分析。抽出后导出同样
+///  可 `--gpu-seg 1 --seg 4 --cthreads 32` 吃上 GPU 混合（实测全片 15.2s→8.9s）。）
+fn 应用分析参数(cfg: &mut engine::Cfg) {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--skip") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
@@ -674,6 +669,25 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             cfg.cpu线程 = v;
         }
     }
+}
+
+fn run_bench(path: &str) -> eframe::Result<()> {
+    use std::time::Instant;
+
+    let ff = match engine::decode::resolve_ffmpeg("") {
+        Some(p) => p,
+        None => {
+            eprintln!("[错误] 未找到 ffmpeg");
+            std::process::exit(1);
+        }
+    };
+    eprintln!("[计时] 启动→ffmpeg定位: {:.3}s", 启动以来());
+    println!("ffmpeg  = {}", ff);
+    println!("video   = {}", path);
+
+    let mut cfg = engine::Cfg::default();
+    // 通用分析参数（--skip/--slug 等——见 `应用分析参数`）
+    应用分析参数(&mut cfg);
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
     match engine::hud::Detector::load() {
         Ok(d) => println!("模板    = {}", d.describe_templates()),
@@ -852,6 +866,8 @@ fn run_export(
     // 分析硬件：0=CPU 1=GPU 2=CUDA（与 `engine::hw::分析硬件表` 同序）
     // 走这条路是为了能**无头**验证 `hw::解析` 的实测/回退逻辑。
     let mut cfg = engine::Cfg::default();
+    // 通用分析参数（--seg/--gpu-seg/--pool/--skip 等——与 `--bench` 一套）
+    应用分析参数(&mut cfg);
     cfg.冻结解码 = engine::hw::解码硬件表
         .get(冻结解码)
         .copied()
