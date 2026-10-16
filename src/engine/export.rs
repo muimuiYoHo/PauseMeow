@@ -64,6 +64,13 @@ use std::sync::{Arc, Mutex};
 /// 界面上看就是「卡住不动」。
 const 每块区间上限: usize = 200;
 
+/// 导出并行路数（**CPU 编码**专用；2026-10-16 B98 实测）。
+///
+/// 实测（通用-1，9000 帧切片口径）：medium 串行 ≈45s → faster×4 路 **22.2s**；
+/// 每路线程 `cpu×2/路数`（14 线程/路）与 28 线程/路**等价**——总预算 2× 超订
+/// 才是关键（与合并链段版的结论同源）。GPU（nvenc）不并行：并发会话有限。
+const 导出并行路数: usize = 4;
+
 // ══════════════════════════ 编码硬件 · 编码格式 · 容器 ══════════════════════════
 //
 // 「用什么压」和「压成什么格式」是**两件正交的事**，所以拆成两张表：
@@ -726,7 +733,7 @@ fn 码率参数(源码率_kbps: Option<u32>) -> Vec<String> {
 /// 实现上就是：编码器名（由「硬件 × 格式 × 源编码」合成）+ 源视频码率。
 /// 编码家族不可能完全等于源的 `h264`/`hevc`（源可能是 av1/vp9），
 /// 但**码率照抄**保证了输出体积与画面质量跟源在同一档，用户拿到手不会觉得"变糊了"。
-fn 编码参数(编名: &str, 源码率_kbps: Option<u32>) -> Vec<String> {
+fn 编码参数(编名: &str, 源码率_kbps: Option<u32>, 线程: usize) -> Vec<String> {
     // 用 `extend` 而不是 `+=`：`+=` 要求右边是 `Vec<String>`，
     // 而 `["-c:v".into(), …]` 会被推成 `Vec<&str>`（元素类型推断不出来）。
     let mut v: Vec<String> = Vec::new();
@@ -737,10 +744,16 @@ fn 编码参数(编名: &str, 源码率_kbps: Option<u32>) -> Vec<String> {
         v.extend(码率参数(源码率_kbps));
         v.extend(["-spatial-aq", "1", "-rc-lookahead", "20"].map(String::from));
     } else if 名 == "libx265" {
-        v.extend(["-c:v", "libx265"].map(String::from));
+        // ★ CPU 编码优化（2026-10-16 B98b/c，**内部固定档、无用户旋钮**）：
+        //   preset faster —— 30s 切片 8.7s vs medium 14.1s（+62%），
+        //   ΔSSIM −0.0007（感知无差）。
+        v.extend(["-c:v", "libx265", "-preset", "faster"].map(String::from));
         v.extend(码率参数(源码率_kbps));
     } else {
-        v.extend(["-c:v", "libx264"].map(String::from));
+        // ★ CPU 编码优化（2026-10-16 B98b）：preset faster —— 300s 切片
+        //   26.8s vs medium 46.9s（−43%），ΔSSIM −0.001 / ΔPSNR −0.11 dB
+        //   （感知无差）；veryfast 更快但 −0.38 dB，不采用。
+        v.extend(["-c:v", "libx264", "-preset", "faster"].map(String::from));
         v.extend(码率参数(源码率_kbps));
     }
     // HEVC 一律打 `hvc1` 标签 —— 少了它 mp4 里会写成 `hev1`，
@@ -749,6 +762,12 @@ fn 编码参数(编名: &str, 源码率_kbps: Option<u32>) -> Vec<String> {
     //    GPU 档出 H.265 时同样是 hevc，同样需要这个标签。
     if 名 == "libx265" || 名.starts_with("hevc") {
         v.extend(["-tag:v", "hvc1"].map(String::from));
+    }
+    // 导出并行：每路显式线程数（`0` = 不写、沿用 auto —— 单路老行为；
+    // B98c 实测 14×4 与 28×4 等价，2× 超订按路数分摊即可）。
+    if 线程 > 0 {
+        v.push("-threads".to_owned());
+        v.push(线程.to_string());
     }
     // 高位深统一降到 8bit（用户定案 2026-10-15「静默降 8」）——
     // 无条件 `yuv420p`：x264/x265（8bit-only 构建）不再报错、hevc_nvenc 也统一出
@@ -794,6 +813,19 @@ fn 跑_数帧(
     sh: &Arc<Mutex<Shared>>,
     总帧: usize,
 ) -> Result<usize, String> {
+    跑_数帧_槽(ffmpeg, 参数, sh, 总帧, None)
+}
+
+/// [`跑_数帧`] 的并行版：`槽 = Some(i)` 时进度写进 `Shared.并行进度[i]`
+/// （存该路**已完成帧数**），总进度 = 各槽之和 ÷ 总帧 —— 因各路口径一致、
+/// 常驻单调，天然不闪跳。单路传 `None`，行为与老路径逐字节等价。
+fn 跑_数帧_槽(
+    ffmpeg: &str,
+    参数: &[String],
+    sh: &Arc<Mutex<Shared>>,
+    总帧: usize,
+    槽: Option<usize>,
+) -> Result<usize, String> {
     let mut child = Command::new(ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"])
         .args(参数)
@@ -816,7 +848,15 @@ fn 跑_数帧(
                     帧数2.store(n, std::sync::atomic::Ordering::Relaxed);
                     if let Ok(mut g) = sh2.lock() {
                         if 总帧 > 0 {
-                            g.progress = (n as f32 / 总帧 as f32).min(1.0) * 0.98;
+                            match 槽 {
+                                None => g.progress = (n as f32 / 总帧 as f32).min(1.0) * 0.98,
+                                Some(i) if i < g.并行进度.len() => {
+                                    g.并行进度[i] = n as f32;
+                                    let 合: f32 = g.并行进度.iter().sum();
+                                    g.progress = (合 / 总帧 as f32).min(1.0) * 0.98;
+                                }
+                                Some(_) => {}
+                            }
                         }
                     }
                 }
@@ -835,6 +875,51 @@ fn 跑_数帧(
     }
 }
 
+/// 把保留区间按**帧数**均衡切成 K 组（顺序保持）。
+///
+/// 单条长区间会被从**帧中间**劈开——重编码路径按帧 `trim`，劈开无副作用
+/// （每路解码时从各自前一个关键帧解起再丢帧，帧号精确）；直通（`-c copy`）
+/// 不走这里，不受影响。
+///
+/// 导出并行（2026-10-16 B98）的切分器：K 组 → K 个并行 ffmpeg，完成后按序
+/// `concat -c copy`。返回的组数可能小于 K（总帧太少时兜底合并为 1 组）。
+fn 切k段(区间: &[(usize, usize)], k: usize) -> Vec<Vec<(usize, usize)>> {
+    let 总: usize = 区间.iter().map(|(s, e)| e - s).sum();
+    if k <= 1 || 总 == 0 || 区间.is_empty() {
+        return vec![区间.to_vec()];
+    }
+    let k = k.min(总); // 至少每组 1 帧
+    // 切点（全局帧序号口径）——`rev` 后从尾部 pop，即按**从小到大**依次触发
+    let mut 切点: Vec<usize> = (1..k).map(|i| 总 * i / k).rev().collect();
+    let mut 组们: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut 当前: Vec<(usize, usize)> = Vec::new();
+    let mut 已过 = 0usize;
+    for &(s, e) in 区间 {
+        let mut s = s;
+        while s < e {
+            // 到达下一个切点 → 结组（可能一次跨多个切点）
+            while 切点.last().is_some_and(|&c| 已过 >= c) {
+                切点.pop();
+                if !当前.is_empty() {
+                    组们.push(std::mem::take(&mut 当前));
+                }
+            }
+            let 到这界 = 切点.last().map(|&c| c - 已过).unwrap_or(usize::MAX);
+            let take = (e - s).min(到这界.max(1));
+            当前.push((s, s + take));
+            已过 += take;
+            s += take;
+        }
+    }
+    if !当前.is_empty() {
+        组们.push(当前);
+    }
+    if 组们.is_empty() {
+        组们.push(区间.to_vec());
+    }
+    组们
+}
+
 /// 单遍滤镜导出一个分块 —— **只出画面**。
 ///
 /// 音频不在这里落地（进 `anullsink`），因为音频统一在编码完成后单独走
@@ -849,6 +934,8 @@ fn 导出一块(
     输出: &Path,
     编名: &str,
     源码率_kbps: Option<u32>,
+    槽: Option<usize>,
+    线程: usize,
 ) -> Result<(), String> {
     // **这一遍只出画面**：滤镜图里根本不画音频分支（`a=0`）。
     // 音频统一等编码结束后单独走「复制流」剪接再混流（见 `剪音频` / `混流`）。
@@ -878,7 +965,7 @@ fn 导出一块(
         "-map".to_owned(),
         "[outv]".to_owned(),
     ]);
-    a.extend(编码参数(编名, 源码率_kbps));
+    a.extend(编码参数(编名, 源码率_kbps, 线程));
     // 视频遍一律 `-an`：音频稍后**单独**剪、单独混流（全链路 `-c:a copy`）。
     a.extend(["-an"].map(String::from));
     a.extend(["-progress", "pipe:1"].map(String::from));
@@ -886,7 +973,7 @@ fn 导出一块(
     a.push(输出.to_string_lossy().into_owned());
 
     let 总帧: usize = 块区间.iter().map(|(s, e)| e - s).sum();
-    跑(ffmpeg, &a, sh, 总帧)
+    跑_数帧_槽(ffmpeg, &a, sh, 总帧, 槽).map(|_| ())
 }
 
 // ══════════════════════════ 音频：复制流（默认） ══════════════════════════
@@ -1551,50 +1638,118 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     }
 
     let 暂 = 暂名(&参.输出);
-    let 块数 = 参.区间.len().div_ceil(每块区间上限).max(1);
-    let 每块 = 参.区间.len().div_ceil(块数);
+    // ── 并行切分（CPU 编码优化 2026-10-16 B98）──
+    // CPU（libx264/libx265）且素材 ≥2000 帧 → 按**帧数**均衡切 `导出并行路数` 路，
+    // 每路独立 ffmpeg 编码、完成后按序 concat（`-c copy`）。实测（9000 帧切片）：
+    // medium 串行 ≈45s → faster×4 路 22.2s；每路线程 = `cpu×2/路数`（2× 超订摊分）。
+    // GPU（nvenc）保持单路——并发 NVENC 会话有限、本身已快；直通不走这里。
+    // 图尺寸安全：区间数 > `每块区间上限` 时按需加路（替代老的「串行分块」）。
+    let 想并行 = 总帧 >= 2000 && !实际名.ends_with("_nvenc");
+    let 需求路数 = 参.区间.len().div_ceil(每块区间上限).max(1);
+    let 组们 = 切k段(&参.区间, if 想并行 { 需求路数.max(导出并行路数) } else { 需求路数 });
+    let 组数 = 组们.len();
+    let 并行 = 想并行 && 组数 > 1;
     // 视频遍的产物一律落「无声」中间文件 —— 音频要单独走复制流，最后才混流，
     // 所以**没有任何一块能直接写最终输出**（否则音频会被后一步的混流覆盖掉）。
     let 无声 = 目录.join(format!("{暂}.zv.mkv"));
     let mut 产物: Vec<PathBuf> = Vec::new();
+    let 码率 = 源.码率_kbps;
 
-    for g in 0..块数 {
-        let 起 = g * 每块;
-        if 起 >= 参.区间.len() {
-            break;
-        }
-        let 止 = (起 + 每块).min(参.区间.len());
-        let 块 = &参.区间[起..止];
+    if 组数 == 1 {
+        // 单路：与老路径等价（无 -threads、无并行进度槽）
         if let Ok(mut gg) = sh.lock() {
-            gg.stage = crate::ui_text::阶段_导出编码块(g + 1, 块数);
-            gg.progress = g as f32 / 块数 as f32 * 0.9;
+            gg.stage = crate::ui_text::阶段_导出编码块(1, 1);
         }
-
-        let 目标: PathBuf = if 块数 == 1 {
-            无声.clone()
-        } else {
-            目录.join(format!("{暂}.part{g:02}.mkv"))
-        };
-        let 脚本 = 目录.join(format!("{暂}.zf{g:02}.txt"));
-
-        let r = 导出一块(sh, ffmpeg, 参, 块, &脚本, &目标, 实际名, 源.码率_kbps);
+        let 脚本 = 目录.join(format!("{暂}.zf00.txt"));
+        let r = 导出一块(sh, ffmpeg, 参, &组们[0], &脚本, &无声, 实际名, 码率, None, 0);
         // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
         let _ = std::fs::remove_file(&脚本);
-
         if let Err(e) = r {
-            for p in &产物 {
-                let _ = std::fs::remove_file(p);
-            }
-            let _ = std::fs::remove_file(&目标);
             return 失败(e);
         }
-        if 块数 > 1 {
-            产物.push(目标);
+    } else {
+        let 每路线程 = (crate::engine::hw::默认线程() * 2 / 组数).max(2);
+        if let Ok(mut gg) = sh.lock() {
+            gg.stage = if 并行 {
+                crate::ui_text::阶段_导出编码并行(组数)
+            } else {
+                crate::ui_text::阶段_导出编码块(1, 组数)
+            };
+            if 并行 {
+                gg.并行进度 = [0.0; 4]; // 清槽（各路存“已完成帧数”，总进度=求和÷总帧）
+            }
+        }
+        if 并行 {
+            push_log(
+                sh,
+                format!(
+                    "导出并行 {} 路：各组帧数 [{}]",
+                    组数,
+                    组们
+                        .iter()
+                        .map(|g| g.iter().map(|(s, e)| e - s).sum::<usize>().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            );
+        }
+        let 结果: std::sync::Mutex<Vec<(usize, PathBuf, Result<(), String>)>> =
+            std::sync::Mutex::new(Vec::new());
+        if 并行 {
+            std::thread::scope(|s| {
+                for (i, 组) in 组们.iter().enumerate() {
+                    let 结果 = &结果;
+                    let sh = sh;
+                    let 目录 = &目录;
+                    let 暂 = &暂;
+                    s.spawn(move || {
+                        let 脚本 = 目录.join(format!("{暂}.zf{i:02}.txt"));
+                        let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
+                        let r = 导出一块(
+                            sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, 码率, Some(i), 每路线程,
+                        );
+                        // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
+                        let _ = std::fs::remove_file(&脚本);
+                        if r.is_err() {
+                            let _ = std::fs::remove_file(&目标);
+                        }
+                        let mut g = 结果.lock().unwrap_or_else(|e| e.into_inner());
+                        g.push((i, 目标, r));
+                    });
+                }
+            });
+        } else {
+            // 非 CPU（nvenc）的多次切分：按老语义**串行**跑（并发会话限制）
+            for (i, 组) in 组们.iter().enumerate() {
+                if let Ok(mut gg) = sh.lock() {
+                    gg.stage = crate::ui_text::阶段_导出编码块(i + 1, 组数);
+                }
+                let 脚本 = 目录.join(format!("{暂}.zf{i:02}.txt"));
+                let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
+                let r = 导出一块(sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, 码率, None, 0);
+                let _ = std::fs::remove_file(&脚本);
+                if r.is_err() {
+                    let _ = std::fs::remove_file(&目标);
+                }
+                结果.lock().unwrap_or_else(|e| e.into_inner()).push((i, 目标, r));
+            }
+        }
+        let mut 结果们 = 结果.into_inner().unwrap_or_else(|e| e.into_inner());
+        结果们.sort_by_key(|(i, _, _)| *i);
+        if let Some((_, _, Err(e))) = 结果们.iter().find(|(_, _, r)| r.is_err()) {
+            for (_, p, _) in &结果们 {
+                let _ = std::fs::remove_file(p);
+            }
+            return 失败(e.clone());
+        }
+        产物 = 结果们.into_iter().map(|(_, p, _)| p).collect();
+        if let Ok(mut gg) = sh.lock() {
+            gg.progress = 0.9; // 编码段收尾，余量留给音频/混流
         }
     }
 
-    // ── ③ 多块拼接（`-c copy`，块内已经是同编码参数，copy 无损）──
-    if 块数 > 1 {
+    // ── ③ 多组拼接（`-c copy`，组内已经是同编码参数，copy 无损）──
+    if 组数 > 1 {
         let mut 行 = String::new();
         for p in &产物 {
             行.push_str(&format!("file '{}'\n", p.to_string_lossy().replace('\'', "'\\''")));
@@ -2058,5 +2213,50 @@ mod tests {
         }
         // 硬件档先回同族软编，不是直接掉到 264（否则 265 的片子会白变糊）
         assert_eq!(回退链("hevc_nvenc")[0], "libx265");
+    }
+
+    /// 切K段：覆盖完整、顺序保持、按帧均衡。
+    #[test]
+    fn 切k段_均衡与覆盖() {
+        let 区间 = vec![(0usize, 100usize), (200, 400), (500, 600)]; // 总 400 帧
+        let 组们 = 切k段(&区间, 4);
+        assert_eq!(组们.len(), 4, "400 帧应切出 4 组");
+        let 拍平: Vec<(usize, usize)> = 组们.iter().flatten().copied().collect();
+        let 总: usize = 拍平.iter().map(|(s, e)| e - s).sum();
+        assert_eq!(总, 400, "帧数守恒");
+        assert_eq!(拍平.first().unwrap().0, 0);
+        assert_eq!(拍平.last().unwrap().1, 600, "覆盖到最后一个区间末尾");
+        for w in 拍平.windows(2) {
+            assert!(w[1].0 >= w[0].1, "顺序不乱、不重叠");
+        }
+        for g in &组们 {
+            let n: usize = g.iter().map(|(s, e)| e - s).sum();
+            assert!((50..=150).contains(&n), "组帧数 {n} 偏离均衡过大");
+        }
+    }
+
+    /// 单条长区间允许从帧中间劈开（重编码按帧 trim，无副作用）。
+    #[test]
+    fn 切k段_单区间从中间劈() {
+        let 组们 = 切k段(&[(0, 1000)], 4);
+        assert_eq!(组们.len(), 4);
+        let 总: usize = 组们.iter().flatten().map(|(s, e)| e - s).sum();
+        assert_eq!(总, 1000);
+        for g in &组们 {
+            let n: usize = g.iter().map(|(s, e)| e - s).sum();
+            assert!((200..=300).contains(&n), "组帧数 {n}");
+        }
+        let 拍平: Vec<(usize, usize)> = 组们.iter().flatten().copied().collect();
+        for w in 拍平.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "劈开的片段应首尾相接");
+        }
+    }
+
+    /// 退化输入：空 / 零长 / K=1 都原样返回，不 panic。
+    #[test]
+    fn 切k段_退化输入() {
+        assert_eq!(切k段(&[], 4), vec![Vec::<(usize, usize)>::new()]);
+        assert_eq!(切k段(&[(5, 5)], 4), vec![vec![(5, 5)]]);
+        assert_eq!(切k段(&[(0, 10)], 1), vec![vec![(0, 10)]]);
     }
 }

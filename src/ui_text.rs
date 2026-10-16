@@ -767,6 +767,11 @@ pub fn 阶段_导出编码块(当前: usize, 共: usize) -> String {
     format!("重编码 第 {当前}/{共} 块…")
 }
 
+/// 导出并行（CPU 编码 4 路）时的阶段文案 —— 用「路」而非「块」，避免误导。
+pub fn 阶段_导出编码并行(路: usize) -> String {
+    format!("重编码（{路} 路并行）…")
+}
+
 pub fn 日志_导出完成(输出: &str, 编码器: &str, 直通: bool, 指标: &str) -> String {
     if 直通 {
         format!("导出完成（保留原关键帧；{指标}）：{输出}")

@@ -181,8 +181,10 @@ pub struct Shared {
     /// * 进度由两遍各写一个槽位、取平均（见 `decode::写进度`）；
     /// * 阶段文案由 `spawn_real` 统一写，两遍都不许动（否则来回闪）。
     pub 并行中: bool,
-    /// 并行时两遍各自的原始进度（0..1）：[第 1 遍帧差, 第 2 遍HUD]
-    pub 并行进度: [f32; 2],
+    /// 并行时的各槽进度：**分析两遍**用 [第 1 遍帧差, 第 2 遍HUD]（取平均）；
+    /// **导出并行**用 [0..路数) 槽存各路的**已完成帧数**（求和 ÷ 总帧）。
+    /// 开 4 槽：导出并行最多 4 路（`export::导出并行路数`）；两者不同时发生。
+    pub 并行进度: [f32; 4],
 }
 
 pub fn push_log(sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
@@ -969,7 +971,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             // 两条线程用 `scope` 借本地变量，不需要 Arc/Mutex 打包来打包去。
             if let Ok(mut g) = sh.lock() {
                 g.并行中 = true;
-                g.并行进度 = [0.0, 0.0];
+                g.并行进度 = [0.0; 4];
                 g.stage = crate::ui_text::阶段_并行分析.into();
             }
             std::thread::scope(|s| {
@@ -1116,7 +1118,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             {
                 let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
                 g.并行中 = true;
-                g.并行进度 = [0.0, 0.0];
+                g.并行进度 = [0.0; 4];
                 g.stage = crate::ui_text::阶段_并行分析.into();
             }
             push_log(&sh, crate::ui_text::日志_流水线启动(cfg.工作池));
