@@ -57,39 +57,29 @@ pub const 菜单_编辑: &str = "编辑";
 pub const 菜单_视图: &str = "视图";
 pub const 菜单_帮助: &str = "帮助";
 
-// ══════════════════════════ 额外组件（2026-10-16）══════════════════════════
+// ══════════════════════════ 插件（2026-10-17 由「额外组件」改造）══════════════════════════
 
-/// 菜单项（「帮助」前面）——所有可选组件的状态与下载
-pub const 菜单_额外组件: &str = "额外组件";
+/// 菜单项（「帮助」前面）——插件管理（按能力打包的组件，按需下载）
+pub const 菜单_插件: &str = "插件";
 
-pub const 组件_窗口标题: &str = "额外组件";
+pub const 插件_窗口标题: &str = "插件";
 
-pub const 组件_说明: &str = "\
-所有可选组件的状态与下载入口。
+pub const 插件_说明: &str = "\
+插件按能力打包，只在用到时下载（支持断点续传）。
 
-· ffmpeg / ffmpeg_mui：分析与 GPU 混合的引擎（云端下载）
-· AI 引擎（帧生成 / DLAA）：优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到可云端下载
-· 组件均按需下载：只在缺失且点「下载」时才联网（可断点续传）";
+· mui —— 视频引擎：分析加速 / GPU 混合 / 导出全链
+· CUDA DLSS —— DLSS 超分与帧生成的全部组件（工具 + 引擎）
+  引擎优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到才云端下载";
 
-pub const 组件_ffmpeg名: &str = "ffmpeg（定制版）";
-pub const 组件_ffmpeg说明: &str = "分析链核心引擎（约 87MB）。缺失时无法开始分析。";
-pub const 组件_mui名: &str = "ffmpeg_mui（GPU 混合）";
-pub const 组件_mui说明: &str = "GPU 混合 / DLSS 链专用定制版（约 13MB，自编译）。";
-pub const 组件_帧生成名: &str = "AI 引擎 · 帧生成";
-pub const 组件_帧生成说明: &str = "DLSS 帧生成（nvngx_dlssg.dll）。优先借用：驱动 / NVIDIA App / 已装游戏（绝区零、终末地、星穹铁道等自带副本）；借不到可云端下载（约 7.2MB）。";
-pub const 组件_dlaa名: &str = "AI 引擎 · DLAA";
-pub const 组件_dlaa说明: &str = "DLSS 超分/画质增强（nvngx_dlss.dll）。来源同上；云端下载约 56MB。";
-pub const 组件_dlisr名: &str = "DLISR 引擎（VSR 超分）";
-pub const 组件_dlisr说明: &str = "NVIDIA App 的画面超分引擎（nvngx_dlisr.dll，约 56MB）。从本机 NVIDIA App 复制，可直接「就位」。";
-pub const 组件_核心名: &str = "NGX 核心（驱动）";
-pub const 组件_核心说明: &str = "NVIDIA 驱动自带的运行时核心（_nvngx.dll）。随驱动安装，无需下载。";
-pub const 组件_工具名: &str = "内嵌工具";
-pub const 组件_工具说明: &str = "zt_dlssg.exe（帧生成/DLAA 管道工具）与 dlisr_upscale.exe（超分工具），随应用自动释放。";
+pub const 插件_mui名: &str = "插件 · mui";
+pub const 插件_mui说明: &str = "视频引擎 ffmpeg_mui（约 23MB）：分析链 / GPU 混合 / 导出链共用。缺失时点「下载」，完成后自动可用。";
+pub const 插件_cuda名: &str = "插件 · CUDA DLSS";
+pub const 插件_cuda说明: &str = "DLSS 超分 / 帧生成的全部组件：工具（zt_dlssg / dlisr_upscale）+ 引擎（nvngx_dlssg / nvngx_dlss / nvngx_dlisr）。引擎优先借用本机（驱动 / NVIDIA App / 已装游戏自带副本），借不到才云端下载。";
+pub const 插件_下载缺失: &str = "下载缺失";
 
 pub const 组件_就绪: &str = "就绪";
 pub const 组件_缺失: &str = "缺失";
 pub const 组件_下载: &str = "下载";
-pub const 组件_就位: &str = "就位";
 pub const 组件_刷新: &str = "刷新状态";
 pub const 组件_下载中: &str = "下载中…";
 
@@ -337,6 +327,19 @@ pub const 说明_编码效率: &str = "\
 
 ⚠️ 不会出现「以为无损其实有损」：两条路都不可能丢画质。";
 
+// ── CPU 分段（2026-10-17 用户设计）——CPU 编码时的并行分段数 1~4 ──
+
+/// 「CPU 分段」行：导出按帧数均分 N 段并行（每段独立解码+编码，最后按序拼接）
+pub const 参数_CPU分段行: &str = "CPU 分段";
+
+pub const 说明_CPU分段: &str = "\
+CPU 编码时的并行路数（1~4）。
+
+导出会按帧数把任务均分成 N 段，每段独立跑「解码 → 压缩」，最后按序拼起来。
+· 段多：压缩算力铺得更开，但每段都要从源重复读取更多内容；
+· 实测 2 段是甜点（默认）；换了机器/想比速度时可自己试 3~4 段。
+仅 CPU 档生效：GPU / CUDA（硬件编码）与 DLSS 档固定单路。";
+
 
 pub const 说明_容器: &str = "\
 · MP4：通用性Max
@@ -546,6 +549,26 @@ pub fn 悬停_帧信息(帧: usize, 分: usize, 秒: usize, 百分秒: usize, �
         帧, 分, 秒, 百分秒, 匹配分, 帧差, 状态
     )
 }
+/// 时间轴：分段条上的悬停（段号 + 帧范围 + 时间段 + 状态）
+pub fn 悬停_段条(序号: usize, 起: usize, 止: usize, fps: f32, 状态: &str) -> String {
+    let f = fps.max(1.0);
+    format!(
+        "段 #{}　帧 {}–{}（{} 帧）\n{:.2}s – {:.2}s · {}\n（右键可翻转处置）",
+        序号 + 1,
+        起,
+        止,
+        止.saturating_sub(起),
+        起 as f32 / f,
+        止 as f32 / f,
+        状态
+    )
+}
+
+/// 时间轴：音频序列行的悬停（响度数据未来接入）
+pub fn 悬停_音频行(帧: usize, 秒: f32) -> String {
+    format!("音频序列 · 帧 {} · {:.2}s\n（响度 / 音频分析待接入）", 帧, 秒)
+}
+
 pub fn 悬停_HUD行(描述: &str, 暂停: f32, 运行: f32, 倍速1: f32, 倍速2: f32) -> String {
     format!(
         "\nHUD：{}（暂停{:.2} 运行{:.2} 倍速{:.2}/{:.2}）",

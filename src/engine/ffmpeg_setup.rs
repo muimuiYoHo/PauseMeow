@@ -738,16 +738,20 @@ pub const MUI直链源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/ffmpeg_mui.exe";
 
 /// ffmpeg_mui 的 SHA256（强校验——防 CDN 劫持/传输损坏，不过关直接丢弃）
+///
+/// v5（2026-10-17「补齐能力」版）：23,555,584 字节 = min2 构建
+/// （导出滤镜 setpts/fps/concat/atrim/asetpts/aresample + mp4 封装 + libx264 + 音频编码器）。
+/// 旧 v1（13,675,520 / 45cbbe47…）缺 setpts/fps/concat → 导出链被迫升级引擎，已退役。
 pub const MUI_SHA256: &str =
-    "45cbbe47620d5f95cce469a4291643998c795a69f7030b9cf53cc11f2d34b09a";
+    "692eef8c6f204a7c18a7e39843cb43be9149d27cead7c52c4d182d6f03ea4cb9";
 
 /// ffmpeg_mui 的字节数（Content-Length 预检 + 完整性校验）
-pub const MUI大小: u64 = 13_675_520;
+pub const MUI大小: u64 = 23_555_584;
 
-/// ffmpeg_mui 分片数（13_675_520 = 8 × 1_709_440，整除）
+/// ffmpeg_mui 分片数（23_555_584 = 8 × 2_944_448，整除）
 pub const MUI分片数: usize = 8;
 /// ffmpeg_mui 每片字节数
-pub const MUI分片大小: u64 = 1_709_440;
+pub const MUI分片大小: u64 = 2_944_448;
 /// ffmpeg_mui 分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN`）
 pub const MUI分片源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/parts/";
@@ -1609,10 +1613,12 @@ mod tests {
             MUI大小,
             "MUI 分片大小 × 片数 必须等于 MUI大小（否则整体 SHA 必失败）"
         );
+        // v5（2026-10-17「补齐能力」）：23,555,584 = 8 × 2,944,448（min2 + 导出滤镜 + mp4 + libx264）
         assert_eq!(
-            MUI大小, 13_675_520,
+            MUI大小, 23_555_584,
             "MUI大小必须等于 dist 里定稿的 ffmpeg_mui.exe 实测大小"
         );
+        assert_eq!(MUI_SHA256.len(), 64, "SHA256 应为 64 hex");
     }
 
     /// ★ 合并键值行：替换已有 / 追加新键 / 重复行合并 / 前缀不误伤 / 注释保留。

@@ -21,6 +21,20 @@
 //! ⚠️ 滚动条**不另开一个 widget**。早先试过在画布底边再 `ui.interact` 一条热区，
 //!    结果和画布（`Sense::click_and_drag`）抢命中，拖动直接失效 ——
 //!    现在只有画布这一个 widget，靠"起拖时指针落在底边 10 px 以内"分流。
+//!
+//! ## 2026-10-17 改造：双序列布局（用户定案）
+//!
+//! ```
+//! 标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64      （帧/音频**等高**）
+//!            ├ 上 20px：分段条（PR 式剪辑块，帧/时间段对应）
+//!            └ 下 44px：帧状态色块 + 匹配分/帧差双曲线（叠加渲染）
+//! ```
+//!
+//! * 帧序列基本背景 **#004B67** —— normal 帧不另画色块，露出底色即「正常帧」；
+//! * 音频序列基本背景 **#2A5507**，响度曲线色 **#9ECB79**（数据待接入：见
+//!   `Analysis::响度`，未来音频功能填充后自动出图）；
+//! * 分段条 = `Analysis::segments` 每段一块，颜色随处置（自动删/手动删/保留/未处置），
+//!   宽度够就标「段n 起–止」；悬停出完整信息（帧范围/时间段/状态）。
 
 use crate::engine::{
     segment_state, Analysis, FRAME_AUTO_DEL, FRAME_MANUAL_DEL, FRAME_MANUAL_KEEP, FRAME_NORMAL,
@@ -54,7 +68,10 @@ pub struct TimelineAction {
 }
 
 /// 时间轴画布的高度 —— `app.rs` 拿它算下方面板的默认尺寸。
-pub const 画布高: f32 = 186.0;
+///
+/// 2026-10-17 改造：标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64 = **152**
+/// （帧/音频序列等高；双曲线叠加进帧序列，不再单独占条）。
+pub const 画布高: f32 = 152.0;
 
 /// 一套随主题切换的配色
 struct Palette {
@@ -128,11 +145,39 @@ pub fn show(
     let p = ui.painter_at(rect);
     p.rect_filled(rect, 0.0, pal.bg);
 
+    // ── 轨道几何（2026-10-17 改造）──
+    // 布局：标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64（帧/音频**等高**）。
+    // 帧序列内部：上 20px = 分段条（PR 式剪辑块）；下 44px = 帧状态 + 双曲线叠加。
     let ruler_h = 22.0;
-    let wave_h = 46.0;
-    let block_top = rect.top() + ruler_h;
-    let block_bot = rect.bottom() - wave_h;
-    let wave_top = block_bot;
+    let 轨高 = 64.0;
+    let 帧顶 = rect.top() + ruler_h;
+    let 帧底 = 帧顶 + 轨高;
+    let 音顶 = 帧底 + 2.0;
+    let 音底 = rect.bottom();
+    let 段条高 = 20.0;
+    let 态顶 = 帧顶 + 段条高;
+    // 用户定案配色：帧序列基本背景 / 音频序列基本背景 / 响度
+    let 帧底bg = Color32::from_rgb(0x00, 0x4B, 0x67);
+    let 音底bg = Color32::from_rgb(0x2A, 0x55, 0x07);
+    let 响度色 = Color32::from_rgb(0x9E, 0xCB, 0x79);
+
+    // ── 两条序列的底（网格/色块/曲线全画在这上面）──
+    p.rect_filled(
+        Rect::from_min_max(egui::pos2(rect.left(), 帧顶), egui::pos2(rect.right(), 帧底)),
+        0.0,
+        帧底bg,
+    );
+    p.rect_filled(
+        Rect::from_min_max(egui::pos2(rect.left(), 音顶), egui::pos2(rect.right(), 音底)),
+        0.0,
+        音底bg,
+    );
+    // 分隔条 = 面板底色（与「面板之间的分割条是黑的」规则一致）
+    p.rect_filled(
+        Rect::from_min_max(egui::pos2(rect.left(), 帧底), egui::pos2(rect.right(), 音顶)),
+        0.0,
+        pal.bg,
+    );
 
     // ── 缩放：**只有 Alt + 滚轮**才缩放，以鼠标位置为锚点 ──
     //
@@ -254,12 +299,13 @@ pub fn show(
             continue;
         }
         if s % step == 0 {
+            // 网格贯穿两条序列（帧序列 + 音频序列）
             p.line_segment(
-                [egui::pos2(x, block_top), egui::pos2(x, rect.bottom())],
+                [egui::pos2(x, 帧顶), egui::pos2(x, 音底)],
                 Stroke::new(1.0, pal.grid),
             );
             p.line_segment(
-                [egui::pos2(x, rect.top() + ruler_h - 6.0), egui::pos2(x, block_top)],
+                [egui::pos2(x, rect.top() + ruler_h - 6.0), egui::pos2(x, 帧顶)],
                 Stroke::new(1.0, pal.tick_text),
             );
             let mm = s / 60;
@@ -274,7 +320,7 @@ pub fn show(
         }
     }
 
-    // ── 按像素列聚合帧状态 ──
+    // ── 帧状态色块（按像素列聚合；**normal 不画** —— 露出的就是帧序列基本背景 #004B67）──
     let width = rect.width();
     let cols = (width.ceil() as usize).max(1);
     let mut agg = vec![FRAME_NORMAL; cols];
@@ -300,7 +346,7 @@ pub fn show(
         agg[c] = best;
     }
 
-    // 画成连续的横条（把相邻同色列合并，减少图元数量）
+    // 画成连续横条（相邻同色列合并，减少图元数量）；normal 跳过（露底色）
     let mut c = 0usize;
     while c < cols {
         let stt = agg[c];
@@ -308,28 +354,80 @@ pub fn show(
         while c2 < cols && agg[c2] == stt {
             c2 += 1;
         }
-        let color = match stt {
-            FRAME_AUTO_DEL => pal.auto_del,
-            FRAME_MANUAL_DEL => pal.manual_del,
-            FRAME_MANUAL_KEEP => pal.manual_keep,
-            _ => pal.normal,
-        };
-        let x0 = rect.left() + c as f32;
-        let x1 = rect.left() + c2 as f32;
-        p.rect_filled(
-            Rect::from_min_max(egui::pos2(x0, block_top + 6.0), egui::pos2(x1, block_bot - 6.0)),
-            0.0,
-            color,
-        );
+        if stt != FRAME_NORMAL {
+            let color = match stt {
+                FRAME_AUTO_DEL => pal.auto_del,
+                FRAME_MANUAL_DEL => pal.manual_del,
+                FRAME_MANUAL_KEEP => pal.manual_keep,
+                _ => pal.normal,
+            };
+            let x0 = rect.left() + c as f32;
+            let x1 = rect.left() + c2 as f32;
+            p.rect_filled(
+                Rect::from_min_max(egui::pos2(x0, 态顶 + 1.0), egui::pos2(x1, 帧底 - 1.0)),
+                0.0,
+                color,
+            );
+        }
         c = c2;
     }
 
-    // ── 曲线区 ──
-    p.rect_filled(
-        Rect::from_min_max(egui::pos2(rect.left(), wave_top), rect.right_bottom()),
-        0.0,
-        pal.ruler_bg,
-    );
+    // ── 分段条（PR 式剪辑块，2026-10-17 用户设计）──────────────────────
+    // 帧序列顶部 20px 子道：每个「段」画成一个块（对应自己的帧范围/时间段），
+    // 颜色 = 当前处置（自动删/手动删/保留/未处置）；宽度够就标「段n 起–止」。
+    let 段色 = |stt: u8| -> Color32 {
+        match stt {
+            FRAME_AUTO_DEL => pal.auto_del,
+            FRAME_MANUAL_DEL => pal.manual_del,
+            FRAME_MANUAL_KEEP => pal.manual_keep,
+            _ => Color32::from_rgb(0x2E, 0x6E, 0x8E),
+        }
+    };
+    for (i, s) in a.segments.iter().enumerate() {
+        let x0 = fx(s.start as f32);
+        let x1 = fx(s.end as f32);
+        if x1 < rect.left() - 2.0 || x0 > rect.right() + 2.0 {
+            continue;
+        }
+        let b = Rect::from_min_max(
+            egui::pos2(x0.max(rect.left()), 帧顶 + 2.0),
+            egui::pos2(x1.min(rect.right()), 态顶 - 1.0),
+        );
+        if b.width() < 1.5 {
+            continue;
+        }
+        let 色 = 段色(crate::engine::segment_state(a, i));
+        p.rect_filled(b, 2.0, 色.gamma_multiply(0.88));
+        p.rect_stroke(
+            b,
+            2.0,
+            Stroke::new(1.0, 色.gamma_multiply(1.35)),
+            egui::StrokeKind::Inside,
+        );
+        let w = b.width();
+        if w >= 26.0 {
+            let 文 = if w >= 132.0 {
+                format!("段{} {}–{}", i + 1, s.start, s.end)
+            } else if w >= 64.0 {
+                format!("段{}", i + 1)
+            } else {
+                (i + 1).to_string()
+            };
+            ui.painter_at(b).text(
+                egui::pos2(b.left() + 3.0, b.center().y),
+                Align2::LEFT_CENTER,
+                文,
+                FontId::proportional(9.5),
+                Color32::from_white_alpha(235),
+            );
+        }
+    }
+
+    // ── 双曲线（叠加渲染在帧序列上，2026-10-17 用户设计）──────────────
+    // 匹配分（蓝）与帧差（橙）都画在「帧状态」子道里：曲线背后就是帧色块，
+    // 一眼看出「信号强度 ↔ 这里为什么被删」。
+    let 曲线高 = (帧底 - 态顶) - 8.0;
+    let 曲线底 = 帧底 - 3.0;
     if opt.0 && !a.scores.is_empty() {
         let mut pts: Vec<egui::Pos2> = Vec::new();
         for c in 0..cols.min(1600) {
@@ -338,7 +436,7 @@ pub fn show(
                 break;
             }
             let x = rect.left() + c as f32 * (width / cols.min(1600) as f32);
-            let y = wave_top + 40.0 - a.scores[f].clamp(0.0, 1.0) * 38.0;
+            let y = 曲线底 - a.scores[f].clamp(0.0, 1.0) * 曲线高;
             pts.push(egui::pos2(x, y));
         }
         for w in pts.windows(2) {
@@ -353,11 +451,32 @@ pub fn show(
                 break;
             }
             let x = rect.left() + c as f32 * (width / cols.min(1600) as f32);
-            let y = wave_top + 44.0 - (a.diffs[f] / 10.0).clamp(0.0, 1.0) * 40.0;
+            let y = 曲线底 - (a.diffs[f] / 10.0).clamp(0.0, 1.0) * 曲线高;
             pts.push(egui::pos2(x, y));
         }
         for w in pts.windows(2) {
             p.line_segment([w[0], w[1]], Stroke::new(1.0, pal.diff));
+        }
+    }
+
+    // ── 音频序列：响度曲线（预留接入；数据填了自动出图，#9ECB79）──────────
+    if !a.响度.is_empty() {
+        let 高 = (音底 - 音顶) - 4.0;
+        for c in 0..cols {
+            let f0 = 原点 + (c as f32 / ppf) as usize;
+            let f1 = 原点 + ((c as f32 + 1.0) / ppf).ceil() as usize;
+            let mut v = 0.0f32;
+            for f in f0..f1.min(a.响度.len()) {
+                v = v.max(a.响度[f].clamp(0.0, 1.0));
+            }
+            if v <= 0.001 {
+                continue;
+            }
+            let x = rect.left() + c as f32 + 0.5;
+            p.line_segment(
+                [egui::pos2(x, 音底 - 2.0), egui::pos2(x, 音底 - 2.0 - v * 高)],
+                Stroke::new(1.0, 响度色),
+            );
         }
     }
 
@@ -415,8 +534,34 @@ pub fn show(
                 }
                 None => String::new(),
             };
+            // 悬停分三区：滚动条 / 音频序列 / 段条 / 帧区（2026-10-17 改造）
+            let 在段条 = pos.y >= 帧顶 && pos.y < 态顶;
+            let 在音轨 = pos.y >= 音顶;
             let text = if 在条上(pos.y) {
                 crate::ui_text::时间轴_滚动条提示.to_owned()
+            } else if 在音轨 {
+                crate::ui_text::悬停_音频行(f, sec)
+            } else if 在段条 {
+                match a.segments.iter().position(|s| f >= s.start && f < s.end) {
+                    Some(i) => crate::ui_text::悬停_段条(
+                        i,
+                        a.segments[i].start,
+                        a.segments[i].end,
+                        fps,
+                        crate::engine::state_name(crate::engine::segment_state(a, i)),
+                    ),
+                    None => crate::ui_text::悬停_帧信息(
+                        f,
+                        (sec as usize) / 60,
+                        (sec as usize) % 60,
+                        ((sec.fract()) * 100.0) as usize,
+                        sc,
+                        df,
+                        crate::engine::state_name(
+                            a.states.get(f).copied().unwrap_or(FRAME_NORMAL),
+                        ),
+                    ),
+                }
             } else {
                 crate::ui_text::悬停_帧信息(
                     f,
@@ -556,7 +701,7 @@ pub fn show(
     }
 
     // 图元统计（自检用）
-    crate::selftest::note_shapes(cols + a.segments.len() * 2 + 6);
+    crate::selftest::note_shapes(cols + a.segments.len() * 4 + 12);
     act
 }
 

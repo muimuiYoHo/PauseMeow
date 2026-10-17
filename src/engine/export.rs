@@ -74,7 +74,9 @@ const 每块区间上限: usize = 200;
 /// - 机制：N 路 = N× 全片重复解码；crf14 下「2× 解码」的账优于「4× 解码」。
 ///   `ZT_PARALLEL_N=2..8` 可手动覆盖（排障/复测用）。
 /// 每路线程 = `cpu×2/路数`（2× 超订是关键，与合并链段版同源）。GPU（nvenc）不并行。
-const 导出并行路数: usize = 2;
+pub const 导出并行路数: usize = 2;
+
+/// （UI「CPU 分段」行可覆盖本默认：`选项::cpu分段 ∈ 1..=4`；`ZT_PARALLEL_N` 调试口仍在。）
 
 // ══════════════════════════ 导出硬件 · 编码格式 · 容器 ══════════════════════════
 //
@@ -499,6 +501,9 @@ pub struct 选项 {
     pub 超分倍数: usize,
     /// DLSS 链的**插帧目标帧率**（[`插帧表`] 下标，默认 0 = 关）——仅 DLSS 档使用
     pub 插帧帧率: usize,
+    /// **CPU 档并行分段数**（1..=4，默认 2）——2026-10-17 用户设计（UI「CPU 分段」行）。
+    /// 仅 CPU 编码路径生效（nvenc 硬件编码与 DLSS 链固定单路，nvenc 并行实测净亏）。
+    pub cpu分段: usize,
 }
 
 impl 选项 {
@@ -2570,10 +2575,16 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         .ok()
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|n| (1..=8).contains(n));
+    // 用户选择（UI「CPU 分段」；0 = 未设置 → 回落默认）。ZT_PARALLEL_N 调试口最优先。
+    let 用户段 = if 参.cpu分段 == 0 {
+        导出并行路数
+    } else {
+        参.cpu分段.clamp(1, 4)
+    };
     let 组们 = 切k段(
         &参.区间,
         if 想并行 {
-            需求路数.max(路数偏.unwrap_or(导出并行路数))
+            需求路数.max(路数偏.unwrap_or(用户段))
         } else {
             需求路数
         },

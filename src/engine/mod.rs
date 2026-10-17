@@ -107,6 +107,11 @@ pub struct Analysis {
     /// 这是"跳帧到底省了多少"的直接指标 —— 第 2 遍 HUD 严格照掩码走，
     /// 所以它同时也等于第 2 遍要跑定点匹配的帧数。
     pub 实算: usize,
+    /// **响度序列（0..1，逐帧）** —— 时间轴音频序列轨渲染用（`timeline.rs`）。
+    ///
+    /// 2026-10-17 时间轴改造的**预留接入点**：未来音频分析（响度/波形）产出后按
+    /// 帧号填充即可自动出图（#9ECB79 响度色）。空 = 音频轨只画底色。
+    pub 响度: Vec<f32>,
 }
 
 impl Analysis {
@@ -1316,6 +1321,8 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             elapsed_ms,
             used_hud: cfg.use_hud,
             实算,
+            // 音频响度：预留（未来音频功能产出后填充；空 = 音频轨只画底色）
+            响度: Vec::new(),
         });
         g.running = false;
         g.progress = 1.0;

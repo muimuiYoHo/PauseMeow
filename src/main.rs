@@ -97,7 +97,7 @@ fn main() -> eframe::Result<()> {
     //   --export <视频> [--out名] [--codec N] [--format N] [--dhw N] [--chw N] [--pool N] [--cthreads N]
     //          [--seg N] [--gpu-seg N] [--gpu-seg-idx K] [--skip N] [--noskip] [--skiplf]
     //          （GPU 混合：`--gpu-seg 1 --seg 4 --cthreads 32` + `ZT_FFMPEG_MUI` → 分析提速近 2×）
-    //          [--container N] [--no-audio] [--lossless] [--fps N] [--sr N] [--interp N]
+    //          [--container N] [--no-audio] [--lossless] [--fps N] [--sr N] [--interp N] [--cpu-seg N]
     //          （`--lossless` = 视觉无损档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
     //          （`--codec 3` = DLSS 档；`--sr 0|1|2|3` = 超分 DLAA/×2/×4/×8；`--interp 0|1|2` = 帧生成 1×/2×/4×）
     //          （`--codec` = 导出硬件档：0=CPU 1=GPU 2=CUDA〔硬解+硬编〕3=DLSS〔未接入，会拒绝〕）
@@ -146,6 +146,8 @@ fn main() -> eframe::Result<()> {
             // `--sr 0|1|2` = 超分倍数 ×2/×4/×8（默认 0）；`--interp 0|1|2` = 插帧 关/60/120（默认 0）
             数值("--sr", 0),
             数值("--interp", 0),
+            // `--cpu-seg N`：CPU 档并行分段数 1~4（默认 2；仅 CPU 编码路径生效）
+            数值("--cpu-seg", 2),
             后.iter()
                 .position(|a| a == "--fps")
                 .and_then(|j| 后.get(j + 1))
@@ -850,6 +852,7 @@ fn run_export(
     编码效率: usize,
     超分倍数: usize,
     插帧帧率: usize,
+    cpu分段: usize,
     fps: f32,
 ) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
@@ -1014,6 +1017,7 @@ fn run_export(
             .unwrap_or_default(),
         超分倍数,
         插帧帧率,
+        cpu分段: cpu分段.clamp(1, 4),
     };
     if 参.硬件() == engine::export::导出硬件::DLSS {
         println!(

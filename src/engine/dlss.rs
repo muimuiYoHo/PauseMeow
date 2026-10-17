@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | 核心 `_nvngx.dll` | 驱动 DriverStore | **全路径直接加载**，零拷贝（B104 T4 实测） |
 //! | 引擎 `nvngx_dlisr.dll` | NVIDIA App（NvDLISR） | **必须「挨着可执行文件」** —— 加载器只认这个（B104 七路实验全灭），所以首次启用复制一份到收纳目录 |
-//! | 工具 `dlisr_upscale.exe` | 自研（528KB，`dlisr_upscale.cpp` 编译） | 内嵌在应用字节里，运行时释放到收纳目录 |
+//! | 工具 `dlisr_upscale.exe` | 自研（528KB，`dlisr_upscale.cpp` 编译） | **云端按需下载**（2026-10-17 起不再内嵌；「CUDA DLSS」插件组件） |
 //!
 //! # 为什么引擎要复制
 //!
@@ -25,9 +25,17 @@ use std::path::PathBuf;
 pub const 引擎名: &str = "nvngx_dlisr.dll";
 /// 自研小工具名（超分管道工具）
 pub const 工具名: &str = "dlisr_upscale.exe";
-/// 内嵌的工具字节 —— `dlisr_upscale.cpp` 的编译产物（MSYS2 g++ -O2 -static 全静态）。
-/// 更新工具时重新编译并替换 `assets/dlisr_upscale.exe` 即可（大小变化会自动重释放）。
-const 工具字节: &[u8] = include_bytes!("../../assets/dlisr_upscale.exe");
+// ── 工具云端下载（2026-10-17 用户定案：「不内置 dlisr_upscale/zt_dlssg，按能力插件打包」）──
+//
+// 工具不再内嵌进应用二进制；作为「CUDA DLSS」插件的组件**按需下载**（直链、百 KB 级）。
+// 上传材料：`D://work//dlss_exp//cloud_dlss_upload//dlss//`（见「上传说明.md」）。
+
+/// dlisr_upscale.exe 直链源（DLISR 超分工具）
+pub const DLISR直链源: &str =
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/dlisr_upscale.exe";
+pub const DLISR工具大小: u64 = 529_384;
+pub const DLISR工具_SHA256: &str =
+    "d82bd9901e65ac73d5ea642b9a61d5572595b411b42ae97cb9838c116ad68987";
 
 /// 引擎的系统来源（NVIDIA App 安装目录）。
 ///
@@ -103,24 +111,24 @@ pub fn 引擎可用() -> bool {
     本地引擎().is_file() || 系统引擎路径().is_some()
 }
 
-/// 确保工具就位（内嵌字节释放到收纳目录；大小一致则跳过）。
+/// 确保超分工具（`dlisr_upscale.exe`）就位。
 ///
-/// 先写 `.tmp` 再改名：避免写到一半被中断留半个 exe。
+/// 2026-10-17 起**不再内嵌**（按能力插件打包）：
+/// * 已就位（大小对得上）→ Ok；
+/// * 缺失/损坏 → **按需从云端下载**（约 529KB，「CUDA DLSS」插件组件之一）；
+/// * 下载失败（离线等）→ Err（可解释消息，引导去「插件」窗口）。
 pub fn 确保工具() -> Result<PathBuf, String> {
     let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(工具名);
     if let Ok(m) = std::fs::metadata(&目标) {
-        if m.len() == 工具字节.len() as u64 {
+        if m.len() == DLISR工具大小 {
             return Ok(目标);
         }
     }
-    let 目录 = crate::engine::ffmpeg_setup::依赖目录();
-    std::fs::create_dir_all(&目录).map_err(|e| format!("创建收纳目录失败：{e}"))?;
-    let 暂 = 目录.join(format!("{工具名}.tmp"));
-    std::fs::write(&暂, 工具字节).map_err(|e| format!("写入超分工具失败：{e}"))?;
-    // Windows 上改名到已存在目标会失败：先删旧的
-    let _ = std::fs::remove_file(&目标);
-    std::fs::rename(&暂, &目标).map_err(|e| format!("部署超分工具失败：{e}"))?;
-    Ok(目标)
+    下载工具(工具名, &mut |_, _| {}).map_err(|e| {
+        format!(
+            "{工具名} 未就位（CUDA DLSS 插件组件）——请联网重试，或在「插件」窗口下载；自动下载失败：{e}"
+        )
+    })
 }
 
 /// 确保引擎就位；返回「本次是否新复制了一份」。
@@ -154,7 +162,12 @@ pub fn 确保引擎() -> Result<bool, String> {
 pub const 帧生成工具名: &str = "zt_dlssg.exe";
 pub const 帧生成引擎名: &str = "nvngx_dlssg.dll";
 pub const DLAA引擎名: &str = "nvngx_dlss.dll";
-const 帧生成工具字节: &[u8] = include_bytes!("../../assets/zt_dlssg.exe");
+/// zt_dlssg.exe 直链源（帧生成/DLAA 管道工具）
+pub const ZT工具直链源: &str =
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/zt_dlssg.exe";
+pub const ZT工具大小: u64 = 84_480;
+pub const ZT工具_SHA256: &str =
+    "c28b3ca45a0aef4a36d7b88e0f609cbd2f1285617bd7c50083002de9e0850673";
 
 /// 收纳目录里的帧生成引擎（部署目标位置）
 pub fn 本地帧生成引擎(名: &str) -> PathBuf {
@@ -177,17 +190,94 @@ pub fn dlaa引擎可用() -> bool {
 pub fn 确保帧生成工具() -> Result<PathBuf, String> {
     let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(帧生成工具名);
     if let Ok(m) = std::fs::metadata(&目标) {
-        if m.len() == 帧生成工具字节.len() as u64 {
+        if m.len() == ZT工具大小 {
             return Ok(目标);
         }
     }
-    let 目录 = crate::engine::ffmpeg_setup::依赖目录();
-    std::fs::create_dir_all(&目录).map_err(|e| format!("创建收纳目录失败：{e}"))?;
-    let 暂 = 目录.join(format!("{帧生成工具名}.tmp"));
-    std::fs::write(&暂, 帧生成工具字节).map_err(|e| format!("写入帧生成工具失败：{e}"))?;
-    let _ = std::fs::remove_file(&目标);
-    std::fs::rename(&暂, &目标).map_err(|e| format!("部署帧生成工具失败：{e}"))?;
+    下载工具(帧生成工具名, &mut |_, _| {}).map_err(|e| {
+        format!(
+            "{帧生成工具名} 未就位（CUDA DLSS 插件组件）——请联网重试，或在「插件」窗口下载；自动下载失败：{e}"
+        )
+    })
+}
+
+/// 下载一份工具到收纳目录（阻塞式；请在后台线程里调用）。
+///
+/// * `zt_dlssg.exe`（84KB）→ 直链 + SHA256 校验
+/// * `dlisr_upscale.exe`（529KB）→ 同上
+///
+/// 完成后自动就位（目标 = 收纳目录），无需再调「确保」。
+pub fn 下载工具(
+    名: &str,
+    报进度: crate::engine::ffmpeg_setup::进度回调,
+) -> Result<PathBuf, String> {
+    let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(名);
+    match 名 {
+        帧生成工具名 => {
+            crate::engine::ffmpeg_setup::直链下载(
+                &目标,
+                ZT工具直链源,
+                ZT工具大小,
+                ZT工具_SHA256,
+                报进度,
+            )?;
+        }
+        工具名 => {
+            crate::engine::ffmpeg_setup::直链下载(
+                &目标,
+                DLISR直链源,
+                DLISR工具大小,
+                DLISR工具_SHA256,
+                报进度,
+            )?;
+        }
+        _ => return Err(format!("未知工具：{名}（只支持 {帧生成工具名} / {工具名}）")),
+    }
     Ok(目标)
+}
+
+/// **CUDA DLSS 插件的组成清单**（「插件」窗口用）：`(显示名, 收纳目录文件名, 必装?)`。
+///
+/// 顺序 = 下载顺序。工具无借用来源（只能下载）；引擎可先借用本机（驱动/游戏）。
+pub const 插件组成: &[(&str, &str)] = &[
+    ("帧生成工具 zt_dlssg.exe", 帧生成工具名),
+    ("超分工具 dlisr_upscale.exe", 工具名),
+    ("帧生成引擎 nvngx_dlssg.dll", 帧生成引擎名),
+    ("DLAA 引擎 nvngx_dlss.dll", DLAA引擎名),
+    ("DLISR 引擎 nvngx_dlisr.dll", 引擎名),
+];
+
+/// 插件的缺失项（收纳目录里没有的）。
+pub fn 插件缺失项() -> Vec<&'static str> {
+    插件组成
+        .iter()
+        .filter(|(_, f)| !本地帧生成引擎(f).is_file())
+        .map(|(_, f)| *f)
+        .collect()
+}
+
+/// 「插件」窗口用：确保某个插件项就位（下载 / 借用按项分流）。
+///
+/// * **工具**（zt_dlssg / dlisr_upscale）→ 云端直链下载（无借用来源）；
+/// * **DLSS 引擎**（dlssg / dlss）→ 先借用本机（驱动 / NVIDIA App / 已装游戏），
+///   借不到再云端下载；
+/// * **DLISR 引擎**（nvngx_dlisr）→ 从 NVIDIA App 复制（无云端通道）。
+pub fn 获取插件项(
+    名: &str,
+    报进度: crate::engine::ffmpeg_setup::进度回调,
+) -> Result<PathBuf, String> {
+    match 名 {
+        帧生成工具名 | 工具名 => 下载工具(名, 报进度),
+        帧生成引擎名 | DLAA引擎名 => match 确保帧生成引擎(名) {
+            Ok(_) => Ok(本地帧生成引擎(名)),
+            Err(_) => 下载引擎(名, 报进度),
+        },
+        x if x == 引擎名 => {
+            确保引擎()?;
+            Ok(本地引擎())
+        }
+        _ => Err(format!("未知插件项：{名}")),
+    }
 }
 
 // ────────────────────────────────────────────────────────────────
@@ -582,18 +672,41 @@ pub fn 下载引擎(
 mod tests {
     use super::*;
 
-    /// 内嵌工具必须是完整非空字节（构建期就固定了，这里防止资产丢失）
+    /// 工具下载常量自洽：大小正数、SHA 为 64 位 hex、源以 .exe 结尾
     #[test]
-    fn 内嵌工具_非空且像可执行() {
-        assert!(工具字节.len() > 100_000, "工具字节异常小：{}", 工具字节.len());
-        assert_eq!(&工具字节[..2], b"MZ", "不是 PE 可执行文件");
+    fn 工具下载常量自洽() {
+        assert!(ZT工具大小 > 50_000, "zt 工具大小异常：{}", ZT工具大小);
+        assert!(DLISR工具大小 > 100_000, "dlisr 工具大小异常：{}", DLISR工具大小);
+        assert_eq!(ZT工具_SHA256.len(), 64, "SHA256 应为 64 hex");
+        assert_eq!(DLISR工具_SHA256.len(), 64);
+        assert!(ZT工具直链源.ends_with(".exe"));
+        assert!(DLISR直链源.ends_with(".exe"));
+        // 素材文件（assets/）如存在，大小必须与常量一致（防「换了 exe 忘改常量」）
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/zt_dlssg.exe");
+        if p.is_file() {
+            assert_eq!(std::fs::metadata(&p).unwrap().len(), ZT工具大小, "zt 工具常量与素材不符");
+        }
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/dlisr_upscale.exe");
+        if p.is_file() {
+            assert_eq!(
+                std::fs::metadata(&p).unwrap().len(),
+                DLISR工具大小,
+                "dlisr 工具常量与素材不符"
+            );
+        }
     }
 
-    /// 内嵌帧生成工具同样必须是完整 PE
+    /// 插件清单：组成项非空、缺失项 ⊆ 组成项
     #[test]
-    fn 内嵌帧生成工具_非空且像可执行() {
-        assert!(帧生成工具字节.len() > 50_000, "工具字节异常小：{}", 帧生成工具字节.len());
-        assert_eq!(&帧生成工具字节[..2], b"MZ", "不是 PE 可执行文件");
+    fn 插件清单_自洽() {
+        assert!(插件组成.len() >= 4);
+        for (名, f) in 插件组成 {
+            assert!(!名.is_empty() && f.ends_with(".exe") || f.ends_with(".dll"));
+        }
+        let 缺 = 插件缺失项();
+        for f in &缺 {
+            assert!(插件组成.iter().any(|(_, x)| x == f));
+        }
     }
 
     /// 读版本：本机如存在 ZZZ 引擎，其版本必须可读且是四段数字
