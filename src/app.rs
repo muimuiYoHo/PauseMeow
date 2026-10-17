@@ -249,6 +249,10 @@ pub struct App {
     previewer: Option<engine::preview::Previewer>,
     /// 当前按需预览帧（由 previewer 回传）
     live: Option<engine::PreviewFrame>,
+    /// 处理帧/s（分析/导出的平滑吞吐）—— 状态栏「帧/s」显示（2026-10-17）
+    吞吐: f32,
+    /// 吞吐采样基准（上次 progress 与时刻）
+    吞吐基准: (f32, std::time::Instant),
     /// 当前打开的视频（供「重新分析」用）
     video: Option<String>,
     // ── 面板布局 ──
@@ -441,6 +445,8 @@ impl App {
             tex_ver: None,
             previewer: None,
             live: None,
+            吞吐: 0.0,
+            吞吐基准: (0.0, std::time::Instant::now()),
             video: None,
             停靠,
             顺序: 面板::全部.to_vec(),
@@ -747,6 +753,8 @@ impl App {
         self.analysis = None;
         self.cur = 0;
         self.live = None;
+        self.吞吐 = 0.0;
+        self.吞吐基准 = (0.0, std::time::Instant::now());
         engine::push_log(&self.shared, T::日志_ffmpeg路径(&ff));
         match engine::hud::Detector::load() {
             Ok(d) => engine::push_log(&self.shared, T::日志_模板清单(&d.describe_templates())),
@@ -825,6 +833,8 @@ impl App {
 
         self.exporting = true;
         self.export_report = None;
+        self.吞吐 = 0.0;
+        self.吞吐基准 = (0.0, std::time::Instant::now());
         self.export_cancel
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1258,45 +1268,7 @@ impl App {
         crate::theme::内部分隔线(ui);
         ui.add_space(6.0);
 
-        // ══ 插件 ①：mui ══
-        let mui进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
-        if 组件行(
-            ui,
-            T::插件_mui名,
-            T::插件_mui说明,
-            self.组件快照.mui,
-            "",
-            mui进度,
-            (!self.组件快照.mui).then_some(T::组件_下载),
-        ) {
-            self.开始下载mui();
-        }
-        ui.add_space(2.0);
-        crate::theme::内部分隔线(ui);
-        ui.add_space(4.0);
-
-        // ══ 插件 ②：CUDA DLSS ══
-        let 缺失 = engine::dlss::插件缺失项();
-        let 齐 = 缺失.is_empty();
-        // 进度只在「当前下载项属于本插件」时展示（共享 dlss下载 通道）
-        let cuda进度 = self
-            .dlss下载
-            .as_ref()
-            .filter(|(n, _, _)| engine::dlss::插件组成.iter().any(|(_, f)| f == n))
-            .map(|(_, 已, 总)| (*已, *总));
-        let mut 触发下载 = false;
-        if 组件行(
-            ui,
-            T::插件_cuda名,
-            T::插件_cuda说明,
-            齐,
-            "",
-            cuda进度,
-            (!齐).then_some(T::插件_下载缺失),
-        ) {
-            触发下载 = true;
-        }
-        // 子状态行：各组成项 ✓/✗（引擎带版本）
+        // 通用子状态行（✓/✗ + 引擎版本）
         let 子行 = |ui: &mut egui::Ui, 名: &str, 就绪: bool, 版本: &str| {
             ui.horizontal(|ui| {
                 ui.add_space(26.0);
@@ -1319,16 +1291,89 @@ impl App {
                 }
             });
         };
-        子行(
+
+        // ══ 插件 ①：mui ══
+        let mui进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
+        if 组件行(
             ui,
-            &format!("帧生成工具 {}", engine::dlss::帧生成工具名),
-            self.组件快照.工具zt,
+            T::插件_mui名,
+            T::插件_mui说明,
+            self.组件快照.mui,
             "",
-        );
+            mui进度,
+            (!self.组件快照.mui).then_some(T::组件_下载),
+        ) {
+            self.开始下载mui();
+        }
+        ui.add_space(2.0);
+        crate::theme::内部分隔线(ui);
+        ui.add_space(4.0);
+
+        // ══ 插件 ②：CUDA（超分链；2026-10-17 从原「CUDA DLSS」拆出）══
+        let mut 触发cuda = false;
+        {
+            let 缺 = engine::dlss::插件缺失项(engine::dlss::CUDA插件组成);
+            let 进度 = self
+                .dlss下载
+                .as_ref()
+                .filter(|(n, _, _)| engine::dlss::CUDA插件组成.iter().any(|(_, f)| f == n))
+                .map(|(_, 已, 总)| (*已, *总));
+            if 组件行(
+                ui,
+                T::插件_cuda名,
+                T::插件_cuda说明,
+                缺.is_empty(),
+                "",
+                进度,
+                (!缺.is_empty()).then_some(T::插件_下载缺失),
+            ) {
+                触发cuda = true;
+            }
+        }
         子行(
             ui,
             &format!("超分工具 {}", engine::dlss::工具名),
             self.组件快照.工具超分,
+            "",
+        );
+        子行(
+            ui,
+            &format!("DLISR 引擎 {}", engine::dlss::引擎名),
+            self.组件快照.dlisr,
+            "",
+        );
+        if 触发cuda {
+            self.开始下载插件(engine::dlss::CUDA插件组成);
+        }
+        ui.add_space(2.0);
+        crate::theme::内部分隔线(ui);
+        ui.add_space(4.0);
+
+        // ══ 插件 ③：DLSS（DLAA / 帧生成）══
+        let mut 触发dlss = false;
+        {
+            let 缺 = engine::dlss::插件缺失项(engine::dlss::DLSS插件组成);
+            let 进度 = self
+                .dlss下载
+                .as_ref()
+                .filter(|(n, _, _)| engine::dlss::DLSS插件组成.iter().any(|(_, f)| f == n))
+                .map(|(_, 已, 总)| (*已, *总));
+            if 组件行(
+                ui,
+                T::插件_dlss名,
+                T::插件_dlss说明,
+                缺.is_empty(),
+                "",
+                进度,
+                (!缺.is_empty()).then_some(T::插件_下载缺失),
+            ) {
+                触发dlss = true;
+            }
+        }
+        子行(
+            ui,
+            &format!("帧生成工具 {}", engine::dlss::帧生成工具名),
+            self.组件快照.工具zt,
             "",
         );
         子行(
@@ -1343,36 +1388,31 @@ impl App {
             self.组件快照.dlaa.is_some(),
             self.组件快照.dlaa.as_deref().unwrap_or(""),
         );
-        子行(
-            ui,
-            &format!("DLISR 引擎 {}", engine::dlss::引擎名),
-            self.组件快照.dlisr,
-            "",
-        );
+        if 触发dlss {
+            self.开始下载插件(engine::dlss::DLSS插件组成);
+        }
+
+        ui.add_space(4.0);
         子行(ui, "NGX 核心（驱动自带，无需下载）", self.组件快照.核心, "");
         ui.add_space(6.0);
-
-        if 触发下载 {
-            self.开始下载cuda插件();
-        }
         if ui.small_button(T::组件_刷新).clicked() {
             self.刷新组件快照();
         }
     }
 
-    /// 下载「CUDA DLSS」插件的全部缺失项（工具→云端直链；引擎→先借用、借不到再下载）。
-    fn 开始下载cuda插件(&mut self) {
+    /// 下载指定插件的全部缺失项（工具→云端直链；引擎→先借用、借不到再下载）。
+    fn 开始下载插件(&mut self, 组成: &'static [(&'static str, &'static str)]) {
         if self.dlss下载.is_some() {
             return;
         }
-        let 缺: Vec<&'static str> = engine::dlss::插件缺失项();
+        let 缺: Vec<&'static str> = engine::dlss::插件缺失项(组成);
         if 缺.is_empty() {
             return;
         }
         self.dlss下载 = Some((缺[0].to_string(), 0, 0));
         engine::push_log(
             &self.shared,
-            format!("开始下载 CUDA DLSS 插件（{} 项缺失，可断点续传）……", 缺.len()),
+            format!("开始下载插件组件（{} 项缺失，可断点续传）……", 缺.len()),
         );
         let (tx, rx) = std::sync::mpsc::channel::<T::DLSS下载消息>();
         std::thread::spawn(move || {
@@ -1486,11 +1526,59 @@ impl App {
             }
         }
 
+        // ── 处理帧/s（状态栏「帧/s」；2026-10-17）──
+        // 由 progress 增量 + 总帧数推算（段版/并行/单管道/导出口径统一：
+        // progress 是全局单调量）；EMA 平滑；收尾/停顿阶段保持最后一次值。
+        {
+            let (running, prog, 总帧) = {
+                let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                (g.running, g.progress, g.总帧)
+            };
+            if running && 总帧 > 0 {
+                let now = std::time::Instant::now();
+                let dt = now.duration_since(self.吞吐基准.1).as_secs_f32();
+                if dt >= 0.4 {
+                    let dp = (prog - self.吞吐基准.0).max(0.0);
+                    let inst = dp * 总帧 as f32 / dt;
+                    if inst > 0.0 {
+                        self.吞吐 = if self.吞吐 <= 0.0 {
+                            inst
+                        } else {
+                            self.吞吐 * 0.55 + inst * 0.45
+                        };
+                    }
+                    self.吞吐基准 = (prog, now);
+                }
+            }
+        }
+
+        // ── 保活重绘（2026-10-17 修「第一次分析完界面没有结果/预览」）──
+        //
+        // 根因：egui 只在有事件/被请求时重绘。分析进行中靠进度条那段
+        // `request_repaint` 续命；**分析刚结束的那一瞬**若没有任何重绘被排上，
+        // 主循环静止 → 下面「结果回传」永远等不到下一次 tick——界面看起来
+        // 「跑了一遍却什么都没出」。这里加一道与界面布局无关的保命绳：
+        // 只要「分析/导出在转」或「引擎已有结果但界面还没取走」→ 80ms 保活。
+        {
+            let (running, 有待取) = {
+                let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                (g.running, g.result.is_some() && self.analysis.is_none())
+            };
+            if running || 有待取 {
+                ctx.request_repaint_after(std::time::Duration::from_millis(80));
+            }
+        }
+
         if self.analysis.is_none() {
+            let mut 取了 = false;
             if let Ok(g) = self.shared.lock() {
                 if let Some(r) = &g.result {
                     self.analysis = Some(Arc::new(r.clone()));
+                    取了 = true;
                 }
+            }
+            if 取了 {
+                engine::push_log(&self.shared, "分析结果已回传界面（预览/时间轴就绪）".to_owned());
             }
         }
 
@@ -2807,17 +2895,8 @@ impl App {
                 });
                 self.selftest.mark("按钮 Button", "");
 
-                ui.add_space(4.0);
-                let (running, prog, stage) = {
-                    let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                    (g.running, g.progress, g.stage.clone())
-                };
-                if running {
-                    ui.add(egui::ProgressBar::new(prog).show_percentage());
-                    ui.weak(stage);
-                    ui.ctx().request_repaint();
-                }
-                self.selftest.mark("进度条 ProgressBar", "分析期间可见");
+                // 进度条已移到底部状态栏（2026-10-17 用户要求：放信息栏中间、
+                // 基本吃满剩余长度）—— 此面板不再重复显示。
 
                 if let Some(a) = self.analysis.clone() {
                     crate::theme::内部分隔线(ui);
@@ -2856,14 +2935,19 @@ impl App {
     fn 状态栏内容(&mut self, ui: &mut egui::Ui) {
         ui.scope(|ui| {
             ui.horizontal(|ui| {
-                let (running, stage) = {
+                let (running, stage, prog) = {
                     let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                    (g.running, g.stage.clone())
+                    (g.running, g.stage.clone(), g.progress)
                 };
                 if running {
                     ui.spinner();
                 }
                 ui.label(if stage.is_empty() { T::状态_就绪.to_string() } else { stage });
+                // 处理帧/s（分析 / 导出的平滑吞吐；仅运行中显示，2026-10-17）
+                if running && self.吞吐 > 0.0 {
+                    crate::theme::内部竖线(ui);
+                    ui.weak(T::状态_帧s(self.吞吐));
+                }
                 // ⚠️ 这里是 `horizontal` —— 要的是**竖**分隔，不是横线。
                 //    曾误用 `内部分隔线`（它用 `max_rect` 铺满整行 → 变成横贯状态栏的一条白线，
                 //    也就是"底部白线"的真凶）。凡是 horizontal 里分组，一律走 `内部竖线`。
@@ -2883,26 +2967,46 @@ impl App {
                                 egui::Color32::GRAY
                             };
                             crate::theme::内部竖线(ui);
-                            ui.colored_label(
-                                col,
-                                T::状态_HUD(h.describe(t), h.speed_name(t)),
-                            );
+                            ui.colored_label(col, T::状态_HUD(h.describe(t), h.speed_name(t)));
                         }
                     }
                     None => {
                         ui.label(T::状态_尚未分析);
                     }
                 }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let t = self.cur as f32 / 60.0;
-                    ui.label(T::状态_播放头(
-                        (t as usize) / 60,
-                        (t as usize) % 60,
-                        ((t.fract()) * 100.0) as usize,
-                    ));
-                    crate::theme::内部竖线(ui);
-                    ui.label(T::状态_帧率(self.selftest.fps));
-                });
+                // 左端记位：进度条画在「左组」与「右组」之间（2026-10-17 用户要求：
+                // 进度条放底部信息栏中间、基本吃满剩余长度）。
+                let 左端x = ui.cursor().min.x;
+                // 右组：先占右侧（right_to_left 从右往左摆）
+                let 右区 = ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        let t = self.cur as f32 / 60.0;
+                        ui.label(T::状态_播放头(
+                            (t as usize) / 60,
+                            (t as usize) % 60,
+                            ((t.fract()) * 100.0) as usize,
+                        ));
+                        crate::theme::内部竖线(ui);
+                        ui.label(T::状态_帧率(self.selftest.fps));
+                    },
+                );
+                if running {
+                    // 进度条：放进左组与右组之间的空隙（两端各留 10px），
+                    // 即「中间基本吃满剩余长度」；高度比行高略窄、垂直居中。
+                    let 右 = 右区.response.rect.left();
+                    let 左 = 左端x + 10.0;
+                    if 右 - 左 > 60.0 {
+                        let 条 = egui::Rect::from_center_size(
+                            egui::pos2((左 + 右) * 0.5, 右区.response.rect.center().y),
+                            egui::vec2(右 - 左, 14.0),
+                        );
+                        ui.put(条, egui::ProgressBar::new(prog).show_percentage());
+                    }
+                    self.selftest.mark("进度条 ProgressBar", "状态栏（分析期间可见）");
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(80));
+                }
             });
         });
     }

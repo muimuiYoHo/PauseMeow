@@ -681,6 +681,83 @@ pub fn 采样哈希(帧: &[u8]) -> u32 {
     ((b % MOD) << 16) | (a % MOD)
 }
 
+/// **音频响度序列**（时间轴音频轨渲染用，2026-10-17）。
+///
+/// 用户报「音频序列没有响度，推测音频被丢弃」——此前只是预留空表，现在真算：
+/// 把音频解成**单声道 8kHz s16**（`-vn -ac 1 -ar 8000` → WAV，数据量 ≈ 16KB/s，
+/// 15 分钟片 ≈ 14MB，全片解码 1 秒级），再按**逐帧时间窗**算 RMS → 归一化 0..1：
+/// −50dB → 0，−8dB → 1（人声 / 游戏内容的常见动态范围）。
+///
+/// 无音频流 / 解码失败 / 引擎不支持 → 空表（轨道只画底色，不报错）。
+pub fn 音频响度(ffmpeg: &str, video: &str, fps: f32, 帧数: usize) -> Vec<f32> {
+    use std::process::{Command, Stdio};
+    if 帧数 == 0 {
+        return Vec::new();
+    }
+    let mut child = match Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-i", video, "-vn", "-ac", "1", "-ar", "8000"])
+        .args(["-c:a", "pcm_s16le", "-f", "wav", "pipe:1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+    let mut 数据: Vec<u8> = Vec::new();
+    if let Some(mut o) = child.stdout.take() {
+        use std::io::Read;
+        let _ = o.read_to_end(&mut 数据);
+    }
+    let _ = child.wait();
+    if 数据.len() < 44 {
+        return Vec::new();
+    }
+    // 解析 WAV：从 offset 12 起走 chunk（8 字节头 + 载荷，奇数长补 1），找 "data"
+    let mut 起 = None;
+    let mut i = 12usize;
+    while i + 8 <= 数据.len() {
+        let id = &数据[i..i + 4];
+        let sz = u32::from_le_bytes([数据[i + 4], 数据[i + 5], 数据[i + 6], 数据[i + 7]])
+            as usize;
+        if id == b"data" {
+            起 = Some(i + 8);
+            break;
+        }
+        i += 8 + sz + (sz & 1);
+    }
+    let Some(起) = 起 else { return Vec::new() };
+    let 样本: Vec<i16> = 数据[起..]
+        .chunks_exact(2)
+        .map(|c| i16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    if 样本.is_empty() {
+        return Vec::new();
+    }
+    let fps = if fps > 0.0 { fps } else { 30.0 };
+    let 每帧样本 = 8000.0f64 / fps as f64;
+    let mut 出 = Vec::with_capacity(帧数);
+    for f in 0..帧数 {
+        let a = (f as f64 * 每帧样本) as usize;
+        let b = (((f + 1) as f64 * 每帧样本) as usize).min(样本.len());
+        if a >= b {
+            出.push(0.0);
+            continue;
+        }
+        let mut 和 = 0.0f64;
+        for s in &样本[a..b] {
+            let v = *s as f64 / 32768.0;
+            和 += v * v;
+        }
+        let rms = (和 / (b - a) as f64).sqrt();
+        let db = 20.0 * (rms.max(1e-6)).log10();
+        let v = ((db + 50.0) / 42.0).clamp(0.0, 1.0) as f32;
+        出.push(v);
+    }
+    出
+}
+
 fn progress(done: usize, total: Option<usize>, lo: f32, hi: f32) -> f32 {
     let r = match total {
         Some(t) if t > 0 => (done as f32 / t as f32).min(1.0),
@@ -1836,6 +1913,8 @@ pub fn scan_合并_段(
     段起点: usize,
     段长: usize,
     下一段起点: Option<usize>,
+    段序: usize,
+    总帧: usize,
     跳: 跳帧参,
     要hud: bool,
     ncc档: crate::engine::hud::计算硬件,
@@ -1992,7 +2071,21 @@ pub fn scan_合并_段(
 
             if let Ok(mut g) = sh.lock() {
                 g.tick += 1;
-                写进度(&mut g, p, None, 0.0, 1.0, 0);
+                // 段版进度（2026-10-17 修「前后抽搐」）：本段只写**自己的槽**——
+                // 值是「本段已读到的全局帧位 / 总帧」。此前各段都直接写
+                // `g.progress = p/4000`（各自本地计数），4 个段的读数互相打架，
+                // 进度条才会来回跳。现在总进度 = 各段槽位的 **min**：单段单调、
+                // 且任何一段没读完时 min < 1 —— 既单调又不会假性到顶。
+                let 位 = ((段起点 + p) as f32 / 总帧.max(1) as f32).clamp(0.0, 1.0);
+                g.段进度[段序.min(7)] = 位;
+                if g.段数 > 0 {
+                    let n = g.段数.min(8);
+                    let mut m = 1.0f32;
+                    for k in 0..n {
+                        m = m.min(g.段进度[k]);
+                    }
+                    g.progress = m * 0.98;
+                }
             }
             本地累计 += 轮起.elapsed().as_secs_f64() - 读到;
         }

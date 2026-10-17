@@ -236,20 +236,23 @@ pub fn 下载工具(
     Ok(目标)
 }
 
-/// **CUDA DLSS 插件的组成清单**（「插件」窗口用）：`(显示名, 收纳目录文件名)`。
-///
-/// 顺序 = 下载顺序。工具无借用来源（只能下载）；引擎可先借用本机（驱动/游戏）。
-pub const 插件组成: &[(&str, &str)] = &[
-    ("帧生成工具 zt_dlssg.exe", 帧生成工具名),
+/// **「CUDA」插件组成**（2026-10-17 用户定案：原「CUDA DLSS」按能力拆分）：
+/// 超分链 —— dlisr_upscale 工具 + DLISR 引擎（×2/×4/×8 超分用；引擎从 NVIDIA App 复制）。
+pub const CUDA插件组成: &[(&str, &str)] = &[
     ("超分工具 dlisr_upscale.exe", 工具名),
-    ("帧生成引擎 nvngx_dlssg.dll", 帧生成引擎名),
-    ("DLAA 引擎 nvngx_dlss.dll", DLAA引擎名),
     ("DLISR 引擎 nvngx_dlisr.dll", 引擎名),
 ];
 
-/// 插件的缺失项（收纳目录里没有的）。
-pub fn 插件缺失项() -> Vec<&'static str> {
-    插件组成
+/// **「DLSS」插件组成**：DLAA 画质增强 + 帧生成 —— zt_dlssg 工具 + DLSS 引擎。
+pub const DLSS插件组成: &[(&str, &str)] = &[
+    ("帧生成工具 zt_dlssg.exe", 帧生成工具名),
+    ("帧生成引擎 nvngx_dlssg.dll", 帧生成引擎名),
+    ("DLAA 引擎 nvngx_dlss.dll", DLAA引擎名),
+];
+
+/// 某插件组成的缺失项（收纳目录里没有的）。
+pub fn 插件缺失项(组成: &[(&'static str, &'static str)]) -> Vec<&'static str> {
+    组成
         .iter()
         .filter(|(_, f)| !本地帧生成引擎(f).is_file())
         .map(|(_, f)| *f)
@@ -696,16 +699,28 @@ mod tests {
         }
     }
 
-    /// 插件清单：组成项非空、缺失项 ⊆ 组成项
+    /// 插件清单：CUDA / DLSS 两插件组成齐全、缺失项 ⊆ 组成项、合集覆盖全部组件
     #[test]
     fn 插件清单_自洽() {
-        assert!(插件组成.len() >= 4);
-        for (名, f) in 插件组成 {
-            assert!(!名.is_empty() && f.ends_with(".exe") || f.ends_with(".dll"));
+        for 组成 in [CUDA插件组成, DLSS插件组成] {
+            assert!(!组成.is_empty());
+            for (名, f) in 组成 {
+                assert!(!名.is_empty());
+                assert!(f.ends_with(".exe") || f.ends_with(".dll"));
+            }
+            let 缺 = 插件缺失项(组成);
+            for f in &缺 {
+                assert!(组成.iter().any(|(_, x)| x == f), "缺失项 {f} 不在组成里");
+            }
         }
-        let 缺 = 插件缺失项();
-        for f in &缺 {
-            assert!(插件组成.iter().any(|(_, x)| x == f));
+        // 拆分完备性：两插件合起来覆盖全部 5 个组件（不重不漏）
+        let 全: Vec<&str> = CUDA插件组成
+            .iter()
+            .chain(DLSS插件组成.iter())
+            .map(|(_, f)| *f)
+            .collect();
+        for f in [工具名, 引擎名, 帧生成工具名, 帧生成引擎名, DLAA引擎名] {
+            assert!(全.contains(&f), "组件 {f} 不在任何插件里");
         }
     }
 

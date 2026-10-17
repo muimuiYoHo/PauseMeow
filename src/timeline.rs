@@ -204,6 +204,17 @@ pub fn show(
     }
 
     let n = a.frames.max(1);
+    // ── 视图不许超出素材（2026-10-17 修「15min 视频拉出 35min 刻度」）──
+    // 最小缩放 = 整片恰好铺满当前宽度：往外再套也套不出素材，就不会出现
+    // 「右边一大片空底 + 刻度比视频长一倍多」的画面。
+    // ⚠️ 只在对素材真有数据时钳（空素材 n=1 会把缩放抬到全宽，
+    //    下一个视频接上时会变成「一屏一帧」的怪状态）。
+    if a.frames > 0 {
+        let fit = rect.width() / n as f32;
+        if st.px_per_frame < fit {
+            st.px_per_frame = fit;
+        }
+    }
     let max_off = (n as f32 - rect.width() / st.px_per_frame).max(0.0) as usize;
     st.offset = st.offset.min(max_off);
     st.视宽 = rect.width(); // 给 reveal() 用，别再让调用方猜一屏多宽
@@ -292,20 +303,19 @@ pub fn show(
         step += 1;
     }
     let first_sec = (原点 as f32 / fps).floor() as usize;
-    let last_sec = ((原点 as f32 + rect.width() / ppf) / fps).ceil() as usize;
+    // 双保险：刻度不越过素材末尾（与「视图不出素材」配合）
+    let 末秒 = (n as f32 / fps).ceil() as usize + 1;
+    let last_sec = ((((原点 as f32 + rect.width() / ppf) / fps).ceil()) as usize).min(末秒);
     for s in first_sec..=last_sec {
         let x = fx(s as f32 * fps);
         if x < rect.left() - 1.0 || x > rect.right() + 1.0 {
             continue;
         }
         if s % step == 0 {
-            // 网格贯穿两条序列（帧序列 + 音频序列）
+            // 2026-10-17 用户定案：时间线**不画进序列**（去掉贯穿两轨的网格），
+            // 刻度线只留在标尺区、且加高。
             p.line_segment(
-                [egui::pos2(x, 帧顶), egui::pos2(x, 音底)],
-                Stroke::new(1.0, pal.grid),
-            );
-            p.line_segment(
-                [egui::pos2(x, rect.top() + ruler_h - 6.0), egui::pos2(x, 帧顶)],
+                [egui::pos2(x, rect.top() + ruler_h - 14.0), egui::pos2(x, 帧顶)],
                 Stroke::new(1.0, pal.tick_text),
             );
             let mm = s / 60;
@@ -320,9 +330,41 @@ pub fn show(
         }
     }
 
-    // ── 帧状态色块（按像素列聚合；**normal 不画** —— 露出的就是帧序列基本背景 #004B67）──
+    // ── 帧状态色块 ──
+    // 2026-10-17 用户设计：刻度细到 **1 秒**（step == 1）时改为**逐帧渲染「帧段」**——
+    // 每帧一个格子（非正常帧填色、正常帧画淡分隔线），放大后能看清每一帧；
+    // 更远缩放下保持按像素列聚合（老行为，图中元少）。
     let width = rect.width();
     let cols = (width.ceil() as usize).max(1);
+    let 渲染帧段 = step == 1 && ppf >= 1.6;
+    if 渲染帧段 {
+        let 首 = 原点;
+        let 末 = (原点 + (width / ppf).ceil() as usize + 1).min(n);
+        for f in 首..末 {
+            let s = a.states.get(f).copied().unwrap_or(FRAME_NORMAL);
+            let x0 = fx(f as f32) + 0.5;
+            let x1 = (fx((f + 1) as f32) - 0.5).max(x0 + 1.0);
+            if s == FRAME_NORMAL {
+                // 正常帧：淡分隔线（帧格感；底色即「正常」）
+                p.line_segment(
+                    [egui::pos2(x0, 态顶 + 1.0), egui::pos2(x0, 帧底 - 1.0)],
+                    Stroke::new(1.0, Color32::from_white_alpha(22)),
+                );
+            } else {
+                let color = match s {
+                    FRAME_AUTO_DEL => pal.auto_del,
+                    FRAME_MANUAL_DEL => pal.manual_del,
+                    FRAME_MANUAL_KEEP => pal.manual_keep,
+                    _ => pal.normal,
+                };
+                p.rect_filled(
+                    Rect::from_min_max(egui::pos2(x0, 态顶 + 1.0), egui::pos2(x1, 帧底 - 1.0)),
+                    0.0,
+                    color,
+                );
+            }
+        }
+    } else {
     let mut agg = vec![FRAME_NORMAL; cols];
     for c in 0..cols {
         let f0 = 原点 + (c as f32 / ppf) as usize;
@@ -370,6 +412,7 @@ pub fn show(
             );
         }
         c = c2;
+    }
     }
 
     // ── 分段条（PR 式剪辑块，2026-10-17 用户设计）──────────────────────

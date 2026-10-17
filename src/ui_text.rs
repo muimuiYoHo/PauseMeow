@@ -68,13 +68,16 @@ pub const 插件_说明: &str = "\
 插件按能力打包，只在用到时下载（支持断点续传）。
 
 · mui —— 视频引擎：分析加速 / GPU 混合 / 导出全链
-· CUDA DLSS —— DLSS 超分与帧生成的全部组件（工具 + 引擎）
+· CUDA —— 超分链：dlisr_upscale 工具 + DLISR 引擎（×2/×4/×8 超分）
+· DLSS —— DLAA 画质增强 + 帧生成：zt_dlssg 工具 + DLSS 引擎
   引擎优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到才云端下载";
 
 pub const 插件_mui名: &str = "插件 · mui";
 pub const 插件_mui说明: &str = "视频引擎 ffmpeg_mui（约 23MB）：分析链 / GPU 混合 / 导出链共用。缺失时点「下载」，完成后自动可用。";
-pub const 插件_cuda名: &str = "插件 · CUDA DLSS";
-pub const 插件_cuda说明: &str = "DLSS 超分 / 帧生成的全部组件：工具（zt_dlssg / dlisr_upscale）+ 引擎（nvngx_dlssg / nvngx_dlss / nvngx_dlisr）。引擎优先借用本机（驱动 / NVIDIA App / 已装游戏自带副本），借不到才云端下载。";
+pub const 插件_cuda名: &str = "插件 · CUDA";
+pub const 插件_cuda说明: &str = "超分链组件：dlisr_upscale 工具（云端下载）+ DLISR 引擎（从本机 NVIDIA App 复制）。×2 / ×4 / ×8 超分导出用。";
+pub const 插件_dlss名: &str = "插件 · DLSS";
+pub const 插件_dlss说明: &str = "DLSS 组件：zt_dlssg 工具（云端下载）+ 帧生成 / DLAA 引擎。引擎优先借用本机（驱动 / 已装游戏自带副本），借不到才云端下载。";
 pub const 插件_下载缺失: &str = "下载缺失";
 
 pub const 组件_就绪: &str = "就绪";
@@ -446,6 +449,11 @@ pub fn 状态_播放头(分: usize, 秒: usize, 百分秒: usize) -> String {
 }
 pub fn 状态_帧率(fps: f32) -> String {
     format!("{:.0} fps", fps)
+}
+
+/// 处理帧/s（分析 / 导出的平滑吞吐，2026-10-17 用户要求加在底部信息栏）
+pub fn 状态_帧s(v: f32) -> String {
+    format!("帧/s {:.0}", v)
 }
 
 // ══════════════════════════ 底部：时间轴工具栏 ══════════════════════════
@@ -1229,6 +1237,13 @@ pub const 模式_逐帧: &str = "逐帧";
 pub const 模式_段级: &str = "段级最保守";
 
 pub const 阶段_探测视频: &str = "探测视频";
+/// 音频响度分析（时间轴音频轨；2026-10-17 用户报「音频序列没有响度」）
+pub const 阶段_响度: &str = "音频响度分析…";
+
+/// 响度表收集完成的留痕
+pub fn 日志_响度(n: usize) -> String {
+    format!("音频响度：{n} 帧点（时间轴音频轨）")
+}
 
 pub fn 阶段_帧差(当前: usize, 总数: Option<usize>) -> String {
     match 总数 {

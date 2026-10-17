@@ -215,15 +215,36 @@ pub struct Shared {
     /// 两个版本的滤镜输出有 ±1 像素差（历史已知 0.6%）——哈希口径不一致
     /// 会对位失败（2026-10-17 实测踩坑二）。
     pub 分析引擎: Option<String>,
+    /// **段版各段的全局帧位**（0..1，每段写自己的槽）——2026-10-17 修「进度条
+    /// 前后抽搐」：总进度 = 各槽最小值（单段单调 ⇒ min 单调，不会在 4 个段
+    /// 各自的读数之间来回跳）。`段数` = 当前段版会话的段数（0 = 非段版；
+    /// 收集/回退时清 0，重新交给常规进度写入）。
+    pub 段进度: [f32; 8],
+    pub 段数: usize,
+    /// 当前分析/导出的**总帧数**（状态栏「帧/s」换算用；0 = 未知）。
+    /// 分析侧在 probe 后写入；导出侧在编码开始前写入。
+    pub 总帧: usize,
 }
 
 pub fn push_log(sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
+    let m: String = msg.into();
     if let Ok(mut g) = sh.lock() {
-        let m = msg.into();
         let idx = g.log.len() + 1;
         g.log.push(format!("[{}] {}", idx, m));
         if g.log.len() > 300 {
             g.log.remove(0);
+        }
+    }
+    // 诊断口（2026-10-17）：`ZT_LOGFILE=<路径>` → 每条日志同步追加到文件
+    //（epoch 秒.毫秒 + 文本）——排查「分析不完成/界面无结果」这类黑盒问题用。
+    if let Some(path) = std::env::var_os("ZT_LOGFILE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+            let t = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0);
+            let _ = writeln!(f, "{t:.3} {m}");
         }
     }
 }
@@ -541,6 +562,11 @@ fn 跑段版(
         (0..段数 - 1).map(|_| Arc::new(decode::锚通道::new())).collect();
     let 结果们 = Mutex::new(Vec::<(usize, Result<decode::段扫描产物, String>)>::new());
     let 起 = Instant::now();
+    // 段版进度注册（2026-10-17）：各段槽清零——段内写全局帧位，总进度 = 各段 min。
+    if let Ok(mut g) = sh.lock() {
+        g.段数 = 段数;
+        g.段进度 = [0.0; 8];
+    }
 
     thread::scope(|s| {
         for idx in 0..段数 {
@@ -610,6 +636,7 @@ fn 跑段版(
                 let mut 产物 = decode::段扫描产物::default();
                 let 果 = decode::scan_合并_段(
                     sh, 段ffmpeg, video, 段vf, 段起点, 段长, 下一段起点,
+                    idx, 总帧,
                     跳帧, true, ncc档, 每段池,
                     &解码参数前, 取帧数, 继承,
                     锚入, 锚出, &mut 产物,
@@ -626,6 +653,11 @@ fn 跑段版(
             });
         }
     });
+
+    // 段版进度注销（成功/失败都会走到这；回退单管道后恢复常规进度写入）
+    if let Ok(mut g) = sh.lock() {
+        g.段数 = 0;
+    }
 
     // ── 收集 + 校验 + 拼接 ──
     let mut 结果们 = 结果们.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -728,6 +760,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let total = decode::probe_frames(&ffmpeg, &video);
         if let Some(n) = total {
             push_log(&sh, crate::ui_text::日志_视频帧数(n));
+        }
+        if let Ok(mut g) = sh.lock() {
+            g.总帧 = total.unwrap_or(0); // 状态栏「帧/s」换算用
         }
 
         // ── 冻结分析硬件：把两个档位翻成 ffmpeg 的输入参数与滤镜 ──
@@ -1308,6 +1343,17 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         // 其它指标，测量交给下面的后台线程（首次分析后懒测量，只测一次/视频）。
         let 地板 = decode::读解码地板(&video);
 
+        // ── 音频响度（时间轴音频轨；2026-10-17 用户报「音频序列没有响度」）──
+        // 解码音频（单声道 8k s16）→ 逐帧 RMS → 0..1。全片 1 秒级；
+        // 无音频/失败 → 空表（轨道只画底色）。用与分析同一个 ffmpeg（mui 有全套音频解码）。
+        if let Ok(mut g) = sh.lock() {
+            g.stage = crate::ui_text::阶段_响度.into();
+        }
+        let 响度 = decode::音频响度(&ffmpeg, &video, fps, frames);
+        if !响度.is_empty() {
+            push_log(&sh, crate::ui_text::日志_响度(响度.len()));
+        }
+
         let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
         g.result = Some(Analysis {
             frames,
@@ -1321,8 +1367,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             elapsed_ms,
             used_hud: cfg.use_hud,
             实算,
-            // 音频响度：预留（未来音频功能产出后填充；空 = 音频轨只画底色）
-            响度: Vec::new(),
+            响度,
         });
         g.running = false;
         g.progress = 1.0;
