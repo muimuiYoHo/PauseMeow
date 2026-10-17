@@ -192,6 +192,11 @@ fn main() -> eframe::Result<()> {
                 .with_inner_size(尺寸)
                 .with_min_inner_size([960.0, 640.0])
                 .with_title(ui_text::应用标题);
+            // 打开位置 = **屏幕中心**（用户 2026-10-17 要求）。拿不到显示器
+            // 信息就不设（交给系统默认位置）。
+            if let Some(位置) = 屏幕居中位置(尺寸) {
+                v = v.with_position(位置);
+            }
             if let Some(icon) = load_icon() {
                 v = v.with_icon(std::sync::Arc::new(icon));
             }
@@ -240,6 +245,35 @@ fn 屏幕默认尺寸() -> [f32; 2] {
         }
     }
     兜底
+}
+
+/// 窗口默认位置 = **屏幕中心**（用户 2026-10-17 要求）。
+///
+/// 与 [`屏幕默认尺寸`] 同源（`GetSystemMetrics` 主显示器），拿不到显示器信息
+/// 返回 None（不设位置，交给系统）。多显示器时按主屏中心算（简单口径）。
+/// ⚠️ 传入的是**窗口内尺寸**，而 `with_position` 定位的是含边框的窗口外框——
+/// 会有约「标题栏/2」的偏移（几十像素级），视觉居中足够；想要像素级居中得等
+/// 窗口创建后按 outer_size 校正，收益不值。
+fn 屏幕居中位置(窗口: [f32; 2]) -> Option<[f32; 2]> {
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetSystemMetrics(nIndex: i32) -> i32;
+        }
+        let (w, h) = unsafe { (GetSystemMetrics(0), GetSystemMetrics(1)) };
+        if w > 0 && h > 0 {
+            return Some([
+                ((w as f32 - 窗口[0]) * 0.5).max(0.0),
+                ((h as f32 - 窗口[1]) * 0.5).max(0.0),
+            ]);
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = 窗口;
+    }
+    None
 }
 
 /// 把 panic 变成「看得见的东西」—— GUI 程序没有控制台，

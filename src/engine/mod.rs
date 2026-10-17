@@ -505,7 +505,9 @@ fn 跑段版(
     // 实验开关（ZT_GPUSEG_IDX=k）：指定第 k 个段用 GPU（默认「最后 gpu段数 段」）。
     // 用途：把 GPU 给「内容最慢段」（测试中段常慢 4~5%），验证位置无关性是否成立。
     // UI「GPU 段位置 = 中后段」（gpu中后段）优先：倒数第二段——实测慢段多在「中后」。
-    let 指定gpu段 = if gpu中后段 && 段数预 >= 3 {
+    // ⚠️ `gpu段数预 == 0`（混合关掉 / 10bit 源被门控）时不能走「中后段」分支——
+    //    否则 `用gpu` 只查「idx == k && mui 可用」，会把混合关了还跑一个 GPU 段。
+    let 指定gpu段 = if gpu段数预 > 0 && gpu中后段 && 段数预 >= 3 {
         Some(段数预 - 2)
     } else {
         std::env::var("ZT_GPUSEG_IDX")
@@ -761,7 +763,28 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         }
         push_log(&sh, format!("{} {}", crate::ui_text::日志_开始真实分析, video));
         let t0 = Instant::now();
-        let total = decode::probe_frames(&ffmpeg, &video);
+        let 探测 = decode::probe_帧数率(&ffmpeg, &video);
+        // ★ 真帧率（2026-10-17 修「非 30fps 素材分析只有 1k」）——
+        //   app 侧传进来的 fps 是占位值 30（app.rs 有注释）。非 30fps 素材拿它算：
+        //   ① 段版 `-ss` 秒数全错：23.98fps 的片段起点 8167 被算成 271.6s（应 339.9s），
+        //      段读起点偏 1600+ 帧 → 锚匹配 MAD 51（CLI 对拍实测：正确 seek 落点
+        //      MAD 0.00、内容与顺序解码逐字节一致——错的只是秒数本身）→ seek 段
+        //      全灭 → 回退单管道（慢 3 倍，用户看到的就是「只有 1k 帧/s」）；
+        //   ② Analysis::fps 也是 30 → 播放头/悬停时间偏差 25%。
+        //   这里用探测到的真帧率盖过占位值，之后全流程（含结果字段）都吃它。
+        let mut cfg = cfg;
+        let 真fps = 探测.as_ref().map(|(_, f)| *f).filter(|f| *f > 1.0);
+        if let Some(f) = 真fps {
+            if (f - fps).abs() > 0.01 {
+                // min_seg（最短暂停帧数）按「秒数不变」从传入 fps 口径重折算：
+                // app 侧按 30 折过一遍（0.5s → 15 帧），这里换到真帧率口径（23.98 → 12 帧）。
+                cfg.min_seg = ((cfg.min_seg as f64 * f as f64 / fps.max(1.0) as f64).round()
+                    as usize)
+                    .max(2);
+            }
+        }
+        let fps = 真fps.unwrap_or(fps);
+        let total = 探测.map(|(n, _)| n);
         if let Some(n) = total {
             // 探测耗时写进日志（用户反馈「探测视频好慢」——先让这一步可度量）
             push_log(
@@ -775,6 +798,27 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             // ⚠️ 从前这里到重活开始之间不切阶段：界面一直挂着「探测视频」，
             //    用户看到的"探测视频好慢"其实是整段分析（2026-10-17 反馈）。
             g.stage = crate::ui_text::阶段_准备分析.into();
+        }
+
+        // ── GPU 混合在**高位深源**上不可用（2026-10-17 实测）──
+        // canvasgrab 只吃 CUDA nv12；10bit HEVC 的 NVDEC 出 p010le → 滤镜配置
+        // 直接失败（"canvasgrab needs CUDA (nv12) input, got cuda/p010le"）→
+        // GPU 段零帧产出 → 锚匹配 MAD=f32::MAX → 段版全灭回退单管道（动漫片实测）。
+        // 补救路（`scale_cuda=format=nv12` 先转一层）能跑，但像素与 CPU 链差
+        // MAD≈1.9 / 最大 5 灰阶（同区间对拍）——撕开「GPU 段与 CPU 段逐字节同构」
+        // 的前提（锚对齐阈值 3.0、接缝帧差都会冒风险）。
+        // **宁慢勿错：高位深源本会话段版全 CPU**（关混合 ⇒ 联动保留 skip_lf，
+        // 全 CPU 口径一致、解码还赚 ~9%）。
+        if cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_some() {
+            let 位深 = decode::probe_source_video(&ffmpeg, &video).位深;
+            if 位深 > 8 {
+                cfg.gpu段数 = 0;
+                push_log(
+                    &sh,
+                    "GPU 混合：高位深源（10bit+）——canvasgrab 不支持 p010，本会话段版全 CPU 跑"
+                        .to_owned(),
+                );
+            }
         }
 
         // ── 冻结分析硬件：把两个档位翻成 ffmpeg 的输入参数与滤镜 ──

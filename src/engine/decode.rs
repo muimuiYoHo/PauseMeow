@@ -66,10 +66,13 @@ fn probe指纹(video: &str) -> Option<(String, u64, u64)> {
     Some((路径.to_string_lossy().into_owned(), m.len(), t.as_secs()))
 }
 
-/// 单行是否命中（纯函数，好测）：路径/大小/mtime 全对上才返回帧数。
+/// 单行是否命中（纯函数，好测）：路径/大小/mtime 全对上才返回 `(帧数, 帧率)`。
 ///
+/// 字段 0 为 `帧数@帧率`（2026-10-17 起；帧率供段版 -ss / 播放头换算用）；
+/// 老格式（只有帧数）也接受——帧率返回 0.0 = 未知，调用方会当作未命中重探一次
+/// 把帧率补齐（一次性升级成本，见 `probe_帧数率`）。
 /// 帧数 0 视为无效条目（探测成功只可能 >0，0 说明文件被手改过）。
-fn probe行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<usize> {
+fn probe行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<(usize, f32)> {
     let mut it = 行.trim().splitn(4, '|');
     let (Some(f), Some(sz), Some(mt), Some(pa)) = (it.next(), it.next(), it.next(), it.next())
     else {
@@ -81,7 +84,10 @@ fn probe行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<us
     {
         return None;
     }
-    f.trim().parse::<usize>().ok().filter(|n| *n > 0)
+    let (nf, ff) = f.trim().split_once('@').unwrap_or((f.trim(), "0"));
+    let n = nf.parse::<usize>().ok().filter(|n| *n > 0)?;
+    let fps = ff.trim().parse::<f32>().ok().unwrap_or(0.0);
+    Some((n, fps))
 }
 
 /// 合并缓存条目（纯函数，好测）：丢掉同路径旧条目与坏行，新条目追加，最多 64 条。
@@ -103,14 +109,14 @@ fn probe合并(旧: &str, 新行: &str, 路径: &str) -> Vec<String> {
     条目
 }
 
-/// 读磁盘缓存：候选文件里逐行找，命中即返回。
-fn probe缓存_读(video: &str) -> Option<usize> {
+/// 读磁盘缓存：候选文件里逐行找，命中即返回 `(帧数, 帧率)`。
+fn probe缓存_读(video: &str) -> Option<(usize, f32)> {
     let (路径, 大小, mtime) = probe指纹(video)?;
     for p in ffmpeg_setup::旁路文件候选(probe缓存名) {
         let Ok(s) = std::fs::read_to_string(&p) else { continue };
         for 行 in s.lines() {
-            if let Some(n) = probe行命中(行, &路径, 大小, mtime) {
-                return Some(n);
+            if let Some(果) = probe行命中(行, &路径, 大小, mtime) {
+                return Some(果);
             }
         }
     }
@@ -118,14 +124,14 @@ fn probe缓存_读(video: &str) -> Option<usize> {
 }
 
 /// 写磁盘缓存（同路径覆盖、保留其它视频条目；尽力而为，失败静默）。
-fn probe缓存_写(video: &str, frames: usize) {
+fn probe缓存_写(video: &str, frames: usize, fps: f32) {
     let Some((路径, 大小, mtime)) = probe指纹(video) else { return };
     let 候选 = ffmpeg_setup::旁路文件候选(probe缓存名);
     let 旧 = 候选
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok())
         .unwrap_or_default();
-    let 条目 = probe合并(&旧, &format!("{frames}|{大小}|{mtime}|{路径}"), &路径);
+    let 条目 = probe合并(&旧, &format!("{frames}@{fps}|{大小}|{mtime}|{路径}"), &路径);
     let 正文 = 条目.join("\n") + "\n";
     for p in &候选 {
         if let Some(父) = p.parent() {
@@ -338,7 +344,7 @@ pub fn 确保解码地板(ffmpeg: &str, video: &str, 总帧: usize, fps: f32) ->
     Some((fps_out, true))
 }
 
-/// 探测总帧数（失败返回 None，进度条退化为不确定态）
+/// 探测 **总帧数 + 真帧率**（失败返回 None，进度条退化为不确定态）。
 ///
 /// ⚠️ 故意**不用 ffprobe.exe** —— 那会让我们不得不多分发一个 87 MB 的二进制
 /// （ffprobe.exe 和 ffmpeg.exe 是同一个 87 MB 的量级）。
@@ -346,25 +352,33 @@ pub fn 确保解码地板(ffmpeg: &str, video: &str, 总帧: usize, fps: f32) ->
 /// 然后以 "At least one output file must be specified" 退出 —— 白拿 Duration 和 fps，
 /// 相乘就是帧数，**一个 exe 全搞定**。
 ///
+/// **帧率一并返回**（2026-10-17「分析只有 1k」的修复）：段版 `-ss` 秒数、
+/// 播放头/悬停时间换算、响度逐帧窗口都以它为口径。曾经 app 侧硬编码 30 传进来，
+/// 非 30fps 素材全流程偏差 25%（23.98fps 的片段版 seek 少读 1600+ 帧 → 锚全灭
+/// → 回退单管道，慢 3 倍）。见 `spawn_real` 的「真帧率」段。
+///
 /// 结果按 **(规范路径, 大小, mtime)** 磁盘缓存（`zanting-miao.probe.ini`）——
 /// 同一文件第二次起 **0 spawn**（省掉 ~0.4s 的 ffmpeg 进程）。见 `probe缓存_*`。
 /// `ZT_NOPROBECACHE=1` 可强制绕过（A/B 对照用）。
-pub fn probe_frames(ffmpeg: &str, video: &str) -> Option<usize> {
+pub fn probe_帧数率(ffmpeg: &str, video: &str) -> Option<(usize, f32)> {
     let 免缓存 = std::env::var_os("ZT_NOPROBECACHE").is_some();
     if !免缓存 {
-        if let Some(n) = probe缓存_读(video) {
-            if std::env::var_os("ZT_TIMELINE").is_some() {
-                eprintln!("[时间线] 探测帧数: 命中磁盘缓存 → {n} 帧");
+        if let Some((n, fps)) = probe缓存_读(video) {
+            // 帧率 >1 才算有效命中；老格式条目（帧率 0）落到下面重探一次补齐。
+            if fps > 1.0 {
+                if std::env::var_os("ZT_TIMELINE").is_some() {
+                    eprintln!("[时间线] 探测帧数: 命中磁盘缓存 → {n} 帧 @ {fps:.3}fps");
+                }
+                return Some((n, fps));
             }
-            return Some(n);
         }
     }
     let t起 = Instant::now();
     let 果 = probe_frames_裸(ffmpeg, video);
     if std::env::var_os("ZT_TIMELINE").is_some() {
         match &果 {
-            Some(n) => eprintln!(
-                "[时间线] 探测帧数: spawn {:.3}s → {n} 帧（未命中缓存）",
+            Some((n, f)) => eprintln!(
+                "[时间线] 探测帧数: spawn {:.3}s → {n} 帧 @ {f:.3}fps（未命中缓存）",
                 t起.elapsed().as_secs_f64()
             ),
             None => eprintln!(
@@ -373,14 +387,14 @@ pub fn probe_frames(ffmpeg: &str, video: &str) -> Option<usize> {
             ),
         }
     }
-    if let (Some(n), false) = (果, 免缓存) {
-        probe缓存_写(video, n);
+    if let (Some((n, f)), false) = (果, 免缓存) {
+        probe缓存_写(video, n, f);
     }
     果
 }
 
-/// 真正跑 `ffmpeg -i` 的那半边（无缓存；见 [`probe_frames`]）。
-fn probe_frames_裸(ffmpeg: &str, video: &str) -> Option<usize> {
+/// 真正跑 `ffmpeg -i` 的那半边（无缓存；见 [`probe_帧数率`]）。
+fn probe_frames_裸(ffmpeg: &str, video: &str) -> Option<(usize, f32)> {
     let out = Command::new(ffmpeg)
         .args(["-hide_banner", "-nostdin", "-i", video])
         .output()
@@ -415,7 +429,7 @@ fn probe_frames_裸(ffmpeg: &str, video: &str) -> Option<usize> {
     })?;
 
     if 秒 > 0.0 && fps > 0.0 {
-        Some((秒 * fps).round() as usize)
+        Some(((秒 * fps).round() as usize, fps as f32))
     } else {
         None
     }
@@ -1825,6 +1839,39 @@ fn 找锚(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
     最佳
 }
 
+/// **锚对联合搜索**（2026-10-17 修「锚双校验失败 → 段版回退」）。
+///
+/// 旧版：两个锚**各自** argmin，再检查「锚2 位置 = 锚1 位置 − 1」。静帧场景下
+/// 相邻多帧内容几乎全同（MAD 全 0.00 并列），两个 argmin 会各自挑到**不同
+/// 偏移**，双校验就误杀——动漫片段4 实测：锚1@21（对，seek 落点精确）、锚2 在
+/// 18/19/20 三个 0.00 并列里「先到先得」挑了 18 → 白白回退单管道（+35s）。
+///
+/// 这里把「成对约束」放进搜索本身：给「锚1@j 且 锚2@j−1」**整对**打分取最小，
+/// 并列时自动落到一致的偏移（实测该案例 j=21 得分 0.000 精确命中真位）。
+/// 返回 `(j, 锚1 的 MAD, 锚2 的 MAD)`；`j` = 锚1（全局 S′−1）在缓冲里的位置；
+/// 缓冲不足 2 帧返回 None。
+fn 找锚对(锚1缩: &[f32], 锚2缩: &[f32], 缓冲缩: &[Vec<f32>]) -> Option<(usize, f32, f32)> {
+    if 缓冲缩.len() < 2 {
+        return None;
+    }
+    let 单mad = |a: &[f32], b: &[f32]| -> f32 {
+        let mut acc = 0f32;
+        for k in 0..a.len() {
+            acc += (a[k] - b[k]).abs();
+        }
+        acc / a.len().max(1) as f32
+    };
+    let mut 最佳: Option<(usize, f32, f32)> = None;
+    for j in 1..缓冲缩.len() {
+        let m1 = 单mad(锚1缩, &缓冲缩[j]);
+        let m2 = 单mad(锚2缩, &缓冲缩[j - 1]);
+        if 最佳.map_or(true, |(_, b1, b2)| m1 + m2 < b1 + b2) {
+            最佳 = Some((j, m1, m2));
+        }
+    }
+    最佳
+}
+
 /// **状态机重放**（数组版）——把在线帧差状态机的像素操作翻译成查表操作。
 ///
 /// 输入按**管道下标**索引：
@@ -2165,13 +2212,13 @@ pub fn scan_合并_段(
             .等待(std::time::Duration::from_secs(300))?;
         let 锚1缩 = 缩略图(&锚.0);
         let 锚2缩 = 缩略图(&锚.1);
-        let (pos, mad) = 找锚(&锚1缩, &开头缩略);
-        let (pos2, mad2) = 找锚(&锚2缩, &开头缩略);
-        if mad > 3.0 {
+        // 成对联合搜索（2026-10-17）——见 `找锚对` 文档：静帧并列时两个独立
+        // argmin 会挑到不同偏移，旧「双校验」要相邻就误杀（动漫片段4 实测）。
+        let Some((pos, mad, mad2)) = 找锚对(&锚1缩, &锚2缩, &开头缩略) else {
+            return Err("锚搜索失败：开头缓冲不足 2 帧".to_string());
+        };
+        if mad > 3.0 || mad2 > 3.0 {
             return Err(format!("锚匹配质量过低：MAD {mad:.2}/{mad2:.2}"));
-        }
-        if pos2 + 1 != pos {
-            return Err(format!("锚双校验失败：锚1@{pos}、锚2@{pos2}（应相邻）"));
         }
         let 起点 = pos + 1;
         if !(8..=64).contains(&起点) {
@@ -2787,6 +2834,31 @@ mod tests {
         assert!(mad < 2.0, "带噪声匹配的 MAD 应该很小，实际 {:.3}", mad);
     }
 
+    /// 找锚对：静帧并列（多个 0.00）时，独立 argmin 会分叉，联合搜索必须
+    /// 选到「成对一致」的位置（动漫片段4 实测故障的抽象版）。
+    #[test]
+    fn 找锚对_静帧并列选成对位置() {
+        // 缓冲 = [谎位（锚2 同分靠前）, 杂, 真位（锚2 配 锚1@3）, 锚1, 杂]
+        let 锚1 = vec![10.0f32];
+        let 锚2 = vec![20.0f32];
+        let 缓冲: Vec<Vec<f32>> = vec![
+            vec![20.0],
+            vec![77.0],
+            vec![20.0],
+            vec![10.0],
+            vec![77.0],
+        ];
+        // 独立找锚：锚2 先命中 0（并列先到先得）——旧双校验 0+1 != 3 会误杀
+        assert_eq!(找锚(&锚2, &缓冲).0, 0);
+        assert_eq!(找锚(&锚1, &缓冲).0, 3);
+        // 联合：必须落到 j=3（锚1@3 且 锚2@2）
+        let (j, m1, m2) = 找锚对(&锚1, &锚2, &缓冲).unwrap();
+        assert_eq!(j, 3, "联合搜索应选成对一致的位置");
+        assert!(m1 < 1e-6 && m2 < 1e-6, "两锚 MAD 都应为 0：{m1}/{m2}");
+        // 缓冲不足 2 帧 → None
+        assert!(找锚对(&锚1, &锚2, &缓冲[..1]).is_none());
+    }
+
 
     /// 拆帧：整帧 → 帧差图（上半连续）+ HUD 区（下半逐行剔除右侧 pad）。
     /// 用「值 = 行号+1」的构造帧把每个字节的落位钉死，pad 绝对不能漏进来。
@@ -2873,18 +2945,27 @@ mod tests {
         assert!(!要回补(定长, Some(false), false));
     }
 
-    /// probe 缓存：行匹配必须**全字段**对上（路径/大小/mtime），坏行不崩。
+    /// probe 缓存：行匹配必须**全字段**对上（路径/大小/mtime），坏行不崩；
+    /// 新格式带帧率（`帧数@帧率`）；老格式（只有帧数）帧率返回 0.0 = 待重探补齐。
     #[test]
     fn probe缓存行命中() {
-        let 行 = "28432|123456|1791611249|D:\\v\\通用-1.mp4";
-        assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249), Some(28432));
+        let 行 = "28432@23.98|123456|1791611249|D:\\v\\通用-1.mp4";
+        assert_eq!(
+            probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249),
+            Some((28432, 23.98))
+        );
+        let 老 = "28432|123456|1791611249|D:\\v\\通用-1.mp4";
+        assert_eq!(
+            probe行命中(老, "D:\\v\\通用-1.mp4", 123456, 1791611249),
+            Some((28432, 0.0))
+        );
         // 大小 / mtime / 路径任一不符 → 不命中（文件被动过就重探）
         assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
         assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
         assert_eq!(probe行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
         // 坏行 / 帧数 0 不命中也不崩
         assert_eq!(probe行命中("garbage", "x", 1, 1), None);
-        assert_eq!(probe行命中("0|1|2|p", "p", 1, 2), None);
+        assert_eq!(probe行命中("0@30|1|2|p", "p", 1, 2), None);
     }
 
     /// probe 缓存：同路径旧条目要被覆盖、其它视频保留、坏行丢弃。

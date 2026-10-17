@@ -350,6 +350,8 @@ pub struct App {
     焦点预置: Option<usize>,
     /// 首次 tick 的时刻（调试截图计时用）
     tick刻: Option<std::time::Instant>,
+    /// 首帧精确居中是否已做（只做一次；见 `首帧居中`）
+    已居中: bool,
 
     /// 系统文件对话框在独立线程里跑，结果用 channel 回传（见 open_system_dialog）
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
@@ -527,6 +529,7 @@ impl App {
             }),
             焦点预置: std::env::var("ZT_FOCUS_SET").ok().and_then(|s| s.parse().ok()),
             tick刻: None,
+            已居中: false,
             ff: None,
             ff_探测中: false,
             ff_rx: None,
@@ -852,6 +855,9 @@ impl App {
             Ok(d) => engine::push_log(&self.shared, T::日志_模板清单(&d.describe_templates())),
             Err(e) => engine::push_log(&self.shared, format!("{}: {e}", T::日志_模板加载失败)),
         }
+        // ⚠️ 这个 30 只是**占位值**（探测失败时的兜底）——引擎会用 `ffmpeg -i`
+        //    探到的**真帧率**覆盖它（2026-10-17「非 30fps 素材分析只有 1k」的
+        //    根因就是这里硬编码 30；引擎侧修复见 `engine::spawn_real` 真帧率段）。
         let fps = 30.0f32;
         let cfg = self.cfg(fps);
         engine::push_log(
@@ -1640,6 +1646,7 @@ impl App {
         if self.tick刻.is_none() {
             self.tick刻 = Some(std::time::Instant::now());
         }
+        self.首帧居中(ctx);
         self.调试截图(ctx);
         let dt = ctx.input(|i| i.stable_dt);
         self.selftest.fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
@@ -1716,6 +1723,11 @@ impl App {
             if let Ok(g) = self.shared.lock() {
                 if let Some(r) = &g.result {
                     self.analysis = Some(Arc::new(r.clone()));
+                    // 预览器帧率校准（2026-10-17）：预览 seek 的「帧→秒」换算
+                    // 要用素材真帧率（打开时的占位 30 对非 30fps 素材会偏 25%）。
+                    if let Some(p) = self.previewer.as_ref() {
+                        p.设帧率(r.fps);
+                    }
                     取了 = true;
                 }
             }
@@ -2092,7 +2104,12 @@ impl App {
                                     .file_name()
                                     .map(|s| s.to_string_lossy().to_string())
                                     .unwrap_or_else(|| v.clone());
-                                ui.weak(name);
+                                // 文件名**换行**显示（2026-10-17 用户反馈：名称过长
+                                // 会把面板撑大）——`wrap()` 让它按面板宽折行，
+                                // 一长条最多占几行，不再把横向尺寸顶出去。
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(name).weak()).wrap(),
+                                );
                             }
                             None => {
                                 ui.weak(T::参数_未打开视频);
@@ -3713,6 +3730,37 @@ impl App {
 
     /// 自检模式（--dump）：自动触发那些"可无副作用地自动化"的能力项，
     /// 让报告里 ✔ 的数量真实反映"开箱可用"的覆盖面。
+    /// **首帧把窗口精确居中**（2026-10-17 用户要求「打开位置默认屏幕中心」）。
+    ///
+    /// main.rs 的 `with_position` 只能用「内尺寸」估算位置，而窗口外框还含
+    /// 标题栏/边框——实测会偏右下半个装饰（(128,80) vs 完美 (121,61)）。这里
+    /// 在首帧拿到**真实外框**（`viewport().outer_rect`）与**所在显示器尺寸**
+    /// （`viewport().monitor_size`）后校正一次；信息没到就不置位、下一帧再来。
+    /// 只做一次，之后用户想挪就挪（不粘人）。±2px 阈值防抖。
+    fn 首帧居中(&mut self, ctx: &egui::Context) {
+        if self.已居中 {
+            return;
+        }
+        let (外框, 屏) = ctx.input(|i| {
+            let vp = i.viewport();
+            (vp.outer_rect, vp.monitor_size)
+        });
+        let (Some(外框), Some(屏)) = (外框, 屏) else {
+            return;
+        };
+        if 屏.x <= 0.0 || 屏.y <= 0.0 {
+            return;
+        }
+        let 目标 = egui::pos2(
+            ((屏.x - 外框.width()) * 0.5).max(0.0),
+            ((屏.y - 外框.height()) * 0.5).max(0.0),
+        );
+        if (外框.min.x - 目标.x).abs() > 2.0 || (外框.min.y - 目标.y).abs() > 2.0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(目标));
+        }
+        self.已居中 = true;
+    }
+
     /// 调试截图（`ZT_SHOT=<png 路径>` + `ZT_SHOT_AF=<秒，默认20>`）：
     /// 跑够时间抓一帧整窗画面存盘；配合 `ZT_FOCUS_SET=<0..3>` 预置焦点面板，
     /// 用于自动化复核 UI（焦点框 / 子面板 / 时间轴画法）。
@@ -3726,6 +3774,10 @@ impl App {
         let Some((路径, 延迟, 已发)) = &mut self.调试截图 else {
             return;
         };
+        // ⚠️ 截图待办期间**保活**（2026-10-17 踩坑）：egui 空闲时不重绘，时间
+        //    闸门要等下一次 update 才检查——分析结束后的空闲期界面可能一直
+        //    不重绘，截图就永远等不到（anime2 / anime5 两次空跑验证）。
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let (路径, 延迟, 已发) = (路径.clone(), *延迟, *已发);
         if !已发 {
             let 已到 = self

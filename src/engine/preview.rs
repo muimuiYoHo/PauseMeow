@@ -31,6 +31,10 @@ pub struct Previewer {
     last_req: Option<usize>,
     /// 上一次收到的帧号（UI 显示用）
     pub last_got: Option<usize>,
+    /// 素材真帧率（帧→秒换算用）——**可校准**：分析完成后由 UI 调 `设帧率`
+    /// 换成探测到的真帧率（2026-10-17；此前是打开时的占位 30，非 30fps 素材
+    /// 预览 seek 会偏 25%）。
+    fps: Arc<Mutex<f32>>,
 }
 
 impl Previewer {
@@ -39,13 +43,23 @@ impl Previewer {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = channel();
         let seq = Arc::new(AtomicU64::new(1));
+        let fps = Arc::new(Mutex::new(fps));
 
         let handle = {
-            let (req, stop, seq) = (req.clone(), stop.clone(), seq.clone());
+            let (req, stop, seq, fps) = (req.clone(), stop.clone(), seq.clone(), fps.clone());
             thread::spawn(move || worker(ffmpeg, video, fps, req, stop, seq, tx))
         };
 
-        Self { req, stop, rx, handle: Some(handle), last_req: None, last_got: None }
+        Self { req, stop, rx, handle: Some(handle), last_req: None, last_got: None, fps }
+    }
+
+    /// 用素材真帧率校准（分析结果到达时由 UI 调用；<=1 的输入忽略，防误设）。
+    pub fn 设帧率(&self, f: f32) {
+        if f > 1.0 {
+            if let Ok(mut g) = self.fps.lock() {
+                *g = f;
+            }
+        }
     }
 
     /// 请求某一帧（重复请求同一帧会被忽略）
@@ -98,7 +112,7 @@ impl Drop for Previewer {
 fn worker(
     ffmpeg: String,
     video: String,
-    fps: f32,
+    fps: Arc<Mutex<f32>>,
     req: Arc<(Mutex<Option<usize>>, Condvar)>,
     stop: Arc<AtomicBool>,
     seq: Arc<AtomicU64>,
@@ -123,6 +137,8 @@ fn worker(
             g.take().unwrap()
         };
 
+        // 每单读一次当前帧率（分析完成后可能已被校准为真帧率）
+        let fps = *fps.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut pf) = decode_one(&ffmpeg, &video, target, fps) {
             pf.seq = seq.fetch_add(1, Ordering::Relaxed);
             pf.frame = target;
