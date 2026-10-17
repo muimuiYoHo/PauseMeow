@@ -98,7 +98,7 @@ fn main() -> eframe::Result<()> {
     //          [--seg N] [--gpu-seg N] [--gpu-seg-idx K] [--skip N] [--noskip] [--skiplf]
     //          （GPU 混合：`--gpu-seg 1 --seg 4 --cthreads 32` + `ZT_FFMPEG_MUI` → 分析提速近 2×）
     //          [--container N] [--no-audio] [--lossless] [--fps N] [--sr N] [--interp N]
-    //          （`--lossless` = 无损重编码档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
+    //          （`--lossless` = 视觉无损档；默认 = 关键帧直通。旧旗标 `--no-copy` 等价于 --lossless）
     //          （`--codec 3` = DLSS 档；`--sr 0|1|2|3` = 超分 DLAA/×2/×4/×8；`--interp 0|1|2` = 帧生成 1×/2×/4×）
     //          （`--codec` = 导出硬件档：0=CPU 1=GPU 2=CUDA〔硬解+硬编〕3=DLSS〔未接入，会拒绝〕）
     //
@@ -136,8 +136,8 @@ fn main() -> eframe::Result<()> {
             后.iter().any(|a| a == "--audio-full"),
             // `--audio-format N`：完整导出格式（0=跟随原格式 1=FLAC 2=WAV 3=MP3 4=AAC）
             数值("--audio-format", 0),
-            // 编码效率：默认 0 = 关键帧直通（吸附内建，直通失败自动转无损重编码）；
-            // `--lossless`（或其前身 `--no-copy`）→ 1 = 无损重编码（不直通、切点帧精确）。
+            // 编码效率：默认 0 = 关键帧直通（吸附内建，直通失败自动转视觉无损）；
+            // `--lossless`（或其前身 `--no-copy`）→ 1 = 视觉无损（不直通、切点帧精确）。
             后.iter()
                 .any(|a| a == "--lossless" || a == "--no-copy")
                 .then_some(1usize)
@@ -1017,7 +1017,7 @@ fn run_export(
     };
     if 参.硬件() == engine::export::导出硬件::DLSS {
         println!(
-            "DLSS：超分 {} · 插帧 {}（超分/插帧改动画面的场景不直通——自动使用无损重编码）",
+            "DLSS：超分 {} · 插帧 {}（超分/插帧改动画面的场景不直通——自动使用视觉无损重编码）",
             参.超分().名称(),
             参.插帧().名称()
         );
