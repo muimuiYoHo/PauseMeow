@@ -1849,49 +1849,75 @@ impl App {
                     }
                     crate::theme::内部分隔线(ui);
                     // 「按住标题栏拖动」这句操作说明走浮层，不占菜单里的版面
-                    ui.menu_button(T::菜单_面板布局, |ui| {
+                    // ── 面板布局（2026-10-17 用户要求**暂时注释掉**，不占菜单版面；
+                    //    要恢复：把下面整段解开即可）──
+                    // ui.menu_button(T::菜单_面板布局, |ui| {
+                    //     for p in 面板::全部 {
+                    //         let 当前 = self.停靠[p.序号()];
+                    //         ui.menu_button(
+                    //             format!("{}　·　{}", p.名称(), 当前.名称()),
+                    //             |ui| {
+                    //                 for 位 in [
+                    //                     停靠位::左,
+                    //                     停靠位::右,
+                    //                     停靠位::上,
+                    //                     停靠位::下,
+                    //                     停靠位::中,
+                    //                 ] {
+                    //                     if ui
+                    //                         .selectable_label(当前 == 位, 位.名称())
+                    //                         .clicked()
+                    //                     {
+                    //                         self.停靠到(p, 位);
+                    //                         ui.close();
+                    //                     }
+                    //                 }
+                    //             },
+                    //         );
+                    //     }
+                    //     crate::theme::内部分隔线(ui);
+                    //     if ui.button(T::布局_恢复默认).clicked() {
+                    //         self.恢复默认布局();
+                    //         ui.close();
+                    //     }
+                    // })
+                    // .response
+                    // .on_hover_text(T::布局_说明);
+                    // ── 面板焦点（2026-10-17 用户新增：**指定面板获得焦点**）──
+                    // 点一个面板名 → 它获得焦点（青色环；与鼠标点击同一套机制）。
+                    ui.menu_button(T::菜单_面板焦点, |ui| {
                         for p in 面板::全部 {
-                            let 当前 = self.停靠[p.序号()];
-                            ui.menu_button(
-                                format!("{}　·　{}", p.名称(), 当前.名称()),
-                                |ui| {
-                                    for 位 in [
-                                        停靠位::左,
-                                        停靠位::右,
-                                        停靠位::上,
-                                        停靠位::下,
-                                        停靠位::中,
-                                    ] {
-                                        if ui
-                                            .selectable_label(当前 == 位, 位.名称())
-                                            .clicked()
-                                        {
-                                            self.停靠到(p, 位);
-                                            ui.close();
-                                        }
-                                    }
-                                },
-                            );
-                        }
-                        crate::theme::内部分隔线(ui);
-                        if ui.button(T::布局_恢复默认).clicked() {
-                            self.恢复默认布局();
-                            ui.close();
+                            if ui
+                                .selectable_label(self.焦点面板 == Some(p), p.名称())
+                                .clicked()
+                            {
+                                self.焦点面板 = Some(p);
+                                ui.close();
+                            }
                         }
                     })
                     .response
-                    .on_hover_text(T::布局_说明);
+                    .on_hover_text(T::焦点_说明);
                 });
-                // 插件（2026-10-17 由「额外组件」改造，仍在「帮助」前面）：
-                // 按能力打包的两大插件（mui / CUDA DLSS）状态 + 按需下载
-                if ui
-                    .button(T::菜单_插件)
-                    .on_hover_text("按能力打包的插件：mui / CUDA DLSS —— 状态与按需下载")
-                    .clicked()
-                {
-                    self.show_components = true;
-                    self.刷新组件快照();
-                }
+                // 插件：**菜单列表**（2026-10-17 用户定案）——
+                // 第一项**固定为「插件管理」**（打开管理窗口）；下面四项各开
+                // 自己的详情子窗（标题 = 项名，与插件窗口里的列表一一对应）。
+                ui.menu_button(T::菜单_插件, |ui| {
+                    if ui.button(T::插件_管理).clicked() {
+                        self.show_components = true;
+                        self.刷新组件快照();
+                        ui.close();
+                    }
+                    crate::theme::内部分隔线(ui);
+                    for i in 0..4usize {
+                        if ui.button(T::插件_项名(i)).clicked() {
+                            self.插件详情[i] = true;
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("插件列表：第一项固定「插件管理」，其余点开 = 各自详情");
                 // 帮助：三项各开**自己那一个**窗（索引与 `帮助_条目` 一一对应）。
                 ui.menu_button(T::菜单_帮助, |ui| {
                     for (i, 名) in T::帮助_条目.iter().enumerate() {
@@ -1906,7 +1932,7 @@ impl App {
                     ui.label(T::自检进度(d, t));
                 });
             });
-            self.selftest.mark("菜单栏 MenuBar", "4 个菜单");
+            self.selftest.mark("菜单栏 MenuBar", "5 个菜单");
         });
     }
 
