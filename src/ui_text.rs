@@ -88,7 +88,6 @@ pub const 组件_工具说明: &str = "zt_dlssg.exe（帧生成/DLAA 管道工�
 
 pub const 组件_就绪: &str = "就绪";
 pub const 组件_缺失: &str = "缺失";
-pub const 组件_就绪于: &str = "就绪";
 pub const 组件_下载: &str = "下载";
 pub const 组件_就位: &str = "就位";
 pub const 组件_刷新: &str = "刷新状态";

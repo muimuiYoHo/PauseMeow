@@ -421,7 +421,11 @@ pub fn 候选(explicit: &str) -> Vec<String> {
         加(explicit.to_string());
     }
     // ★ ② ffmpeg_mui 优先（用户 2026-10-15 定）：收纳目录里有它就用它 ——
-    //    13MB 单文件（min 构建，能力覆盖分析/探测/导出全链），**优先于完整版 ffmpeg**。
+    //    13MB 单文件（min 构建，**覆盖分析/GPU 混合链**），**优先于完整版 ffmpeg**。
+    //    ⚠️ 2026-10-17 实锤：**导出重编码链它干不了**——缺 setpts/fps/trim/concat
+    //    （滤镜脚本解析失败、报错误导为 `No option name near 'PTS-STARTPTS'`）。
+    //    导出侧已自带兜底：主流程会先用 `有导出滤镜能力` 检查、自动升到完整版
+    //    （见 export.rs 的「导出链先升引擎」），用户无感。
     //    ⚠️ 已知跨版本像素差：9.0.2(mui) vs 7.1(cat) 的 area+gray 舍入为 ±1 级
     //    （0.6% 像素、单向下偏；源自 range 常数 19077→19078 重构，B56/B79 实测）。
     //    做严格字节级对拍时，用「显式」参数 / ini 自定义 / ZT_FFMPEG 指定 cat。

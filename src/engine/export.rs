@@ -1031,6 +1031,18 @@ fn 跑_数帧_槽(
     总帧: usize,
     槽: Option<usize>,
 ) -> Result<usize, String> {
+    // ── 调试口（2026-10-17 nvenc 并行排查）：ZT_DUMP_CMD=1 → 完整命令行打 stderr ──
+    if std::env::var("ZT_DUMP_CMD").is_ok() {
+        eprintln!("[ZT_DUMP_CMD] ffmpeg = {ffmpeg}");
+        for (i, a) in ["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"]
+            .iter()
+            .map(|s| s.to_string())
+            .chain(参数.iter().cloned())
+            .enumerate()
+        {
+            eprintln!("[ZT_DUMP_CMD]   [{i}] {a}");
+        }
+    }
     let mut child = Command::new(ffmpeg)
         .args(["-y", "-hide_banner", "-loglevel", "error", "-nostats", "-nostdin"])
         .args(参数)
@@ -2140,7 +2152,29 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     // **没有 libx264/libx265** —— 选 CPU 编码时沿回退链全挂。此时自动换用其他
     // 候选（完整版 ffmpeg）；换不到就维持原降级（让 ffmpeg 报错，信息最清楚）。
     let 期望名 = 参.解析编码器名(源.编码.as_deref());
-    let (用ffmpeg, 实际名) = 选编码器(ffmpeg, 期望名, sh);
+    // ── 导出链先升引擎（2026-10-17）：重编码 / DLSS 剪辑需要完整版滤镜 ──
+    //
+    // 真相（2026-10-17 实锤）：mui（min 构建）**没有 setpts/fps/trim/concat** ——
+    // 滤镜脚本在它上面解析直接失败、报错误导（`No option name near 'PTS-STARTPTS'`
+    // 其实是「滤镜不存在」）。CPU 档因 mui 缺 libx264 在「选编码器」就换了；
+    // GPU 档 nvenc 会留在 mui 就中招（10-16 深夜「4 路全挂」的真根因，
+    // 与并行无关）。这里复用 `找引擎` 机制在**编码器选择之前**把引擎升到有
+    // 导出滤镜能力的（正常机器是 cat / 收纳完整版 → 无行为变化；只有 mui 时
+    // 才切换并留日志）。升完后 选编码器/直通/DLSS 全在完整版上跑。
+    let 升 = 找引擎(ffmpeg, 有导出滤镜能力).unwrap_or_else(|| {
+        push_log(
+            sh,
+            "⚠ 当前引擎缺导出滤镜（setpts/fps/trim/concat）——重编码可能失败；请在「额外组件」窗口下载完整版 ffmpeg".to_owned(),
+        );
+        ffmpeg.to_owned()
+    });
+    if 升 != ffmpeg {
+        push_log(
+            sh,
+            format!("导出链需要完整版滤镜（setpts/fps/trim）—— 已切换引擎：{升}"),
+        );
+    }
+    let (用ffmpeg, 实际名) = 选编码器(&升, 期望名, sh);
     if 实际名 != 期望名 {
         push_log(sh, crate::ui_text::日志_编码器不可用(期望名, 实际名));
     }
@@ -2275,13 +2309,25 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
             Err(e) => return 失败(e),
         }
     } else {
-    // ── 并行切分（CPU 编码优化 2026-10-16 B98）──
-    // CPU（libx264/libx265）且素材 ≥2000 帧 → 按**帧数**均衡切 `导出并行路数` 路，
-    // 每路独立 ffmpeg 编码、完成后按序 concat（`-c copy`）。实测（9000 帧切片）：
-    // medium 串行 ≈45s → faster×4 路 22.2s；每路线程 = `cpu×2/路数`（2× 超订摊分）。
-    // GPU（nvenc）保持单路——并发 NVENC 会话有限、本身已快；直通不走这里。
+    // ── 并行切分（CPU 编码优化 2026-10-16 B98；nvenc 并行 2026-10-17）──
+    // 素材 ≥2000 帧 → 按**帧数**均衡切 `导出并行路数` 路，每路独立 ffmpeg 编码、
+    // 完成后按序 concat（`-c copy`）。实测（9000 帧切片）：medium 串行 ≈45s →
+    // faster×4 路 22.2s；每路线程 = `cpu×2/路数`（2× 超订摊分）。
+    //
+    // **nvenc 也并行**（2026-10-17 实验翻案）：原「并发 NVENC 会话有限」过时——
+    // 实测（全片 28432 帧）单/双/四会话 lossless 编码均 28.1~28.2s（NVENC 硬件
+    // ~1000fps 打满即地板，会话共享不劣化）；而「单路大滤镜链（12 段 trim+concat）」
+    // 的 ~29s CPU 开销**可被 4 路摊掉** → GPU 档预期 57.1s → ~30-40s。直通不走这里。
     // 图尺寸安全：区间数 > `每块区间上限` 时按需加路（替代老的「串行分块」）。
-    let 想并行 = 总帧 >= 2000 && !实际名.ends_with("_nvenc");
+    // 调试口（2026-10-17）：ZT_NO_PARALLEL=1 → 强制单路（交错实测「并行 vs 单路」用）
+    //
+    // **nvenc 维持单路**（同日 A/B 实测后收回「放开 nvenc 并行」的改动）：
+    //   A(4路) 82.1 / 98.3s vs B(单路) 53.3 / 75.5s —— 两轮全败、方向一致。
+    //   原因：每路滤镜链都从源**全片解码**（4× 重复），而 nvenc 编码是硬件
+    //   （不占 CPU、地板 ~28.2s 固定）——4 路只摊滤镜却付 4 倍解码，净亏 30-50%。
+    //   （CPU 档 x264 编码重、4 路摊开净赢 29%，维持并行。）
+    let 想并行 =
+        总帧 >= 2000 && !实际名.ends_with("_nvenc") && std::env::var("ZT_NO_PARALLEL").is_err();
     let 需求路数 = 参.区间.len().div_ceil(每块区间上限).max(1);
     let 组们 = 切k段(&参.区间, if 想并行 { 需求路数.max(导出并行路数) } else { 需求路数 });
     let 组数 = 组们.len();
@@ -2341,6 +2387,16 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
                         let r = 导出一块(
                             sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, Some(i), 每路线程,
                         );
+                        if r.is_err() {
+                            // 调试取证（2026-10-17）：失败时把滤镜脚本转存到收纳目录
+                            if let Ok(内容) = std::fs::read_to_string(&脚本) {
+                                let _ = std::fs::write(
+                                    crate::engine::ffmpeg_setup::依赖目录()
+                                        .join(format!("debug-失败脚本-{i:02}.txt")),
+                                    内容,
+                                );
+                            }
+                        }
                         // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
                         let _ = std::fs::remove_file(&脚本);
                         if r.is_err() {
@@ -2552,6 +2608,47 @@ fn 选编码器(ffmpeg: &str, 期望名: &'static str, sh: &Arc<Mutex<Shared>>) 
         }
     }
     (ffmpeg.to_string(), "libx264")
+}
+
+/// 引擎是否具备「重编码 / 剪辑链」必需的滤镜：`setpts` / `fps` / `trim` /
+/// `concat` / `atrim`。
+///
+/// 2026-10-17 实锤：mui（min 构建）**一个都没有**（`-filters` 清单里只有
+/// aformat/format/scale 等分析链件）——滤镜脚本在它上面解析失败、报错极其
+/// 误导（`No option name near 'PTS-STARTPTS'`）。导出链因此必须在开跑前
+/// 升到完整版引擎（主流程 `导出一块` 入口处接线）。
+/// 缓存键带 ffmpeg 路径（同机多引擎不串味），与 [`有直通能力`] 同款模式。
+fn 有导出滤镜能力(ffmpeg: &str) -> bool {
+    static 记: std::sync::OnceLock<Mutex<std::collections::HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let 缓存 = 记.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Ok(g) = 缓存.lock() {
+        if let Some(v) = g.get(ffmpeg) {
+            return *v;
+        }
+    }
+    // `-filters` 输出行第二列 = 名字（与 `有直通能力` 同解析口径）。
+    let 清单 = match Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filters"])
+        .output()
+    {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(_) => String::new(),
+    };
+    let 有词 = |目标: &str| {
+        清单.lines().any(|l| {
+            let mut it = l.split_whitespace();
+            it.next();
+            it.next() == Some(目标)
+        })
+    };
+    let 有 = ["setpts", "fps", "trim", "concat", "atrim"]
+        .iter()
+        .all(|f| 有词(f));
+    if let Ok(mut g) = 缓存.lock() {
+        g.insert(ffmpeg.to_owned(), 有);
+    }
+    有
 }
 
 /// 引擎是否具备「直通链」所需的两件能力：`showinfo` 滤镜 + `concat` 解复用器。
@@ -2926,6 +3023,32 @@ mod tests {
     /// 编码参数**全链路无损**（2026-10-16 定案）：三个编码器族都出无损参数、
     /// 都不再有码率档（"码率照抄源"的有损档已整体退役）。
     #[test]
+    /// 导出滤镜能力（2026-10-17）：本机引擎的实测标定——
+    /// * mui（min 构建）：**必须没有**导出滤镜（否则本修复的前提失效，需重核）
+    /// * 完整版（cat / 收纳 ffmpeg.exe）：**必须有**（否则它也不该被选中）
+    /// 环境感知：文件不存在就跳过（不污染陌生环境）。
+    #[test]
+    fn 导出滤镜能力_本机引擎标定() {
+        let mui = crate::engine::ffmpeg_setup::依赖目录().join("ffmpeg_mui.exe");
+        if mui.is_file() {
+            assert!(
+                !有导出滤镜能力(&mui.to_string_lossy()),
+                "mui 竟然有导出滤镜——修复前提已变，需重新核查"
+            );
+        }
+        for p in [
+            std::path::PathBuf::from(r"D://work//MeowZanting//cat-ffmpeg//ffmpeg.exe"),
+            crate::engine::ffmpeg_setup::依赖目录().join("ffmpeg.exe"),
+        ] {
+            if p.is_file() {
+                assert!(
+                    有导出滤镜能力(&p.to_string_lossy()),
+                    "完整版引擎缺导出滤镜：{p:?}"
+                );
+            }
+        }
+    }
+
     fn 编码参数_全链路无损() {
         let x264 = 编码参数("libx264", 0);
         assert!(x264.contains(&"-qp".to_string()), "x264 应带 qp");
