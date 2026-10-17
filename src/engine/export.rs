@@ -2351,7 +2351,19 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     let 想并行 =
         总帧 >= 2000 && !实际名.ends_with("_nvenc") && std::env::var("ZT_NO_PARALLEL").is_err();
     let 需求路数 = 参.区间.len().div_ceil(每块区间上限).max(1);
-    let 组们 = 切k段(&参.区间, if 想并行 { 需求路数.max(导出并行路数) } else { 需求路数 });
+    // 调试口（2026-10-17）：ZT_PARALLEL_N=2..8 → 覆盖并行路数（路数矩阵实测用）
+    let 路数偏 = std::env::var("ZT_PARALLEL_N")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| (1..=8).contains(n));
+    let 组们 = 切k段(
+        &参.区间,
+        if 想并行 {
+            需求路数.max(路数偏.unwrap_or(导出并行路数))
+        } else {
+            需求路数
+        },
+    );
     let 组数 = 组们.len();
     let 并行 = 想并行 && 组数 > 1;
     let mut 产物: Vec<PathBuf> = Vec::new();
