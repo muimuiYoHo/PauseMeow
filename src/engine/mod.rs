@@ -186,6 +186,30 @@ pub struct Shared {
     /// **导出并行**用 [0..路数) 槽存各路的**已完成帧数**（求和 ÷ 总帧）。
     /// 开 4 槽：导出并行最多 4 路（`export::导出并行路数`）；两者不同时发生。
     pub 并行进度: [f32; 4],
+    /// **帧哈希表（v2 快进锚定用，2026-10-17）**：每帧一个采样哈希，
+    /// **index = 帧号**（`decode::采样哈希` 对合并帧算）。
+    ///
+    /// 由合并链（`decode::scan_合并`）在分析读帧时**顺带收集**（全片 ~193MB
+    /// 扫描、~0.1s 量级，零滤镜依赖——中途实测 ffmpeg_mui 没有 showinfo，
+    /// 不能用「管道挂 showinfo」方案）。导出侧用它把 `-ss` 快进输出与
+    /// 「分析口径帧号」对位（见 `export::快进锚定`）。
+    ///
+    /// **其他分析路径（段版/两遍/小素材预览）不产表**——`spawn_real` 开头统一
+    /// 清空，导出侧见空表自动不快进（保正确）。
+    pub 帧哈希表: Vec<u32>,
+    /// **分析链第 1 遍（合并链）的最终解码参数**（v2 快进锚定用，2026-10-17）。
+    ///
+    /// 含 `-skip_loop_filter all`（如启用——**会改像素**）与 `-threads` 等。
+    /// 导出侧「快进锚定」的探测命令必须用**完全相同**的参数——否则探测输出
+    /// 的采样哈希与「帧哈希表」（分析口径）口径不一致、必然对位失败
+    /// （2026-10-17 实测踩坑）。
+    pub 分析解码参数: Vec<String>,
+    /// **分析时实际用的 ffmpeg 路径**（v2 快进锚定用，2026-10-17）。
+    ///
+    /// 探测必须用**同一个二进制**——分析链常用 mui、导出链会升级到完整版，
+    /// 两个版本的滤镜输出有 ±1 像素差（历史已知 0.6%）——哈希口径不一致
+    /// 会对位失败（2026-10-17 实测踩坑二）。
+    pub 分析引擎: Option<String>,
 }
 
 pub fn push_log(sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
@@ -678,6 +702,14 @@ fn 跑段版(
 }
 
 pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f32, cfg: Cfg) {
+    // 帧哈希表（v2）：每次分析开头清空 —— 只有合并链会重新填。
+    // 段版/两遍/预览路径不产表 → 导出见空表不锚定（正确性优先）。
+    // （分析引擎存真实路径：探测必须同二进制——见 `Shared::分析引擎`。）
+    if let Ok(mut g) = sh.lock() {
+        g.帧哈希表.clear();
+        g.分析解码参数.clear();
+        g.分析引擎 = Some(ffmpeg.clone());
+    }
     thread::spawn(move || {
         {
             let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
@@ -793,6 +825,12 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 "GPU 混合：像素基线统一为「不跳去块滤波」（NVDEC 无法 skip_lf；与软解全滤波逐字节一致）"
                     .to_string(),
             );
+        }
+        // v2（2026-10-17）：第 1 遍（合并链）解码参数定稿 → 存 Shared。
+        // 导出侧「快进锚定」探测用它保持同口径（-skip_loop_filter 改像素，
+        // 口径不一致哈希必不对位）。
+        if let Ok(mut g) = sh.lock() {
+            g.分析解码参数 = 参数1.clone();
         }
 
         // ── 第 1 遍：帧差（skip > 0 时走跳帧策略）──

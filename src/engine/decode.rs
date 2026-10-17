@@ -639,6 +639,48 @@ fn spawn_段(
         .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
 }
 
+/// **v2 采样哈希（2026-10-17）**：对 400×375 的合并帧做「17 行均匀采样
+/// （行 0, 23, 46, …, 368，每行 400B）」的 adler32。
+///
+/// 用途：把「导出侧的 `-ss` 快进流」与「分析口径的帧号」对齐（见
+/// `export::快进锚定`）。**分析链与导出探测两侧使用同一函数**——哈希口径
+/// 完全一致。
+///
+/// 为什么采样而不是全帧哈希：全帧 md5/adler32 对全片 ~88GB 帧数据太贵
+/// （秒~十秒级）；17 行采样 = 6.8KB/帧、全片 ~193MB（~0.1s 量级），而
+/// 导出侧的对位判据是「**连续 20 帧指纹全等**」——单帧采样到非采样区的
+/// 差异会被其余帧兜住，判别强度足够。
+///
+/// （历史：2026-10-17 首版曾用「管道挂 showinfo 收集」——实锤 ffmpeg_mui
+/// （min 构建）**没有 showinfo 滤镜**，而 mui 是分析链首选引擎——方案整体
+/// 改为本函数，零滤镜依赖、全引擎通用。）
+pub fn 采样哈希(帧: &[u8]) -> u32 {
+    const MOD: u32 = 65521;
+    let mut a: u32 = 1;
+    let mut b: u32 = 0;
+    let mut n: u32 = 0; // zlib 风格延迟取模计数（每 5552 字节取一次）
+    let mut 行 = 0usize;
+    while 行 < 375 {
+        let 起 = 行 * 400;
+        let 终 = 起 + 400;
+        if 终 > 帧.len() {
+            break;
+        }
+        for &x in &帧[起..终] {
+            a += x as u32;
+            b += a;
+            n += 1;
+            if n == 5552 {
+                a %= MOD;
+                b %= MOD;
+                n = 0;
+            }
+        }
+        行 += 23; // 0, 23, …, 368 → 共 17 行
+    }
+    ((b % MOD) << 16) | (a % MOD)
+}
+
 fn progress(done: usize, total: Option<usize>, lo: f32, hi: f32) -> f32 {
     let r = match total {
         Some(t) if t > 0 => (done as f32 / t as f32).min(1.0),
@@ -1259,6 +1301,9 @@ pub fn scan_合并(
     // NCC 池化：≥2 线程才开（1 个 worker 比不开更慢 —— 实测口径）
     let 池化 = 要hud && 池线程 >= 2;
 
+    // v2（2026-10-17）：合并链顺带收集「帧哈希表」——读帧循环里对每帧算
+    // 采样哈希（见 `采样哈希`；全片 ~193MB 扫描、~0.1s 量级），供导出侧
+    // 快进锚定对位。不依赖 showinfo（mui 没有它）。
     let mut child = match spawn(ffmpeg, video, VF_合并, 解码参数) {
         Ok(c) => c,
         Err(e) => {
@@ -1282,6 +1327,8 @@ pub fn scan_合并(
     let mut 差: Vec<f32> = Vec::new();
     let mut 掩码: Vec<bool> = Vec::new();
     let mut 读计数: usize = 0;
+    // v2：帧哈希表（每帧一个采样哈希，index = 帧号）
+    let mut 帧哈希: Vec<u32> = Vec::with_capacity(total.unwrap_or(4096));
     // HUD：延迟队列（帧号 + 拆好的 HUD 区）
     //
     // 延迟 = skip + 2：被跳过的帧要等**下一个采样帧**裁决（最晚 j+skip），
@@ -1362,6 +1409,7 @@ pub fn scan_合并(
             let t算 = Instant::now();
             let i = 读计数;
             读计数 += 1;
+            帧哈希.push(采样哈希(&buf));
 
             // ── 帧差路（与 `scan_small` 同一套状态机，逐行同构）──
             let t差 = Instant::now();
@@ -1514,6 +1562,14 @@ pub fn scan_合并(
     }
 
     let _ = child.wait();
+    // v2：帧哈希表写 Shared（导出侧快进锚定对位用）。
+    let 表长 = 帧哈希.len();
+    if let Ok(mut g) = sh.lock() {
+        g.帧哈希表 = 帧哈希;
+    }
+    if 表长 > 0 {
+        push_log(sh, crate::ui_text::日志_帧哈希表(表长));
+    }
     push_log(
         sh,
         crate::ui_text::日志_耗时分解("合并链", 读秒, 算秒, 读计数),
@@ -2753,5 +2809,24 @@ mod tests {
         assert_eq!(地板行命中("-5|1|2|p", "p", 1, 2), None);
         assert_eq!(地板行命中("NaN|1|2|p", "p", 1, 2), None);
         assert_eq!(地板行命中("abc|1|2|p", "p", 1, 2), None);
+    }
+
+    /// v2：采样哈希（确定性 / 采样敏感性 / 短 buf 安全）。
+    #[test]
+    fn v2_采样哈希() {
+        let 帧 = vec![128u8; 合并帧字节];
+        let h = 采样哈希(&帧);
+        assert_eq!(采样哈希(&帧), h, "同输入必须同哈希");
+        // 采样行（0/23/46…）内改 1 字节 → 变
+        let mut 帧2 = 帧.clone();
+        帧2[100] ^= 0xFF;
+        assert_ne!(采样哈希(&帧2), h, "采样行内改动必须改变哈希");
+        // 非采样行（行 1）改动 → 不变（采样性质，文档化取舍：20 帧连续
+        // 指纹对位由其余帧兜住单帧非采样差异）
+        let mut 帧3 = 帧.clone();
+        帧3[400 + 10] ^= 0xFF;
+        assert_eq!(采样哈希(&帧3), h);
+        // 短 buf（残帧）不 panic：不足一行采样 → 空哈希 = 1
+        assert_eq!(采样哈希(&帧[..100]), 1);
     }
 }

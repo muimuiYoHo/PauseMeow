@@ -1045,6 +1045,151 @@ fn 输入硬解参数(开: bool) -> Vec<String> {
     }
 }
 
+// ══════════════════════════ v2 快进锚定（2026-10-17）══════════════════════════
+//
+// 背景：并行导出每一路都要「从源 0 解到自己的区间」（ffmpeg 顺序解码），N 路
+// 就付 N 遍全片解码。实测（§报告）：2 路时非编码时间的大头就是这 N 遍重复解码。
+//
+// 方案：每路用「输入级 -ss 快进」跳过自己第一个区间之前的大部分内容，
+// 滤镜链的区间帧号整体平移 `-F0`（F0 = `-ss` 的**实际落点帧号**）。
+//
+// `-ss` 的落点有 ±0~+3 帧的「地址相关漂移」（实测 19 值矩阵：无简单公式，
+// 但对同一条命令 100% 确定性）——所以 F0 **不能算、只能测**。测量原理：
+//
+//   1. 分析链读帧时顺带收集「帧哈希表」（每帧一个采样哈希，index=帧号；
+//      `decode::采样哈希`，全片 ~193MB 扫描、~0.1s）；
+//   2. 探测命令用**与导出完全相同**的 `-ss` + 滤镜取 22 帧（rawvideo →
+//      rust 算同一采样哈希）；
+//   3. 枚举 F0 候选（请求点 ±若干帧）：把「表[x..x+20]」与「探测前 20 帧」
+//      逐项比——**连续 20 帧指纹全等**即命中 → `F0 = x`（零假设）；
+//   4. 多命中（周期性内容）或全落空 → 弃用（回退全解）。
+//
+// 安全性：全链「测出来才用、测不出就退」——失败路径 = 现行全解行为，正确性
+// 与 v2 前完全一致。`ZT_NO_V2=1` 强制关闭（对照实验用）。
+//
+// （历史：首版曾用「关键帧 + showinfo 双锚」——实锤 ffmpeg_mui 没有 showinfo
+// 滤镜（而 mui 是分析链首选引擎）→ 换成「采样哈希 + 连续指纹对位」，零滤镜
+// 依赖、全引擎通用，且不需要「关键帧」概念。）
+
+/// v2：把绝对帧号区间整体平移 `-f0`（快进链用；`saturating` 保险不越界）。
+fn 平移区间(区间: &[(usize, usize)], f0: usize) -> Vec<(usize, usize)> {
+    区间
+        .iter()
+        .map(|(s, e)| (s.saturating_sub(f0), e.saturating_sub(f0)))
+        .collect()
+}
+
+/// v2：快进点 = 路首区间起点前多少帧（2.5 秒）。落点漂移（观测 +0~+3）后
+/// 仍远在 s0 之前——平移后区间起点至少留 68 帧缓冲。
+const V2快进提前帧: usize = 75;
+
+/// v2：对位指纹长度（连续 20 帧采样哈希全等——判别强度足够）。
+const V2指纹帧数: usize = 20;
+
+/// v2 快进锚定（生产入口）：最少省下 100 秒解码才值得锚定。
+#[allow(clippy::too_many_arguments)]
+fn 快进锚定(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    表: &[u32],
+    解码参数: &[String],
+    s0: usize,
+    fps: f32,
+    路: usize,
+) -> Option<(f64, usize)> {
+    快进锚定_带门槛(sh, ffmpeg, video, 表, 解码参数, s0, fps, 路, 100.0)
+}
+
+/// v2 快进锚定核心（门槛参数化，测试用）。成功返回 `(t0, f0)`：
+/// 导出命令用 `-ss {t0:.6}`，滤镜区间平移 `-f0`。
+///
+/// `解码参数` = 分析链第 1 遍的最终解码参数（`Shared::分析解码参数`）——
+/// 探测必须**同口径**（尤其 `-skip_loop_filter` 会改像素，2026-10-17 踩坑：
+/// 不带它则哈希全不对位）。
+#[allow(clippy::too_many_arguments)]
+fn 快进锚定_带门槛(
+    sh: &Arc<Mutex<Shared>>,
+    ffmpeg: &str,
+    video: &str,
+    表: &[u32],
+    解码参数: &[String],
+    s0: usize,
+    fps: f32,
+    路: usize,
+    最少秒: f64,
+) -> Option<(f64, usize)> {
+    let 未果 = |原因: &str| {
+        push_log(sh, crate::ui_text::日志_v2锚定未果(路, 原因));
+        None::<(f64, usize)>
+    };
+    if fps <= 0.0 || 表.len() < V2指纹帧数 * 2 {
+        return None; // 静默跳过（不值得/表不可用）
+    }
+    if s0 as f64 / fps as f64 > 0.0 && (s0 as f64 / fps as f64) < 最少秒 {
+        return None; // 静默跳过（收益太小）
+    }
+    let Some(req) = s0.checked_sub(V2快进提前帧) else {
+        return None;
+    };
+    if req < 10 {
+        return None;
+    }
+    let t0 = req as f64 / fps as f64;
+    let t0s = format!("{t0:.6}");
+    // 探测：与导出同 -ss、同滤镜、**同解码参数**（分析口径）；
+    // rawvideo 给 rust 算采样哈希（不依赖 showinfo）。
+    let out = match Command::new(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(解码参数)
+        .args(["-ss", &t0s, "-i", video])
+        .args(["-frames:v", "22", "-map", "0:v:0"])
+        .args(["-vf", crate::engine::decode::VF_合并])
+        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        .output()
+    {
+        Ok(o) => o,
+        Err(_) => return 未果("探测进程启动失败"),
+    };
+    if !out.status.success() {
+        return 未果("探测进程退出非零");
+    }
+    let 帧长 = crate::engine::decode::合并帧字节;
+    let 数 = out.stdout.len() / 帧长;
+    if 数 < V2指纹帧数 {
+        return 未果("探测帧数不足");
+    }
+    let 探: Vec<u32> = (0..V2指纹帧数)
+        .map(|k| crate::engine::decode::采样哈希(&out.stdout[k * 帧长..(k + 1) * 帧长]))
+        .collect();
+    // 枚举对位：F0 期望 ∈ [req, req+3]（漂移观测）；窗放宽到 [req-3, req+7]。
+    let 低 = req.saturating_sub(3);
+    let 高 = req + 7;
+    let mut 命中: Option<usize> = None;
+    for x in 低..=高 {
+        if x + V2指纹帧数 > 表.len() {
+            break;
+        }
+        if 表[x..x + V2指纹帧数] == 探[..] {
+            if 命中.is_some() {
+                return 未果("对位多命中（周期性内容）");
+            }
+            命中 = Some(x);
+        }
+    }
+    let Some(f0) = 命中 else {
+        return 未果("窗内对位未命中");
+    };
+    if f0 > s0 {
+        return 未果("落点异常（超过区间起点）");
+    }
+    if f0 == 0 {
+        return None;
+    }
+    push_log(sh, crate::ui_text::日志_v2锚定成功(路, t0, f0));
+    Some((t0, f0))
+}
+
 // ══════════════════════════ 单遍执行 ══════════════════════════
 
 /// 跑一个 ffmpeg，解析 `-progress pipe:1` 推进进度；返回是否成功。
@@ -1201,6 +1346,7 @@ fn 导出一块(
     槽: Option<usize>,
     线程: usize,
     源8bit: bool,
+    快进: Option<(f64, usize)>,
 ) -> Result<(), String> {
     // **这一遍只出画面**：滤镜图里根本不画音频分支（`a=0`）。
     // 音频统一等编码结束后单独走「复制流」剪接再混流（见 `剪音频` / `混流`）。
@@ -1212,7 +1358,12 @@ fn 导出一块(
     //    收尾时抛 `Assertion best_input >= 0 failed` 并**返回非 0 退出码**
     //    （产物其实是完整的，但工具按失败处理会把文件删掉）。
     //    两头一权衡：干脆不出音频分支，也不再需要补 `anullsrc` 输入。
-    写滤镜脚本(脚本, 块区间, 参.fps, false, 0, false)
+    // v2 快进链（2026-10-17）：区间帧号整体平移 `-f0`（相对 `-ss` 落点）。
+    let 平移 = match 快进 {
+        Some((_, f0)) => 平移区间(块区间, f0),
+        None => 块区间.to_vec(),
+    };
+    写滤镜脚本(脚本, &平移, 参.fps, false, 0, false)
         .map_err(|e| format!("写滤镜脚本失败：{e}"))?;
 
     // ── 输入侧：只有主输入一路 ──
@@ -1222,6 +1373,11 @@ fn 导出一块(
     // 互斥 —— 位深 >8 时不启用零拷贝（走下载模式，保旧行为）。
     let 零拷贝 = 参.硬件().要硬解() && 编名.ends_with("_nvenc") && 源8bit;
     let mut a: Vec<String> = 输入硬解参数(零拷贝);
+    if let Some((t0, _)) = 快进 {
+        // v2：输入级快进（探测与导出的字符串必须一致 —— 同一 f64 同一格式化）。
+        a.push("-ss".to_owned());
+        a.push(format!("{t0:.6}"));
+    }
     a.push("-i".to_owned());
     a.push(参.视频.clone());
 
@@ -2434,7 +2590,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
             gg.stage = crate::ui_text::阶段_导出编码块(1, 1);
         }
         let 脚本 = 目录.join(format!("{暂}.zf00.txt"));
-        let r = 导出一块(sh, ffmpeg, 参, &组们[0], &脚本, &无声, 实际名, None, 0, 源8bit);
+        let r = 导出一块(sh, ffmpeg, 参, &组们[0], &脚本, &无声, 实际名, None, 0, 源8bit, None);
         // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
         let _ = std::fs::remove_file(&脚本);
         if let Err(e) = r {
@@ -2468,6 +2624,26 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
         }
         let 结果: std::sync::Mutex<Vec<(usize, PathBuf, Result<(), String>)>> =
             std::sync::Mutex::new(Vec::new());
+        // v2 快进锚定（2026-10-17）：读帧哈希表 + 分析解码参数 + 分析引擎
+        //（合并链顺带收集）。表空（未分析/段版/两遍路径）或 `ZT_NO_V2=1`
+        //  → 各路不快进。
+        //
+        // 探测引擎 = **分析时那个二进制**（不能用导出链升级后的）——两份
+        // ffmpeg（mui/cat）的滤镜输出有 ±1 像素差，口径必须一致。
+        let v2开 = std::env::var("ZT_NO_V2").is_err();
+        let (帧哈希表, 分析解码参数, 探测引擎): (Vec<u32>, Vec<String>, String) = if v2开 {
+            sh.lock()
+                .map(|g| {
+                    (
+                        g.帧哈希表.clone(),
+                        g.分析解码参数.clone(),
+                        g.分析引擎.clone().unwrap_or_else(|| ffmpeg.to_owned()),
+                    )
+                })
+                .unwrap_or_else(|_| (Vec::new(), Vec::new(), ffmpeg.to_owned()))
+        } else {
+            (Vec::new(), Vec::new(), ffmpeg.to_owned())
+        };
         if 并行 {
             std::thread::scope(|s| {
                 for (i, 组) in 组们.iter().enumerate() {
@@ -2475,12 +2651,25 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
                     let sh = sh;
                     let 目录 = &目录;
                     let 暂 = &暂;
+                    let 帧哈希表 = &帧哈希表;
+                    let 分析解码参数 = &分析解码参数;
+                    let 探测引擎 = &探测引擎;
                     s.spawn(move || {
                         let 脚本 = 目录.join(format!("{暂}.zf{i:02}.txt"));
                         let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
+                        // v2：以「组首区间起点」为锚定目标（组内区间按时间序，
+                        // 切分保序——见 `切k段`）。
+                        let 快进 = if 帧哈希表.is_empty() {
+                            None
+                        } else {
+                            快进锚定(
+                                sh, 探测引擎, &参.视频, 帧哈希表, 分析解码参数,
+                                组[0].0, 参.fps, i,
+                            )
+                        };
                         let r = 导出一块(
                             sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, Some(i), 每路线程,
-                            源8bit,
+                            源8bit, 快进,
                         );
                         if r.is_err() {
                             // 调试取证（2026-10-17）：失败时把滤镜脚本转存到收纳目录
@@ -2510,7 +2699,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
                 }
                 let 脚本 = 目录.join(format!("{暂}.zf{i:02}.txt"));
                 let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
-                let r = 导出一块(sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, None, 0, 源8bit);
+                let r = 导出一块(sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, None, 0, 源8bit, None);
                 let _ = std::fs::remove_file(&脚本);
                 if r.is_err() {
                     let _ = std::fs::remove_file(&目标);
@@ -3044,6 +3233,65 @@ pub fn 保留区间(states: &[u8], frames: usize) -> Vec<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v2 区间平移：正常平移 + saturating 保护。
+    #[test]
+    fn v2平移区间() {
+        let 区间 = [(150usize, 250usize), (300, 350)];
+        assert_eq!(平移区间(&区间, 140), vec![(10, 110), (160, 210)]);
+        // saturating：f0 超头也不越界（实际由锚定逻辑保证不超）
+        assert_eq!(平移区间(&区间, 200), vec![(0, 50), (100, 150)]);
+        assert_eq!(平移区间(&[], 10), Vec::<(usize, usize)>::new());
+    }
+
+    /// v2 全链锚定实测（环境感知）：seg10s 跑「全解 + 合并滤镜 + rawvideo」
+    /// 构造真帧哈希表 → `快进锚定_带门槛` → 断言落点合理（F0 在漂移观测域
+    /// 内、对位成功）。素材/引擎不在 → 跳过（不污染陌生环境）。
+    #[test]
+    fn v2_快进锚定_本机素材() {
+        let ff = std::path::PathBuf::from(r"D://work//MeowZanting//cat-ffmpeg//ffmpeg.exe");
+        let 视频 = std::path::PathBuf::from(r"D://work//dlss_exp//seg10s.mp4");
+        if !ff.is_file() || !视频.is_file() {
+            return;
+        }
+        // 真帧哈希表（全解 + 合并滤镜 + rawvideo → rust 采样哈希）
+        let out = std::process::Command::new(&ff)
+            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+            .args(["-i", 视频.to_string_lossy().as_ref()])
+            .args(["-map", "0:v:0"])
+            .args(["-vf", crate::engine::decode::VF_合并])
+            .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+            .output()
+            .expect("跑全解 rawvideo");
+        let 帧长 = crate::engine::decode::合并帧字节;
+        let 表: Vec<u32> = (0..out.stdout.len() / 帧长)
+            .map(|k| crate::engine::decode::采样哈希(&out.stdout[k * 帧长..(k + 1) * 帧长]))
+            .collect();
+        if 表.len() < 200 {
+            return; // 素材异常时跳过（本测试是标定，不是判据）
+        }
+        let sh = Arc::new(Mutex::new(Shared::default()));
+        // s0 = 200（seg10s 前 6.7 秒后取锚）；门槛降到 0.5 秒（素材只有 10 秒）
+        let r = 快进锚定_带门槛(
+            &sh,
+            &ff.to_string_lossy(),
+            &视频.to_string_lossy(),
+            &表,
+            &[], // 测试构造的表也是「无解码参数」口径
+            200,
+            30.0,
+            0,
+            0.5,
+        );
+        let (t0, f0) = r.expect("锚定应成功（seg10s 结构已验证）");
+        assert!(t0 > 0.0, "t0 应为正：{t0}");
+        // req = 200 - 75 = 125；F0 应落在 [req-3, req+7]
+        assert!(
+            (122..=132).contains(&f0),
+            "F0={f0} 应在观测漂移域 [122,132] 内"
+        );
+        assert!(f0 <= 200, "F0 必须 ≤ s0");
+    }
 
     /// 「硬件」「格式」「源编码」三者正交 —— 每种组合必须一一对上。
     #[test]
