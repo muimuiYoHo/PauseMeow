@@ -27,12 +27,13 @@ pub const 引擎名: &str = "nvngx_dlisr.dll";
 pub const 工具名: &str = "dlisr_upscale.exe";
 // ── 工具云端下载（2026-10-17 用户定案：「不内置 dlisr_upscale/zt_dlssg，按能力插件打包」）──
 //
-// 工具不再内嵌进应用二进制；作为「CUDA DLSS」插件的组件**按需下载**（直链、百 KB 级）。
-// 上传材料：`D://work//dlss_exp//cloud_dlss_upload//dlss//`（见「上传说明.md」）。
+// 工具不再内嵌进应用二进制；作为「CUDA / DLSS」插件的组件**按需下载**（直链、百 KB 级）。
+// 上传材料：`D://work//dlss_exp//cloud_dlss_upload//`（见「上传说明.md」）——
+// 2026-10-18 起两插件各用各的目录：`cuda/` = CUDA 插件，`dlss/` = DLSS 插件。
 
-/// dlisr_upscale.exe 直链源（DLISR 超分工具）
+/// dlisr_upscale.exe 直链源（DLISR 超分工具；CUDA 插件独立目录 `cuda/`）
 pub const DLISR直链源: &str =
-    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/dlisr_upscale.exe";
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/cuda/dlisr_upscale.exe";
 pub const DLISR工具大小: u64 = 529_384;
 pub const DLISR工具_SHA256: &str =
     "d82bd9901e65ac73d5ea642b9a61d5572595b411b42ae97cb9838c116ad68987";
@@ -834,5 +835,44 @@ mod tests {
         let _ = 系统核心路径();
         let _ = 本地引擎();
         let _ = 引擎可用();
+    }
+
+    /// 真插件下载抽查（手动跑：`cargo test --release -- --ignored 真插件下载`）：
+    /// CUDA 工具（`cuda/` 直链）+ DLSS 两工具与两引擎（压缩分片）全走真实服务器；
+    /// 落盘到测试 exe 旁收纳目录，跑完自动清。本机专用（联网）。
+    #[test]
+    #[ignore]
+    fn 真插件下载_全通道抽查() {
+        use crate::engine::ffmpeg_setup as F;
+        let 校对 = |名: &str, 大小: u64, sha: &str| {
+            let p = F::依赖目录().join(名);
+            assert_eq!(std::fs::metadata(&p).unwrap().len(), 大小, "{名} 大小不符");
+            let mut h = F::Sha256::new();
+            h.update(&std::fs::read(&p).unwrap());
+            assert_eq!(F::十六进制(&h.finish()), sha, "{名} SHA 不符");
+        };
+
+        // ① CUDA 超分工具（cuda/ 直链，未压缩）
+        let mut 报1 = |_: u64, _: u64| {};
+        下载工具(工具名, &mut 报1).unwrap();
+        校对(工具名, DLISR工具大小, DLISR工具_SHA256);
+
+        // ② DLSS 帧生成工具（dlss/ 直链，未压缩）
+        let mut 报2 = |_: u64, _: u64| {};
+        下载工具(帧生成工具名, &mut 报2).unwrap();
+        校对(帧生成工具名, ZT工具大小, ZT工具_SHA256);
+
+        // ③ DLSS 两引擎（压缩分片：拉 2 片 → 拼接 → 解压 → SHA）
+        let mut 报3 = |_: u64, _: u64| {};
+        下载引擎(帧生成引擎名, &mut 报3).unwrap();
+        校对(帧生成引擎名, DLSSG大小, DLSSG_SHA256);
+        let mut 报4 = |_: u64, _: u64| {};
+        下载引擎(DLAA引擎名, &mut 报4).unwrap();
+        校对(DLAA引擎名, DLSS大小, DLSS_SHA256);
+
+        // 清场：测试落盘的 4 个文件删掉（分片缓存目录由核心自动清）
+        for 名 in [工具名, 帧生成工具名, 帧生成引擎名, DLAA引擎名] {
+            let _ = std::fs::remove_file(F::依赖目录().join(名));
+        }
     }
 }
