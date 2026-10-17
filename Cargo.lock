@@ -3253,6 +3253,7 @@ name = "zanting-miao"
 version = "0.1.2"
 dependencies = [
  "eframe",
+ "flate2",
  "png 0.17.16",
  "rfd",
  "rodio",

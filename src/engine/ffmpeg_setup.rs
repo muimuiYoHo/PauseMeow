@@ -104,29 +104,33 @@ pub const ALLOW_UNVERIFIED: bool = true;
 // ⚠️ 轻量云只包 1 个月（2026-11-10 到期）：到期后把它的 url 从
 //    `分片源列表` 里删掉即可，其余代码零改动。
 
+// ⚠️ 2026-10-18 起分片 = **整包 gzip-9 压缩流切半**（省 ~59% 流量）：
+//    下载 = 拉 2 片 → 拼接 = .gz 流 → 流式解压 → 校验解压后 SHA256。
+//    所以「分片大小/分片总大小」都是**压缩后**口径；87,638,016 是解压后口径。
+
 /// 分片总数
 pub const 分片数: usize = 2;
-/// 首片字节（两片等大：43,819,008 = 87,638,016 ÷ 2）
-pub const 分片大小: u64 = 43_819_008;
-/// 末片字节（与首片等大）
-pub const 末片大小: u64 = 43_819_008;
-/// 全部分片和 = 完整 ffmpeg.exe 大小
+/// 首片字节（整包 gzip 的前半：15,554,206）
+pub const 分片大小: u64 = 15_554_206;
+/// 末片字节（整包 gzip 的后半；奇数长度切半会差 1 字节，正常）
+pub const 末片大小: u64 = 15_554_207;
+/// 全部分片和 = 整包 gzip 的压缩后大小（31,108,413；解压后才是 87,638,016）
 ///
 /// 运行期由 [`原版规格`] 现算（片表），本常量留给测试断言（见 `分片常量自洽`）。
 #[allow(dead_code)]
 pub const 分片总大小: u64 = 分片大小 * (分片数 as u64 - 1) + 末片大小;
 
-/// 拼接后必须匹配的 SHA256。
+/// 拼接 + 解压后必须匹配的 SHA256（对**解压后**的字节算）。
 ///
 /// **权威来源 = 本地 `cat-ffmpeg/ffmpeg.exe`**（用户 2026-10-11 指定
 /// 「暂定 cat-ffmpeg 作为 ffmpeg 支持」）。实测该文件：
 ///
 /// ```text
-/// 大小 87,638,016 字节  == 分片总大小（8,763,802 × 9 + 8,763,798）
+/// 解压后大小 87,638,016 字节
 /// sha256 2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3
 /// ```
 ///
-/// 大小与哈希**双双吻合** ⇒ 分片源拼出来的就是这个文件，可以互相印证。
+/// 大小与哈希**双双吻合** ⇒ 分片源拼出来、解压出来的就是这个文件。
 /// 这条校验是防运营商劫持 / 传输损坏的最终防线，**绝不能空着**。
 pub const 整体SHA256: &str =
     "2ce797a0f88d7f067180338fb227f7b1928ea727bd9a4d7a1d022f7c52af71a3";
@@ -421,7 +425,7 @@ pub fn 候选(explicit: &str) -> Vec<String> {
         加(explicit.to_string());
     }
     // ★ ② ffmpeg_mui 优先（用户 2026-10-15 定）：收纳目录里有它就用它 ——
-    //    13MB 单文件（min 构建，**覆盖分析/GPU 混合链**），**优先于完整版 ffmpeg**。
+    //    23.5MB 单文件（min2 构建，**覆盖分析/GPU 混合链**），**优先于完整版 ffmpeg**。
     //    ⚠️ 2026-10-17 实锤：**导出重编码链它干不了**——缺 setpts/fps/trim/concat
     //    （滤镜脚本解析失败、报错误导为 `No option name near 'PTS-STARTPTS'`）。
     //    导出侧已自带兜底：主流程会先用 `有导出滤镜能力` 检查、自动升到完整版
@@ -728,14 +732,15 @@ pub fn 迁移旧位文件() {
 // winpthread 静态化 = **单文件 13.0MB、零 DLL 依赖**（通用完整版 33.8MB 的 40%）。
 // 验收：与 cat-acc 金标逐字节（B72）；GPU 混合全链 CSV 逐字节（B72）。
 //
-// 下载双通道（2026-10-15 起）：
-//   · 主通道 = 8 片分片（片级断点续传 + SHA256 整体校验）
-//   · 兜底 = 单文件直链（尝试性 Range 续传；服务端不支持就全量重下）
+// 下载双通道（2026-10-15 起；2026-10-18 起均走**压缩**）：
+//   · 主通道 = 2 片分片（整包 gzip 切半；片级断点续传 + 解压后 SHA256 整体校验）
+//   · 兜底 = 单文件直链（同内容的整包 .gz；尝试性 Range 续传 → 解压再校验）
 // 「exe 旁边只留一个」：落盘前删旧文件再原子改名；断点缓存保留供续传。
 
-/// ffmpeg_mui 的直链源（单文件兜底通道；分片源见 [`mui规格`]）
+/// ffmpeg_mui 的直链兜底源（单文件**整包 .gz**；分片源见 [`mui规格`]）。
+/// 下载后先按 [`MUI_GZ_SHA256`] 校验 .gz 本身，再解压、按 [`MUI_SHA256`] 校验。
 pub const MUI直链源: &str =
-    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/ffmpeg_mui.exe";
+    "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/ffmpeg_mui.exe.gz";
 
 /// ffmpeg_mui 的 SHA256（强校验——防 CDN 劫持/传输损坏，不过关直接丢弃）
 ///
@@ -745,18 +750,23 @@ pub const MUI直链源: &str =
 pub const MUI_SHA256: &str =
     "692eef8c6f204a7c18a7e39843cb43be9149d27cead7c52c4d182d6f03ea4cb9";
 
-/// ffmpeg_mui 的字节数（Content-Length 预检 + 完整性校验）
+/// ffmpeg_mui 的字节数（**解压后**口径 = 最终 exe 大小）
 pub const MUI大小: u64 = 23_555_584;
 
-/// ffmpeg_mui 分片数（23_555_584 = 2 × 11_777_792，整除）
+/// ffmpeg_mui 分片数（整包 gzip 6,960,730 = 2 × 3,480,365，整除）
 pub const MUI分片数: usize = 2;
-/// ffmpeg_mui 每片字节数
-pub const MUI分片大小: u64 = 11_777_792;
-/// ffmpeg_mui 分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN`）
+/// ffmpeg_mui 每片字节数（**压缩后**口径）
+pub const MUI分片大小: u64 = 3_480_365;
+/// ffmpeg_mui 分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN.gz`）
 pub const MUI分片源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/parts/";
 /// 源列表（供 [`mui规格`] 引用；单源可扩双源）
 const MUI源列表: &[&str] = &[MUI分片源];
+
+/// ffmpeg_mui 单文件兜底 .gz 的字节数与 SHA256（= 2 片拼接后的同一份字节）
+pub const MUI_GZ大小: u64 = 6_960_730;
+pub const MUI_GZ_SHA256: &str =
+    "750eea788d57f55f924f285a60afd1f05f593af3c6aa104f4363b33e3359c9e4";
 
 /// ffmpeg_mui 的落盘位置（收纳目录里，见 [`依赖目录`]）
 pub fn mui目标路径() -> PathBuf {
@@ -765,27 +775,31 @@ pub fn mui目标路径() -> PathBuf {
 
 /// 下载 ffmpeg_mui 到收纳目录。阻塞式 —— 请在后台线程里调用。
 ///
-/// 双通道：① 分片（8 片，**片级断点续传**）；② 直链兜底（**尝试性 Range 续传**）。
-/// 两条路都带 SHA256 强校验；成功落盘时清掉另一通道的残留（「只留一个」）。
+/// 双通道：① 压缩分片（2 片，**片级断点续传**）；② 单文件 .gz 兜底（**尝试性 Range 续传**）。
+/// 两条路最终都按 [`MUI_SHA256`]（解压后）强校验；成功落盘时清掉另一通道的残留（「只留一个」）。
 pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
     let 目标 = mui目标路径();
     let mut 错误集: Vec<String> = Vec::new();
 
-    // ① 主通道：分片（可断点续传、4 线程并行）
+    // ① 主通道：压缩分片（可断点续传、并行拉片）
     match 分片下载核心(&目标, &mui规格(), 报进度) {
         Ok(()) => {
-            // 直链兜底可能留下的断点 .part 已无意义，清掉防混淆
+            // 兜底通道可能留下的断点（.part）与整包 .gz 已无意义，清掉防混淆
             let p = PathBuf::from(format!("{}.part", 目标.display()));
             if p.exists() {
                 let _ = std::fs::remove_file(&p);
+            }
+            let gz = 依赖目录().join("ffmpeg_mui.exe.gz");
+            if gz.exists() {
+                let _ = std::fs::remove_file(&gz);
             }
             return Ok(目标);
         }
         Err(e) => 错误集.push(format!("分片源：{e}")),
     }
 
-    // ② 兜底：单文件直链
-    match 直链下载(&目标, MUI直链源, MUI大小, MUI_SHA256, 报进度) {
+    // ② 兜底：单文件 .gz（先整包取回并验 .gz 自身，再解压验 exe）
+    match mui单文件兜底(&目标, 报进度) {
         Ok(()) => {
             // 目标已就位，分片缓存用不上了，清掉防堆积
             let 分片缓存目录 = 依赖目录().join(MUI缓存名);
@@ -799,10 +813,38 @@ pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
     }
 }
 
+/// mui 单文件兜底：先按「.gz 自身」下载 + 强校验（复用 [`直链下载`] 的 Range 续传），
+/// 再流式解压并校验内层 exe 的 SHA256（[`MUI_SHA256`]），最后原子改名。
+///
+/// 失败时清掉半成品与 .gz —— .gz 自身已过关，内层不符 = 数据/预期可疑，重下无意义。
+fn mui单文件兜底(目标: &Path, 报进度: 进度回调) -> Result<(), String> {
+    let gz = 依赖目录().join("ffmpeg_mui.exe.gz");
+    直链下载(&gz, MUI直链源, MUI_GZ大小, MUI_GZ_SHA256, 报进度)?;
+
+    let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
+    let 结果 = std::fs::File::open(&gz)
+        .map_err(|e| format!("读 .gz 失败：{e}"))
+        .and_then(|f| 解压并校验(f, &临时, MUI_SHA256));
+    if let Err(e) = 结果 {
+        let _ = std::fs::remove_file(&临时);
+        let _ = std::fs::remove_file(&gz);
+        return Err(e);
+    }
+    if 目标.exists() {
+        let _ = std::fs::remove_file(目标);
+    }
+    std::fs::rename(&临时, 目标).map_err(|e| {
+        let _ = std::fs::remove_file(&临时);
+        format!("改名失败：{e}")
+    })?;
+    let _ = std::fs::remove_file(&gz);
+    Ok(())
+}
+
 /// 单文件直链下载（**尝试性 Range 续传**）。
 ///
 /// 云存储若支持 `Range`（HTTP 206）就从 `.part` 的断点续；不支持（200 全量）
-/// 就老实重下——对 13MB 来说两者都可接受，但支持时能省一次全量。
+/// 就老实重下——对本项目的体量（最大 7MB 的 mui .gz）两者都可接受，但支持时能省一次全量。
 /// 完成后 SHA256 强校验；失败原因分两类：
 /// * 网络不完整 → **保留 `.part`**（下次可续）
 /// * 校验失败 → 丢弃 `.part`（数据可疑，不能续）
@@ -857,7 +899,7 @@ pub fn 直链下载(
 
     let mut hasher = Sha256::new();
     if 续传 {
-        // 跨会话续传：把 `.part` 已有字节补喂哈希（读一遍 13MB 毫秒级）
+        // 跨会话续传：把 `.part` 已有字节补喂哈希（读一遍几 MB 毫秒级）
         let mut 旧 = std::fs::File::open(&临时).map_err(|e| format!("读断点文件失败：{e}"))?;
         let mut buf = vec![0u8; 262144];
         let mut 喂 = 0u64;
@@ -1023,14 +1065,18 @@ pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf
 pub struct 分片规格 {
     /// 每片字节数（长度 = 片数，末片允许不同）
     pub 片们: Vec<u64>,
-    /// 分片源基址（轮换使用：每片 URL = 基址 + 前缀 + 两位序号）
+    /// 分片源基址（轮换使用：每片 URL = 基址 + 前缀 + 两位序号 + 后缀）
     pub 源基址: &'static [&'static str],
-    /// 分片文件名前缀（"ffmpeg.part" → "ffmpeg.part00"）
+    /// 分片文件名前缀（"ffmpeg.part" → "ffmpeg.part00.gz"）
     pub 前缀: &'static str,
+    /// 文件后缀（".gz" = 压缩片；"" = 原样字节）
+    pub 后缀: &'static str,
     /// 拼接后必须匹配的 SHA256（防劫持 / 损坏的最终防线）
     pub 整体sha: &'static str,
     /// 续传缓存目录名（收纳目录下；片级断点就存在这里）
     pub 缓存名: &'static str,
+    /// 拼接后是**整包 gzip 流**（true = 先流式解压、再按 `整体sha` 校验解压后字节）
+    pub 压缩: bool,
 }
 
 /// 原版的续传缓存目录名
@@ -1047,28 +1093,33 @@ fn 原版规格() -> 分片规格 {
         片们,
         源基址: 分片源列表,
         前缀: "ffmpeg.part",
+        后缀: ".gz",
         整体sha: 整体SHA256,
         缓存名: 原版缓存名,
+        压缩: true,
     }
 }
 
-/// mui 的分片规格（8 片；分片源：CloudBase 单源，直链兜底见 [`MUI直链源`]）
+/// mui 的分片规格（2 片整包 gzip；分片源：CloudBase 单源，直链兜底见 [`MUI直链源`]）
 fn mui规格() -> 分片规格 {
     分片规格 {
         片们: vec![MUI分片大小; MUI分片数],
         源基址: MUI源列表,
         前缀: "ffmpeg_mui.part",
+        后缀: ".gz",
         整体sha: MUI_SHA256,
         缓存名: MUI缓存名,
+        压缩: true,
     }
 }
 
-/// 分片并行下载核心（**片级断点续传**）→ 拼接 → 整体 SHA256 → 原子改名。
+/// 分片并行下载核心（**片级断点续传**）→ 拼接（→ 压缩片则再流式解压）→
+/// 按 `整体sha` 校验（压缩片 = 解压后字节）→ 原子改名。
 ///
 /// * 断点续传：完整尺寸的片保留并跳过；残缺片删除重下。并发 = min(4, 片数)。
-/// * 失败哲学：网络失败**保留已完成片**（下次续传）；SHA256 失败**清空全部片**
+/// * 失败哲学：网络失败**保留已完成片**（下次续传）；校验失败**清空全部片**
 ///   （数据可疑，不能信任任何一片，下次从头来）。
-/// * 进度：下载阶段实时上报（含断点起跳）；拼接阶段不报（本地读+写，秒级）。
+/// * 进度：下载阶段实时上报（含断点起跳）；拼接/解压阶段不报（本地读+写+解压，秒级）。
 pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进度回调) -> Result<(), String> {
     let 总: u64 = 规格.片们.iter().sum();
     let 目录 = 依赖目录().join(规格.缓存名);
@@ -1115,10 +1166,11 @@ pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进�
                     let mut 最后错误 = String::from("无可用分片源");
                     for k in 0..规格.源基址.len() {
                         let url = format!(
-                            "{}{}{:02}",
+                            "{}{}{:02}{}",
                             规格.源基址[(i + k) % 规格.源基址.len()],
                             规格.前缀,
-                            i
+                            i,
+                            规格.后缀
                         );
                         let 落盘 = 目录.join(format!("p{i:02}.tmp"));
                         match 拉一片(&url, 规格.片们[i], &落盘, &已完成, 总, &回调锁) {
@@ -1145,31 +1197,46 @@ pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进�
         }
     }
 
-    // ── 拼接 + 整体 SHA256（防运营商劫持 / 传输损坏的最终防线）──
+    // ── 拼接（压缩片：再流式解压）+ 整体 SHA256（防运营商劫持 / 传输损坏的最终防线）──
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
-    let mut out = std::fs::File::create(&临时).map_err(|e| format!("建拼接文件失败：{e}"))?;
-    let mut hasher = Sha256::new();
-    for i in 0..规格.片们.len() {
-        let mut f = std::fs::File::open(目录.join(format!("p{i:02}.tmp")))
-            .map_err(|e| format!("读分片 {i:02} 失败：{e}"))?;
-        let mut buf = vec![0u8; 262144];
-        loop {
-            let k = f.read(&mut buf).map_err(|e| format!("读分片 {i:02}：{e}"))?;
-            if k == 0 {
-                break;
-            }
-            out.write_all(&buf[..k]).map_err(|e| format!("写拼接文件：{e}"))?;
-            hasher.update(&buf[..k]);
+    if 规格.压缩 {
+        // 链读各片（拼接）→ gzip 流式解压 → 解压后字节边写边哈希 → 与整体 SHA 比对。
+        // 免落「压缩流」中间文件；出错 = 数据可疑，同 SHA 失败处理：清空全部片重来。
+        let 结果 = (|| -> Result<(), String> {
+            let 读 = 链读::打开(&目录, 规格.片们.len())
+                .map_err(|e| format!("打开分片失败：{e}"))?;
+            解压并校验(读, &临时, 规格.整体sha)
+        })();
+        if let Err(e) = 结果 {
+            let _ = std::fs::remove_file(&临时);
+            let _ = std::fs::remove_dir_all(&目录);
+            return Err(e);
         }
-    }
-    out.flush().ok();
-    drop(out);
-    let got = 十六进制(&hasher.finish());
-    if !got.eq_ignore_ascii_case(规格.整体sha) {
-        // 数据可疑：清空全部片（不能信任任何一片），下次从头来
-        let _ = std::fs::remove_file(&临时);
-        let _ = std::fs::remove_dir_all(&目录);
-        return Err(format!("拼接后 SHA256 不符：got {got}"));
+    } else {
+        let mut out = std::fs::File::create(&临时).map_err(|e| format!("建拼接文件失败：{e}"))?;
+        let mut hasher = Sha256::new();
+        for i in 0..规格.片们.len() {
+            let mut f = std::fs::File::open(目录.join(format!("p{i:02}.tmp")))
+                .map_err(|e| format!("读分片 {i:02} 失败：{e}"))?;
+            let mut buf = vec![0u8; 262144];
+            loop {
+                let k = f.read(&mut buf).map_err(|e| format!("读分片 {i:02}：{e}"))?;
+                if k == 0 {
+                    break;
+                }
+                out.write_all(&buf[..k]).map_err(|e| format!("写拼接文件：{e}"))?;
+                hasher.update(&buf[..k]);
+            }
+        }
+        out.flush().ok();
+        drop(out);
+        let got = 十六进制(&hasher.finish());
+        if !got.eq_ignore_ascii_case(规格.整体sha) {
+            // 数据可疑：清空全部片（不能信任任何一片），下次从头来
+            let _ = std::fs::remove_file(&临时);
+            let _ = std::fs::remove_dir_all(&目录);
+            return Err(format!("拼接后 SHA256 不符：got {got}"));
+        }
     }
 
     if 目标.exists() {
@@ -1184,6 +1251,81 @@ pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进�
         cb(总, 总);
     }
     清缓存();
+    Ok(())
+}
+
+/// 把多个分片文件按序伪装成一个连续 `Read`（压缩片的「拼接 + 解压」免落中间文件）。
+struct 链读 {
+    文件们: std::vec::IntoIter<std::fs::File>,
+    当前: Option<std::fs::File>,
+}
+
+impl 链读 {
+    fn 打开(目录: &Path, 片数: usize) -> std::io::Result<Self> {
+        let mut v = Vec::with_capacity(片数);
+        for i in 0..片数 {
+            v.push(std::fs::File::open(目录.join(format!("p{i:02}.tmp")))?);
+        }
+        Ok(Self {
+            文件们: v.into_iter(),
+            当前: None,
+        })
+    }
+}
+
+impl Read for 链读 {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if self.当前.is_none() {
+                match self.文件们.next() {
+                    Some(f) => self.当前 = Some(f),
+                    None => return Ok(0),
+                }
+            }
+            let k = self.当前.as_mut().expect("刚补上").read(buf)?;
+            if k == 0 {
+                self.当前 = None; // 本片读完，换下一片
+                continue;
+            }
+            return Ok(k);
+        }
+    }
+}
+
+/// 流式 gzip 解压到 `目标`，同时对**解压后字节**做 SHA256 并与 `预期sha` 比对。
+///
+/// 失败时删除半成品 `目标`（调用方负责分片缓存 / 源文件的取舍）。
+fn 解压并校验<R: Read>(源: R, 目标: &Path, 预期sha: &str) -> Result<(), String> {
+    let mut 解压 = flate2::read::MultiGzDecoder::new(源);
+    let mut out = std::fs::File::create(目标).map_err(|e| format!("建解压文件失败：{e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 262144];
+    loop {
+        let k = match 解压.read(&mut buf) {
+            Ok(k) => k,
+            Err(e) => {
+                drop(out);
+                let _ = std::fs::remove_file(目标);
+                return Err(format!("解压失败：{e}"));
+            }
+        };
+        if k == 0 {
+            break;
+        }
+        if let Err(e) = out.write_all(&buf[..k]) {
+            drop(out);
+            let _ = std::fs::remove_file(目标);
+            return Err(format!("写解压文件：{e}"));
+        }
+        hasher.update(&buf[..k]);
+    }
+    out.flush().ok();
+    drop(out);
+    let got = 十六进制(&hasher.finish());
+    if !got.eq_ignore_ascii_case(预期sha) {
+        let _ = std::fs::remove_file(目标);
+        return Err(format!("解压后 SHA256 不符：got {got}"));
+    }
     Ok(())
 }
 
@@ -1585,6 +1727,8 @@ mod tests {
     ///
     /// 这条断言的价值在于：三个常量（分片大小/末片大小/整体大小）之间是
     /// **算术关系**，手工维护极易改一个忘一个。
+    /// 2026-10-18 起分片 = 整包 gzip 压缩流切半（省流量），因此
+    /// 「分片总大小」是**压缩后**口径，不再等于 87,638,016（那是解压后大小）。
     #[test]
     fn 分片常量自洽() {
         assert_eq!(
@@ -1592,33 +1736,138 @@ mod tests {
             分片总大小,
             "分片大小×(分片数−1) + 末片大小 必须等于 分片总大小"
         );
-        assert_eq!(
-            分片总大小, 权威文件大小,
-            "分片总大小必须等于 cat-ffmpeg/ffmpeg.exe 的实测大小"
+        assert!(
+            分片总大小 < 权威文件大小,
+            "压缩分片总长必须小于原始大小（整包 gzip；15,554,206+15,554,207=31,108,413 < 87,638,016）"
         );
         assert!(
-            分片大小 == 末片大小,
-            "两片等大（2026-10-17 深夜：10 片 → 2 片，87,638,016 ÷ 2 = 43,819,008）"
+            末片大小.abs_diff(分片大小) <= 1,
+            "两片是同一 gz 流切半，长度差 ≤1（15,554,206 / 15,554,207）"
         );
     }
 
-    /// ★ mui 分片常量必须自洽 —— 23,555,584 = 2 × 11,777,792（整除）。
+    /// ★ mui 分片常量必须自洽 —— 整包 gzip 6,960,730 = 2 × 3,480,365（整除）。
     ///
     /// 与「分片常量自洽」同理：片表是算术关系，手工维护极易改一个忘一个；
-    /// mui 每片**一样大**（不像原版末片差 4 字节），断言直接乘。
+    /// 且「2 片拼接」与「单文件兜底 .gz」是**同一份字节**，大小必须相等。
     #[test]
     fn mui分片常量自洽() {
         assert_eq!(
             MUI分片大小 * MUI分片数 as u64,
-            MUI大小,
-            "MUI 分片大小 × 片数 必须等于 MUI大小（否则整体 SHA 必失败）"
+            MUI_GZ大小,
+            "MUI 分片大小 × 片数 必须等于单文件兜底 .gz 的大小（同一份字节）"
         );
-        // v5（2026-10-17「补齐能力」）：23,555,584 = 2 × 11,777,792（min2 + 导出滤镜 + mp4 + libx264）
+        assert!(
+            MUI_GZ大小 < MUI大小,
+            "压缩后必须更小（2026-10-18：6,960,730 < 23,555,584）"
+        );
+        // v5（2026-10-17「补齐能力」）：23,555,584 = min2 + 导出滤镜 + mp4 + libx264
         assert_eq!(
             MUI大小, 23_555_584,
             "MUI大小必须等于 dist 里定稿的 ffmpeg_mui.exe 实测大小"
         );
         assert_eq!(MUI_SHA256.len(), 64, "SHA256 应为 64 hex");
+        assert_eq!(MUI_GZ_SHA256.len(), 64, "GZ SHA256 应为 64 hex");
+    }
+
+    /// 链读：多片按序拼接成一个连续流（片间无缝、片内分段读也对）
+    #[test]
+    fn 链读_顺序拼接() {
+        let 目录 = std::env::temp_dir().join("zt_链读_测试");
+        let _ = std::fs::remove_dir_all(&目录);
+        std::fs::create_dir_all(&目录).unwrap();
+        std::fs::write(目录.join("p00.tmp"), b"hello ").unwrap();
+        std::fs::write(目录.join("p01.tmp"), b"world").unwrap();
+        std::fs::write(目录.join("p02.tmp"), b"!").unwrap();
+        let mut 读 = 链读::打开(&目录, 3).unwrap();
+        let mut 出 = Vec::new();
+        let mut buf = [0u8; 4]; // 故意小于片长：验证跨片续读
+        loop {
+            let k = 读.read(&mut buf).unwrap();
+            if k == 0 {
+                break;
+            }
+            出.extend_from_slice(&buf[..k]);
+        }
+        assert_eq!(出, b"hello world!");
+        let _ = std::fs::remove_dir_all(&目录);
+    }
+
+    /// 解压并校验：gzip 往返 + SHA 不符必须报错且删半成品
+    #[test]
+    fn 解压并校验_往返与拒错() {
+        use flate2::write::GzEncoder;
+        use std::io::Write as _;
+        let 原始 = b"zanting-miao gzip roundtrip 1234567890".repeat(100);
+        let mut 编码 = GzEncoder::new(Vec::new(), flate2::Compression::new(9));
+        编码.write_all(&原始).unwrap();
+        let gz = 编码.finish().unwrap();
+        let 目录 = std::env::temp_dir().join("zt_解压_测试");
+        let _ = std::fs::remove_dir_all(&目录);
+        std::fs::create_dir_all(&目录).unwrap();
+        let 出 = 目录.join("out.bin");
+
+        // 正确 SHA → 通过、字节一致
+        let mut h = Sha256::new();
+        h.update(&原始);
+        let 好sha = 十六进制(&h.finish());
+        解压并校验(std::io::Cursor::new(&gz), &出, &好sha).unwrap();
+        assert_eq!(std::fs::read(&出).unwrap(), 原始);
+
+        // SHA 不符 → 报错 + 半成品删除
+        let 坏sha = "0".repeat(64);
+        assert!(解压并校验(std::io::Cursor::new(&gz), &出, &坏sha).is_err());
+        assert!(!出.exists(), "失败后不应留下半成品");
+
+        // 非 gzip 垃圾 → 报错
+        assert!(解压并校验(std::io::Cursor::new(b"not gzip".to_vec()), &出, &好sha).is_err());
+        assert!(!出.exists());
+        let _ = std::fs::remove_dir_all(&目录);
+    }
+
+    /// 真包抽查（手动跑：`cargo test --release -- --ignored 真包`）：
+    /// 用真实重切产物验证「Python gzip 产出 ↔ flate2 解码」跨工具互通。
+    /// 本机专用（依赖 D:\work staging）；文件不在则跳过。
+    #[test]
+    #[ignore]
+    fn 真包_压缩件可解且校验通过() {
+        use crate::engine::dlss;
+        let 基 = std::path::PathBuf::from(r"D:\work\dlss_exp\cloud_dlss_upload");
+        let 单 = 基.join("ffmpeg_mui/ffmpeg_mui.exe.gz");
+        if !单.is_file() {
+            return; // 陌生机器：跳过
+        }
+        let 临时 = std::env::temp_dir().join("zt_真包_抽查.bin");
+
+        // ① 单文件兜底 .gz
+        let f = std::fs::File::open(&单).unwrap();
+        解压并校验(f, &临时, MUI_SHA256).unwrap();
+        assert_eq!(std::fs::metadata(&临时).unwrap().len(), MUI大小);
+        let _ = std::fs::remove_file(&临时);
+
+        // ② 分片拼接版：ffmpeg 原版 + mui + dlss + dllsg
+        let 组: [(&str, &str, &str, u64); 4] = [
+            ("ffmpeg/parts", "ffmpeg", 整体SHA256, 权威文件大小),
+            ("ffmpeg_mui/parts", "ffmpeg_mui", MUI_SHA256, MUI大小),
+            ("dlss/parts", "nvngx_dlss", dlss::DLSS_SHA256, dlss::DLSS大小),
+            ("dlss/parts", "nvngx_dlssg", dlss::DLSSG_SHA256, dlss::DLSSG大小),
+        ];
+        for (目录, 词干, sha, 大小) in 组 {
+            let d = 基.join(目录);
+            let p0 = d.join(format!("{词干}.part00.gz"));
+            if !p0.is_file() {
+                continue;
+            }
+            let mut 流: Vec<u8> = std::fs::read(&p0).unwrap();
+            流.extend_from_slice(&std::fs::read(d.join(format!("{词干}.part01.gz"))).unwrap());
+            解压并校验(std::io::Cursor::new(流), &临时, sha).unwrap();
+            assert_eq!(
+                std::fs::metadata(&临时).unwrap().len(),
+                大小,
+                "{词干} 解压后大小不符"
+            );
+            let _ = std::fs::remove_file(&临时);
+        }
     }
 
     /// ★ 合并键值行：替换已有 / 追加新键 / 重复行合并 / 前缀不误伤 / 注释保留。

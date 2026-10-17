@@ -616,34 +616,36 @@ pub fn 扫描本机引擎(名: &str) -> Vec<(std::path::PathBuf, Option<(u16, u1
 // 云端分发版 = **310.6.0**（与游戏分发版同版、比 SDK 310.5.3 更新；均为实测可 eval、无水印。
 // 驱动自带 310.2.1 旧版会被拒——版本是钥匙）。上传材料：
 // `D://work//dlss_exp//cloud_dlss_upload//`（切分脚本同目录；上传到云托管 `dlss/` 路径）。
-// dlssg（7.2MB）走单文件直链；dlss（56MB）走 8 片分片（片级断点续传）。
+// 2026-10-18 起两组都走**整包 gzip 切半的压缩分片**（省 ~48% 流量），服务器不放原始文件。
 
 /// nvngx_dlssg.dll 直链源（**已退役**：2026-10-17 深夜起服务器只放分片，
-/// 改走 `dlss/parts/nvngx_dlssg.partNN` 两片；常量留档）
+/// 改走 `dlss/parts/nvngx_dlssg.partNN.gz` 两片；常量留档）
 pub const DLSSG直链源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/nvngx_dlssg.dll";
 pub const DLSSG大小: u64 = 7_499_376;
 pub const DLSSG_SHA256: &str =
     "17e00fc66d32f348fa16d387d635ac1b994aa7317b3e6d968867d1ee77af3564";
 
-/// nvngx_dlss.dll 分片（2 片整除：2 × 29,415,224 = 58,830,448）
+/// nvngx_dlss.dll（解压后 58,830,448 = 310.6.0 引擎；分片 = 整包 gzip 切半）
 pub const DLSS大小: u64 = 58_830_448;
 pub const DLSS分片数: usize = 2;
-pub const DLSS分片大小: u64 = 29_415_224;
-/// nvngx_dlssg.dll 分片（2 片整除：2 × 3,749,688 = 7,499,376；2026-10-17 深夜：
-/// 服务器不放原始文件——dllsg 的直链改分片）
+/// 压缩片 00（整包 gzip 前半，15,407,311）
+pub const DLSS分片大小: u64 = 15_407_311;
+/// 压缩片 01（后半；奇数长度切半会差 1 字节，正常）
+pub const DLSS末片大小: u64 = 15_407_312;
+/// nvngx_dlssg.dll（解压后 7,499,376；分片 = 整包 gzip 切半，偶数长度两片等大）
 pub const DLSSG分片数: usize = 2;
-pub const DLSSG分片大小: u64 = 3_749_688;
+pub const DLSSG分片大小: u64 = 1_855_924;
 pub const DLSS_SHA256: &str =
     "2173e05733fde21c7ae77c7573d1d5b60d651e659f71708807a680afe2829e4d";
-/// 分片源基址（每片 URL = 基址 + `nvngx_dlss.partNN`）
+/// 分片源基址（每片 URL = 基址 + `nvngx_dlss.partNN.gz`）
 pub const DLSS分片源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/parts/";
 
 /// 下载一份引擎到收纳目录（阻塞式；请在后台线程里调用）。
 ///
-/// * `nvngx_dlssg.dll` → 2 片分片下载（2026-10-17 深夜：不再走直链）
-/// * `nvngx_dlss.dll`  → 2 片分片下载（片级断点续传）
+/// * `nvngx_dlssg.dll` → 2 片压缩分片（整包 gzip）
+/// * `nvngx_dlss.dll`  → 2 片压缩分片（片级断点续传；2026-10-18 起均压缩）
 ///
 /// 完成后自动就位（目标 = 收纳目录），无需再调「确保」。
 pub fn 下载引擎(
@@ -654,33 +656,37 @@ pub fn 下载引擎(
     match 名 {
         帧生成引擎名 => {
             // 2026-10-17 深夜：与 dlss 同规——服务器只放分片（不放原始文件）
-            debug_assert_eq!(
-                DLSSG分片大小 * DLSSG分片数 as u64,
-                DLSSG大小,
-                "dllsg 分片规格与总大小不一致"
+            debug_assert!(
+                (DLSSG分片数 as u64) * DLSSG分片大小 < DLSSG大小,
+                "压缩分片总长应小于原始大小（整包 gzip）"
             );
             let 规 = crate::engine::ffmpeg_setup::分片规格 {
                 片们: vec![DLSSG分片大小; DLSSG分片数],
                 源基址: &[DLSS分片源],
                 前缀: "nvngx_dlssg.part",
+                后缀: ".gz",
                 整体sha: DLSSG_SHA256,
                 缓存名: ".zt-dlssg-parts",
+                压缩: true,
             };
             crate::engine::ffmpeg_setup::分片下载核心(&目标, &规, 报进度)?;
         }
         DLAA引擎名 => {
             // 分片常量自洽（防「改一半」；测试 `dlss下载常量自洽` 同覆盖）
-            debug_assert_eq!(
-                DLSS分片大小 * DLSS分片数 as u64,
-                DLSS大小,
-                "分片规格与总大小不一致"
+            debug_assert!(
+                DLSS分片大小 + DLSS末片大小 < DLSS大小,
+                "压缩分片总长应小于原始大小（整包 gzip）"
             );
+            let mut 片们 = vec![DLSS分片大小; DLSS分片数 - 1];
+            片们.push(DLSS末片大小);
             let 规 = crate::engine::ffmpeg_setup::分片规格 {
-                片们: vec![DLSS分片大小; DLSS分片数],
+                片们,
                 源基址: &[DLSS分片源],
                 前缀: "nvngx_dlss.part",
+                后缀: ".gz",
                 整体sha: DLSS_SHA256,
                 缓存名: ".zt-dlss-parts",
+                压缩: true,
             };
             crate::engine::ffmpeg_setup::分片下载核心(&目标, &规, 报进度)?;
         }
@@ -770,19 +776,22 @@ mod tests {
         }
     }
 
-    /// 下载常量自洽：分片整除、总大小一致、SHA 格式正确（防「改一半」回归）
+    /// 下载常量自洽：压缩分片算术关系、原始大小锚点、SHA 格式（防「改一半」回归）
     #[test]
     fn dlss下载常量自洽() {
-        assert_eq!(
-            DLSS分片大小 * DLSS分片数 as u64,
-            DLSS大小,
-            "分片规格与总大小不整除"
-        );
         assert_eq!(DLSS分片数, 2);
-        assert_eq!(
-            DLSSG分片大小 * DLSSG分片数 as u64,
-            DLSSG大小,
-            "dllsg 分片规格与总大小不整除"
+        assert_eq!(DLSSG分片数, 2);
+        assert!(
+            DLSS分片大小 + DLSS末片大小 < DLSS大小,
+            "dlss 压缩分片总长应小于原始大小（15,407,311+15,407,312 < 58,830,448）"
+        );
+        assert!(
+            DLSS末片大小.abs_diff(DLSS分片大小) <= 1,
+            "dlss 两片是同一 gz 流切半，长度差 ≤1"
+        );
+        assert!(
+            (DLSSG分片数 as u64) * DLSSG分片大小 < DLSSG大小,
+            "dllsg 压缩分片总长应小于原始大小（2 × 1,855,924 < 7,499,376）"
         );
         assert_eq!(DLSSG大小, 7_499_376);
         assert_eq!(DLSS大小, 58_830_448);

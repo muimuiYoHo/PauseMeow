@@ -161,7 +161,7 @@ fn main() -> eframe::Result<()> {
     if args.iter().any(|a| a == "--ffget") {
         return run_ffget();
     }
-    // 无头下载 ffmpeg_mui（13MB；分片+断点续传，直链兜底）
+    // 无头下载 ffmpeg_mui（分片+断点续传，直链兜底）
     if args.iter().any(|a| a == "--ffget-mui") {
         return run_ffget_mui();
     }
@@ -1202,7 +1202,7 @@ fn run_ffget() -> eframe::Result<()> {
     Ok(())
 }
 
-/// 无头下载 ffmpeg_mui —— GPU 混合专用，13MB 单文件
+/// 无头下载 ffmpeg_mui —— GPU 混合专用，约 22MB 单文件
 fn run_ffget_mui() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
     let 目标 = F::mui目标路径();

@@ -1169,7 +1169,7 @@ impl App {
         self.mui下载 = Some((0, 0));
         engine::push_log(
             &self.shared,
-            "开始从云端下载 ffmpeg_mui（约 13MB）……",
+            "开始从云端下载 ffmpeg_mui（约 22MB）……",
         );
         let (tx, rx) = std::sync::mpsc::channel::<T::MUI下载消息>();
         std::thread::spawn(move || {
@@ -2428,7 +2428,7 @@ impl App {
                     //
                     // 实测（通用-1，3C+1G）8.9s / 3182 帧/秒（比纯 CPU 快 ~0.9s），
                     // 输出逐字节等价（B59 全片 md5）。依赖：段版可用 + ffmpeg_mui。
-                    // 缺 ffmpeg 时**不置灰**：点「开」= 从云端下载（13MB 单文件，完成自动开）。
+                    // 缺 ffmpeg 时**不置灰**：点「开」= 从云端下载（约 22MB 单文件，完成自动开）。
                     {
                         let 硬卡因 = 段版可用(self.use_hud, self.工作池, self.冻结解码 == 0);
                         let 缺ffmpeg = self.ffmpeg_mui.is_none();
@@ -2436,14 +2436,12 @@ impl App {
                         let 浮层 = if let Some(因) = 硬卡因 {
                             format!("【当前不可用】{因}\n\n{}", T::说明_GPU混合)
                         } else if let Some((已, 总)) = self.mui下载 {
-                            format!(
-                                "正在从云端下载 ffmpeg_mui：{:.1} / {:.1} MB……",
-                                已 as f64 / 1048576.0,
-                                总 as f64 / 1048576.0
-                            )
+                            // 传输量是**压缩后**的，与「约 22MB（解压后）」对不上口径 —— 用百分比
+                            let 百分比 = if 总 > 0 { (已 * 100 / 总).min(100) } else { 0 };
+                            format!("正在从云端下载 ffmpeg_mui：{百分比}%……")
                         } else if 缺ffmpeg {
                             format!(
-                                "{}\n\n· 尚缺 ffmpeg_mui —— 点「开」从云端下载（约 13MB，一次就好）",
+                                "{}\n\n· 尚缺 ffmpeg_mui —— 点「开」从云端下载（约 22MB，一次就好）",
                                 T::说明_GPU混合
                             )
                         } else {

@@ -1555,7 +1555,7 @@ pub const 说明_GPU混合: &str = "\
 把一段扫描交给显卡（NVDEC 解码 + canvasgrab 单下载链）：~970 帧/秒且不挑内容
 
 · 前提：ffmpeg_mui（自编译 GPU 版，含 canvasgrab 滤镜）——
-  没装时点「开」会自动从云端下载（约 13MB，放进「喵干活的依赖」文件夹）
+  没装时点「开」会自动从云端下载（约 22MB，放进「喵干活的依赖」文件夹）
   （高级：也可自己把 ffmpeg_mui.exe 放进去，或 ini 里用 ffmpeg_mui_path=… 指定）
 · 实测（3 段 CPU + 1 段 GPU）：8.9 秒 / 3182 帧/秒 —— 比纯 CPU 快约 0.9 秒
 · 混合时全链自动统一：禁「跳过去块滤波」+ 精度语义对齐（跨段像素基线一致）
@@ -1566,7 +1566,7 @@ pub const 说明_GPU混合: &str = "\
 
 /// GPU 混合被禁：未找到 ffmpeg_mui
 pub const GPU混合_禁用于_无ffmpeg: &str =
-    "未找到 ffmpeg_mui —— 打开「GPU 混合」会自动从云端下载（约 13MB）";
+    "未找到 ffmpeg_mui —— 打开「GPU 混合」会自动从云端下载（约 22MB）";
 
 /// 「GPU 段位置」行
 pub const 参数_GPU段位置行: &str = "GPU 段位置";
@@ -1586,7 +1586,7 @@ pub const GPU段位置_禁用于_混合关: &str = "先开启「GPU 混合」—
 /// 「自动补下载」行（2026-10-15）—— ffmpeg_mui 缺失时自动补齐（预留机制，默认关）
 pub const 参数_自动补下载行: &str = "自动补下载";
 pub const 说明_自动补下载: &str = "\
-缺 ffmpeg_mui 时自动从云端补下载（约 13MB）
+缺 ffmpeg_mui 时自动从云端补下载（约 22MB）
 
 · 默认关 —— **首次下载必须手动同意**（点「开」触发），本喵不会背着你下大文件
 · 开启后：若此前启用过 GPU 混合、但 ffmpeg_mui 缺失（新机器 / 文件被清理），
