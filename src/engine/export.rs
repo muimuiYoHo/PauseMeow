@@ -1007,19 +1007,39 @@ fn dlss编码参数(编名: &str, 线程: usize) -> Vec<String> {
     v
 }
 
-/// 输入侧的硬解参数。**只在「CUDA 档」且编码实际落在 NVENC 上时**给。
+/// 输入侧的硬解参数（**零拷贝链**）。**只在「CUDA 档」且编码实际落在 NVENC 上时**给。
 ///
 /// （2026-10-16：原「CUDA 硬解」开关退役 —— 硬解 = CUDA 档的一部分。）
+/// （2026-10-17：升级零拷贝 —— 视频全部改吃显存帧，见下。）
 ///
-/// 为什么要求显卡编码：滤镜链里有 `scale/format=gray` 两步**软件**滤镜，
-/// 帧无论如何都要回内存。若解码在显卡、编码在 CPU，等于凭空多一次显存往返 ——
-/// 白慢。所以要硬解就两端一起硬。
+/// ## 2026-10-17 零拷贝升级（CUDA 档 52.6s → 30.6s，-42%）
+///
+/// 原实现只给 `-hwaccel cuda`（**隐式下载模式**）：NVDEC 解出的帧被下载回内存，
+/// 软件滤镜链（trim/setpts/fps/concat）处理完再上传给 nvenc —— **每帧 2 次
+/// PCIe 往返**。这是 ffmpeg 官方文档明示的 hybrid graph 行为（社区：「failure
+/// mode is invisible」），不是库缺陷、是用法。本机实测这层税 ≈ 17s（全片规模）。
+///
+/// 零拷贝姿势（NVIDIA 官方推荐）：加 `-hwaccel_output_format cuda` 让帧留在
+/// 显存，滤镜链与 nvenc 全程吃显存帧。**2026-10-17 实测验证**：
+/// * 导出链的滤镜全是**时间域滤镜**（trim/setpts/fps/concat）——均可保显存帧、
+///   不触发下载（G1/G2/G3 实验：小片 + 全片全跑通）；
+/// * 分段实测：零拷贝链 **30.6s** vs 下载模式 52.6s vs 软解链 35.3s —— **全场最快**；
+/// * NVDEC 与软解 bit-exact（分析链早已逐位验证）。
+///
+/// （旧注释说「滤镜链有 scale/format=gray 软件滤镜」——那是分析链（GPU 混合）
+///  的语境，属于 Python 版复制来的错误知识；导出链滤镜是时间域滤镜，零拷贝完全兼容。）
+///
+/// 兜底：零拷贝若在个别环境/素材上失败（旧驱动 / 未来 10bit 降位路径等），
+/// [`导出一块`] 会自动撤掉 `-hwaccel_output_format`、按下载模式**重试一次**
+/// （生产语义不变，只损失速度）。
 fn 输入硬解参数(开: bool) -> Vec<String> {
     if 开 {
-        // 注意：**不给** `-hwaccel_output_format cuda`。
-        // 我们后面要 scale/format=gray（软件滤镜），帧留在显存里反而多一次
-        // 下载。Python 版 `_hwaccel_input_args` 的 nv_hwdec_swscale 变体同理。
-        vec!["-hwaccel".to_owned(), "cuda".to_owned()]
+        vec![
+            "-hwaccel".to_owned(),
+            "cuda".to_owned(),
+            "-hwaccel_output_format".to_owned(),
+            "cuda".to_owned(),
+        ]
     } else {
         Vec::new()
     }
@@ -1169,6 +1189,7 @@ fn 切k段(区间: &[(usize, usize)], k: usize) -> Vec<Vec<(usize, usize)>> {
 /// 音频不在这里落地（进 `anullsink`），因为音频统一在编码完成后单独走
 /// 「复制流」剪接再混流（见 `剪音频` / `混流`）。这样音频一次都不会被重压，
 /// 而且多块拼接时也不会出现「只有最后一块有音频」的问题。
+#[allow(clippy::too_many_arguments)]
 fn 导出一块(
     sh: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
@@ -1179,6 +1200,7 @@ fn 导出一块(
     编名: &str,
     槽: Option<usize>,
     线程: usize,
+    源8bit: bool,
 ) -> Result<(), String> {
     // **这一遍只出画面**：滤镜图里根本不画音频分支（`a=0`）。
     // 音频统一等编码结束后单独走「复制流」剪接再混流（见 `剪音频` / `混流`）。
@@ -1194,9 +1216,12 @@ fn 导出一块(
         .map_err(|e| format!("写滤镜脚本失败：{e}"))?;
 
     // ── 输入侧：只有主输入一路 ──
-    // 硬解只看两件事：用户选了 CUDA 档 + 编码**实际**落在 NVENC 上（回退成软编
-    // 时自动撤掉，不再产生「硬解 + 软编」的白往返）。
-    let mut a: Vec<String> = 输入硬解参数(参.硬件().要硬解() && 编名.ends_with("_nvenc"));
+    // 零拷贝链条件（2026-10-17）三件事：用户选了 CUDA 档 + 编码**实际**落在 NVENC
+    // 上（回退成软编时自动撤掉，不产生「硬解 + 软编」的白往返）+ **源为 8bit**。
+    // 10bit 源的「静默降 8」依赖 `-pix_fmt yuv420p`（CPU 侧显式转换），与零拷贝
+    // 互斥 —— 位深 >8 时不启用零拷贝（走下载模式，保旧行为）。
+    let 零拷贝 = 参.硬件().要硬解() && 编名.ends_with("_nvenc") && 源8bit;
+    let mut a: Vec<String> = 输入硬解参数(零拷贝);
     a.push("-i".to_owned());
     a.push(参.视频.clone());
 
@@ -1211,6 +1236,16 @@ fn 导出一块(
         "[outv]".to_owned(),
     ]);
     a.extend(编码参数(编名, 线程));
+    if 零拷贝 {
+        // `-pix_fmt yuv420p` 与零拷贝互斥（2026-10-17 实锤：它让 ffmpeg 在编码前
+        // 插 `auto_scale`，显存帧→CPU yuv420p 是非法转换，报 `Impossible to
+        // convert between the formats supported by the filter 'Parsed_concat_9'
+        // and the filter 'auto_scale_0'`）——移除之。nvenc 显存帧输出天然
+        // yuv420p（实测 `h264 (Main), yuv420p`），本参数对 8bit 源本就冗余。
+        if let Some(p) = a.iter().position(|x| x == "-pix_fmt") {
+            a.drain(p..=p + 1);
+        }
+    }
     // 视频遍一律 `-an`：音频稍后**单独**剪、单独混流（全链路 `-c:a copy`）。
     a.extend(["-an"].map(String::from));
     a.extend(["-progress", "pipe:1"].map(String::from));
@@ -1218,7 +1253,25 @@ fn 导出一块(
     a.push(输出.to_string_lossy().into_owned());
 
     let 总帧: usize = 块区间.iter().map(|(s, e)| e - s).sum();
-    跑_数帧_槽(ffmpeg, &a, sh, 总帧, 槽).map(|_| ())
+    match 跑_数帧_槽(ffmpeg, &a, sh, 总帧, 槽) {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            // ── 零拷贝兜底（2026-10-17）──
+            // 个别环境/素材上 `-hwaccel_output_format cuda` 可能失败（旧驱动等）——
+            // 自动撤掉该参数、按标准硬解（下载模式）重试一次：速度回落到旧档位，
+            // 但保证能出片（生产语义不变；8bit 源下无 `-pix_fmt` 不影响输出格式，
+            // nvenc 默认即 yuv420p）。
+            if a.iter().any(|x| x == "-hwaccel_output_format") {
+                push_log(sh, "⚠ 零拷贝链失败，自动回退标准硬解链重试".to_owned());
+                let mut a2 = a.clone();
+                if let Some(p) = a2.iter().position(|x| x == "-hwaccel_output_format") {
+                    a2.drain(p..=p + 1);
+                }
+                return 跑_数帧_槽(ffmpeg, &a2, sh, 总帧, 槽).map(|_| ());
+            }
+            Err(e)
+        }
+    }
 }
 
 // ══════════════════════════ DLSS：AI 超分链（2026-10-16）══════════════════════════
@@ -2371,6 +2424,8 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
     );
     let 组数 = 组们.len();
     let 并行 = 想并行 && 组数 > 1;
+    // 零拷贝适用性（2026-10-17）：8bit 源才能上零拷贝链（见 `导出一块` 头注）。
+    let 源8bit = 源.位深 <= 8;
     let mut 产物: Vec<PathBuf> = Vec::new();
 
     if 组数 == 1 {
@@ -2379,7 +2434,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
             gg.stage = crate::ui_text::阶段_导出编码块(1, 1);
         }
         let 脚本 = 目录.join(format!("{暂}.zf00.txt"));
-        let r = 导出一块(sh, ffmpeg, 参, &组们[0], &脚本, &无声, 实际名, None, 0);
+        let r = 导出一块(sh, ffmpeg, 参, &组们[0], &脚本, &无声, 实际名, None, 0, 源8bit);
         // 滤镜脚本是纯中间产物，**无论成败都立刻删**（不留在用户目录里）。
         let _ = std::fs::remove_file(&脚本);
         if let Err(e) = r {
@@ -2425,6 +2480,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
                         let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
                         let r = 导出一块(
                             sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, Some(i), 每路线程,
+                            源8bit,
                         );
                         if r.is_err() {
                             // 调试取证（2026-10-17）：失败时把滤镜脚本转存到收纳目录
@@ -2454,7 +2510,7 @@ pub fn 导出实跑(sh: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选项) -> 结�
                 }
                 let 脚本 = 目录.join(format!("{暂}.zf{i:02}.txt"));
                 let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
-                let r = 导出一块(sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, None, 0);
+                let r = 导出一块(sh, ffmpeg, 参, 组, &脚本, &目标, 实际名, None, 0, 源8bit);
                 let _ = std::fs::remove_file(&脚本);
                 if r.is_err() {
                     let _ = std::fs::remove_file(&目标);
@@ -3020,6 +3076,19 @@ mod tests {
         assert!(!DLSS.要硬解());
         // 前三档永远可用（不依赖任何外部组件）
         assert!(CPU.可用() && GPU.可用() && CUDA.可用());
+    }
+
+    /// 输入硬解参数 = **零拷贝链**（2026-10-17）：`-hwaccel cuda` +
+    /// `-hwaccel_output_format cuda`（帧留显存，滤镜/编码全程 GPU）。
+    /// 回归防线：这两个参数是全片 52.6s→30.6s 的关键，不许被「优化」回去。
+    #[test]
+    fn 硬解参数_零拷贝() {
+        assert_eq!(
+            输入硬解参数(true),
+            ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"],
+            "CUDA 档硬解参数必须是零拷贝形态"
+        );
+        assert!(输入硬解参数(false).is_empty(), "非硬解档不给参数");
     }
 
     /// DLSS 枚举表：超分倍数 / 插帧目标帧率

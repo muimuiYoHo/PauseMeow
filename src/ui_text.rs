@@ -955,8 +955,8 @@ pub fn 日志_编码器不可用(想用: &str, 退回: &str) -> String {
     format!("ffmpeg 不含 {想用}，退回 {退回}")
 }
 
-/// CUDA 档真的给了 `-hwaccel cuda` 时的留痕（同「必须留痕」哲学）。
-pub const 日志_输入硬解: &str = "输入侧硬解：-hwaccel cuda（CUDA 档）";
+/// CUDA 档真的给了零拷贝硬解时的留痕（同「必须留痕」哲学）。
+pub const 日志_输入硬解: &str = "输入侧硬解：NVDEC 零拷贝链（-hwaccel_output_format cuda）";
 
 /// 冻结分析硬件的落地结果 —— 选了谁、实际落在谁、为什么不是它。
 ///
