@@ -45,7 +45,8 @@ impl 面板 {
             面板::操作 => 300.0,
             // ⚠️ 时间面板 = 面板头 + 工具条 + 画布。画布高度的真源在
             //    `timeline.rs::画布高`，别在这里写死数字 —— 两边对不上会被压出
-            //    一条没用的竖向滚动条。水平滚动条是**浮**在画布底边上的，不占行高。
+            //    一条没用的竖向滚动条。画布底部自带 12px 常显滚动条带（含在
+            //    `画布高` 里），不额外占行（2026-10-17）。
             面板::时间 => 46.0 + crate::timeline::画布高,
         }
     }
@@ -54,8 +55,12 @@ impl 面板 {
     /// ⚠️ 这个值同时用于「本面板不低于它」和「本面板最多占到 · 可用 − 后续面板最小值之和」，
     /// 后者才是"新面板顶开旧面板"的实现：先来的面板不许把空间吃光。
     pub fn 最小尺寸(self, 位: 停靠位) -> f32 {
-        let _ = self;
-        if 位.是侧边() {
+        if self == 面板::时间 && !位.是侧边() {
+            // 时间轴画布是**固定高**（标尺 + 双序列 + 滚动条带）：面板比它矮就
+            // 会把底部的滚动条带切掉。2026-10-17 用户要求「自动扩大时间轴高度
+            // 让水平滚动条显示」——最小高 = 内容高，历史存过的小尺寸会被自动抬回。
+            46.0 + crate::timeline::画布高
+        } else if 位.是侧边() {
             190.0
         } else {
             110.0
@@ -253,6 +258,13 @@ pub struct App {
     吞吐: f32,
     /// 吞吐采样基准（上次 progress 与时刻）
     吞吐基准: (f32, std::time::Instant),
+    /// 预览播放的音频会话（rodio）——「预览时也播放声音」（2026-10-17）。
+    /// 播放头以它为主时钟（位置秒）；无音轨 / 起播失败 → None + 墙钟兜底。
+    播音: Option<engine::audio::播音>,
+    /// 墙钟兜底（无音频时用）：(起跑时刻, 起跑帧)
+    播放起跑: Option<(std::time::Instant, usize)>,
+    /// 播放中拖动定位的"追帧"：拖完静一瞬再重起音频（拖动中反复杀/起进程很伤）
+    音频追帧: Option<(usize, std::time::Instant)>,
     /// 当前打开的视频（供「重新分析」用）
     video: Option<String>,
     // ── 面板布局 ──
@@ -447,6 +459,9 @@ impl App {
             live: None,
             吞吐: 0.0,
             吞吐基准: (0.0, std::time::Instant::now()),
+            播音: None,
+            播放起跑: None,
+            音频追帧: None,
             video: None,
             停靠,
             顺序: 面板::全部.to_vec(),
@@ -773,6 +788,8 @@ impl App {
         // 按需取帧预览器：让预览跟着时间轴指针走（Drop 会自动结束旧线程）
         self.previewer = Some(engine::preview::Previewer::new(ff.clone(), path.to_string(), fps));
         self.video = Some(path.to_string());
+        // 换片先把播放停掉：旧片的音频会话/墙钟都要撤，别让声音跨片跑
+        self.设播放(false);
         engine::spawn_real(self.shared.clone(), path.to_string(), ff, fps, cfg);
         self.selftest.mark("后台线程 + 进度回传", "真实 ffmpeg 任务");
     }
@@ -2948,6 +2965,11 @@ impl App {
                     crate::theme::内部竖线(ui);
                     ui.weak(T::状态_帧s(self.吞吐));
                 }
+                // 播放中、音频还在等首块数据 → 明确提示"缓冲"（2026-10-17）
+                if self.playing && self.播音.as_ref().is_some_and(|b| !b.已起播()) {
+                    crate::theme::内部竖线(ui);
+                    ui.weak(T::状态_缓冲音频);
+                }
                 // ⚠️ 这里是 `horizontal` —— 要的是**竖**分隔，不是横线。
                 //    曾误用 `内部分隔线`（它用 `max_rect` 铺满整行 → 变成横贯状态栏的一条白线，
                 //    也就是"底部白线"的真凶）。凡是 horizontal 里分组，一律走 `内部竖线`。
@@ -2977,15 +2999,23 @@ impl App {
                 // 左端记位：进度条画在「左组」与「右组」之间（2026-10-17 用户要求：
                 // 进度条放底部信息栏中间、基本吃满剩余长度）。
                 let 左端x = ui.cursor().min.x;
+                // ⚠️ 播放头时间口径 = **素材真帧率**（旧版硬编码 60：30fps 素材
+                //    会显示成一半时间、还和悬停提示对不上——2026-10-17 修正），
+                //    精度到毫秒。
+                let 播fps = self
+                    .analysis
+                    .as_ref()
+                    .map(|a| if a.fps > 0.0 { a.fps } else { 60.0 })
+                    .unwrap_or(60.0);
                 // 右组：先占右侧（right_to_left 从右往左摆）
                 let 右区 = ui.with_layout(
                     egui::Layout::right_to_left(egui::Align::Center),
                     |ui| {
-                        let t = self.cur as f32 / 60.0;
+                        let t = self.cur as f32 / 播fps;
                         ui.label(T::状态_播放头(
                             (t as usize) / 60,
                             (t as usize) % 60,
-                            ((t.fract()) * 100.0) as usize,
+                            ((t.fract()) * 1000.0) as usize,
                         ));
                         crate::theme::内部竖线(ui);
                         ui.label(T::状态_帧率(self.selftest.fps));
@@ -3028,7 +3058,8 @@ impl App {
                 }
                 let play_txt = if self.playing { "⏸" } else { "▶" };
                 if ui.button(play_txt).on_hover_text(T::时间轴_播放暂停).clicked() {
-                    self.playing = !self.playing;
+                    let 播 = !self.playing;
+                    self.设播放(播);
                 }
                 if ui.button("▶|").on_hover_text(T::时间轴_下一帧).clicked() {
                     if let Some(a) = &self.analysis {
@@ -3090,6 +3121,10 @@ impl App {
             }
             if let Some(f) = act.seek {
                 self.cur = f;
+                // 播放中定位 → 音频先"追帧"（拖完静一瞬再重起，见 播放步进）
+                if self.playing {
+                    self.音频追帧 = Some((f, std::time::Instant::now()));
+                }
                 self.selftest.mark("播放头拖动定位", "");
                 self.selftest.mark("滚轮缩放", "以鼠标位置为锚点");
             }
@@ -3564,7 +3599,8 @@ impl App {
             self.show_picker = true;
         }
         if space {
-            self.playing = !self.playing;
+            let 播 = !self.playing;
+            self.设播放(播);
         }
         if left || right || home || end || space || ctrl_o {
             self.selftest.mark("快捷键", "空格/←/→/Home/End/Ctrl+O");
@@ -3592,14 +3628,126 @@ impl App {
             跟随 = true;
         }
         if self.playing {
-            let dt = ctx.input(|i| i.stable_dt);
-            let step = (dt * 60.0).max(1.0) as usize;
-            self.cur = (self.cur + step) % n;
+            // 播放推进：音频时钟优先、墙钟兜底（见 `播放步进`）——1:1 实速，
+            // 任意刷新率都不跳帧（旧版 `dt*60` 在 30fps 素材上是 2× 速）
+            self.播放步进();
             跟随 = true;
             ctx.request_repaint();
         }
         if 跟随 {
             timeline::reveal(&mut self.timeline, self.cur);
+        }
+    }
+
+    // ═══════════════ 预览播放：声音 + 主时钟 ═══════════════
+    //
+    // 「预览时也播放声音」（2026-10-17 用户要求）。播放头**以音频位置为准**
+    // （rodio `get_pos`）——音频卡了画面等它、播完画面到头，不累积漂移；
+    // 视频没音轨 / 起播失败 → 回退墙钟（绝对时刻推算，任何刷新率下 1:1 实速，
+    // 不像旧版 `dt*60` 在 30fps 素材上跑 2 倍速还跳帧）。
+
+    /// 统一开关播放（▶ 按钮与空格都走这里）。
+    fn 设播放(&mut self, 播: bool) {
+        self.playing = 播;
+        if 播 {
+            self.音频追帧 = None;
+            self.起播音(self.cur);
+        } else {
+            self.播音 = None; // Drop：杀 ffmpeg + 停声
+            self.播放起跑 = None;
+            self.音频追帧 = None;
+        }
+    }
+
+    /// 起一个「从 起帧 开始」的音频会话；无音轨 / 失败 → 墙钟兜底（绝不静默卡住）。
+    fn 起播音(&mut self, 起帧: usize) {
+        self.播音 = None;
+        self.播放起跑 = None;
+        let (有音频, fps) = match self.analysis.as_ref() {
+            Some(a) => (!a.响度.is_empty(), if a.fps > 0.0 { a.fps } else { 30.0 }),
+            None => (false, 30.0),
+        };
+        let Some(视频) = self.video.clone() else {
+            self.播放起跑 = Some((std::time::Instant::now(), 起帧));
+            return;
+        };
+        if !有音频 {
+            // 分析里响度表空 = 没音轨 → 直接墙钟
+            self.播放起跑 = Some((std::time::Instant::now(), 起帧));
+            return;
+        }
+        let ff = self.ff.clone().or_else(|| engine::decode::resolve_ffmpeg(""));
+        let Some(ff) = ff else {
+            self.播放起跑 = Some((std::time::Instant::now(), 起帧));
+            return;
+        };
+        match engine::audio::播音::起(&ff, &视频, fps, 起帧) {
+            Ok(b) => self.播音 = Some(b),
+            Err(e) => {
+                engine::push_log(&self.shared, crate::ui_text::日志_音频降级(&e));
+                self.播放起跑 = Some((std::time::Instant::now(), 起帧));
+            }
+        }
+    }
+
+    /// 播放推进（hotkeys 每帧调）：音频优先、墙钟兜底；播到头循环回 0。
+    fn 播放步进(&mut self) {
+        let Some(a) = self.analysis.as_ref() else {
+            self.playing = false;
+            return;
+        };
+        let fps = if a.fps > 0.0 { a.fps } else { 60.0 };
+        let n = a.frames.max(1);
+        // 拖动定位后的"追帧"：静 250ms 再重起音频（拖动中别反复杀/起进程）
+        if let Some((f, ts)) = self.音频追帧 {
+            if ts.elapsed() < std::time::Duration::from_millis(250) {
+                return; // 还在拖：画面跟手，音频先冻着
+            }
+            self.音频追帧 = None;
+            self.起播音(f);
+            return;
+        }
+        // 推一把音频会话（首块数据到了才开设备/起播，避免先播"假静音"）
+        let mut 错: Option<String> = None;
+        if let Some(bo) = self.播音.as_mut() {
+            if let Err(e) = bo.步进() {
+                错 = Some(e);
+            }
+        }
+        if let Some(e) = 错 {
+            engine::push_log(&self.shared, crate::ui_text::日志_音频降级(&e));
+            self.播音 = None;
+            self.播放起跑 = Some((std::time::Instant::now(), self.cur));
+        }
+        let mut 新: Option<usize> = None;
+        let mut 回环 = false;
+        if let Some(bo) = self.播音.as_ref() {
+            if bo.已起播() {
+                // ⚠️ 音频还没起播（等首块）时什么都不动：画面停在原地"缓冲"
+                let 目 = bo.起帧 + (bo.位置秒() * fps as f64) as usize;
+                if bo.播完() || 目 >= n {
+                    回环 = true;
+                } else {
+                    新 = Some(目);
+                }
+            }
+        } else if let Some((t0, 起帧)) = self.播放起跑 {
+            let 目 = 起帧 + (t0.elapsed().as_secs_f64() * fps as f64) as usize;
+            if 目 >= n {
+                回环 = true;
+            } else {
+                新 = Some(目);
+            }
+        } else {
+            // 兜底：既没音频也没起跑基准——就地建立墙钟
+            self.播放起跑 = Some((std::time::Instant::now(), self.cur));
+        }
+        if let Some(f) = 新 {
+            self.cur = f;
+        }
+        if 回环 {
+            self.cur = 0;
+            self.起播音(0);
         }
     }
 

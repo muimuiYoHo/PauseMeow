@@ -16,6 +16,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 # NCC 的 SIMD 加速（AVX2）。纯 Rust 实现、无 unsafe、无 C 依赖，
 # 且**运行时按 CPU 特性分发**（不支持 AVX2 的机器自动走标量）。
 wide = { version = "0.7", default-features = false, features = ["std"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 
 [profile.release]
 opt-level = 3

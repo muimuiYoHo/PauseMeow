@@ -11,6 +11,7 @@
 //! 为什么要两遍：帧差需要整幅缩略图，图标匹配需要**原生分辨率**（模板最宽 104px，
 //! 缩到 1/4.8 就只有 21px，根本认不出）。两遍各解码一次，31 分钟素材约 90 秒。
 
+pub mod audio;
 pub mod classify;
 pub mod decode;
 pub mod dlss;
@@ -759,10 +760,18 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let t0 = Instant::now();
         let total = decode::probe_frames(&ffmpeg, &video);
         if let Some(n) = total {
-            push_log(&sh, crate::ui_text::日志_视频帧数(n));
+            // 探测耗时写进日志（用户反馈「探测视频好慢」——先让这一步可度量）
+            push_log(
+                &sh,
+                crate::ui_text::日志_视频帧数(n, t0.elapsed().as_secs_f64() * 1000.0),
+            );
         }
         if let Ok(mut g) = sh.lock() {
             g.总帧 = total.unwrap_or(0); // 状态栏「帧/s」换算用
+            // 探测完成 → 进入准备（硬件解析 / 模板加载）。
+            // ⚠️ 从前这里到重活开始之间不切阶段：界面一直挂着「探测视频」，
+            //    用户看到的"探测视频好慢"其实是整段分析（2026-10-17 反馈）。
+            g.stage = crate::ui_text::阶段_准备分析.into();
         }
 
         // ── 冻结分析硬件：把两个档位翻成 ffmpeg 的输入参数与滤镜 ──
@@ -945,6 +954,11 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                     "总帧数未知（探测失败）"
                 };
                 push_log(&sh, crate::ui_text::日志_段版未启用(cfg.分片段数, 因));
+            }
+
+            // 重活开始（段版合并链 / 单管道回退都在下面）——阶段切到「解码分析」
+            if let Ok(mut g) = sh.lock() {
+                g.stage = crate::ui_text::阶段_解码分析.into();
             }
 
             // ── 段版（多段合并链）优先尝试：见 `decode` 模块头「相位后置」──

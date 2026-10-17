@@ -9,11 +9,12 @@
 //! 时间轴唯一的水平导航手段：在此之前只能靠 Alt+滚轮缩放（锚点缩放会顺带把视图
 //! 挪走），既没有平移手势，也看不出"现在处于全片的哪一段"。
 //!
-//! 三条口径，别混：
+//! 口径，别混：
 //!   · **只改视图**（`TimelineState::offset`），**不动播放头**（`cur`）——
-//!     画布上的拖动/单击才是定位播放头；但底边那 10 px 例外，它归滚动条。
-//!   · 它**浮在画布底边**，不占一行；样式整套读 `ScrollStyle` / `WidgetVisuals`，
-//!     与 `ScrollArea` 自带的那条同源（闲置透明、悬停浮现、按住变粗）。
+//!     画布上的拖动/单击才是定位播放头；但底部那条**专用条带**例外，它归滚动条。
+//!   · **常显不隐藏**（2026-10-17 用户要求「自动扩大时间轴高度让水平滚动条
+//!     显示」）：画布底部留了 12px 专用带（`条带高`，`画布高` 152→164），
+//!     闲置 50% 不透明、悬停更亮 —— 一眼能看见"现在处于全片的哪一段"。
 //!   · 滚轮在画布上**就是横向平移**（不是留给外层 ScrollArea —— 这个面板的内容
 //!     只有一条时间轴，外层没有可滚的余量，让出去的结果就是"滚不动"）。
 //!     连**缩放**也得先说好：Alt+滚轮 缩放，普通滚轮 平移。
@@ -25,14 +26,14 @@
 //! ## 2026-10-17 改造：双序列布局（用户定案）
 //!
 //! ```
-//! 标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64      （帧/音频**等高**）
+//! 标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64 ｜ 滚动条带 12   （帧/音频**等高**）
 //!            ├ 上 20px：分段条（PR 式剪辑块，帧/时间段对应）
 //!            └ 下 44px：帧状态色块 + 匹配分/帧差双曲线（叠加渲染）
 //! ```
 //!
 //! * 帧序列基本背景 **#004B67** —— normal 帧不另画色块，露出底色即「正常帧」；
-//! * 音频序列基本背景 **#2A5507**，响度曲线色 **#9ECB79**（数据待接入：见
-//!   `Analysis::响度`，未来音频功能填充后自动出图）；
+//! * 音频序列基本背景 **#2A5507**，响度曲线色 **#9ECB79**（`Analysis::响度`，
+//!   分析尾段已真算）；
 //! * 分段条 = `Analysis::segments` 每段一块，颜色随处置（自动删/手动删/保留/未处置），
 //!   宽度够就标「段n 起–止」；悬停出完整信息（帧范围/时间段/状态）。
 
@@ -44,6 +45,10 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, Sense, Stroke, Vec2};
 pub struct TimelineState {
     pub px_per_frame: f32,
     pub offset: usize,
+    /// 滚轮平移的**点数累加器**（2026-10-17）：跨过整帧才移动、余量留到下一格 ——
+    /// 双向完全对称（旧版每帧把 `滚/ppf` 直接截断成整数帧，余量被丢掉，
+    /// 反向就会出现"按帧走"的感觉，用户反馈"向左很快、向右却按帧"）
+    pub 滚余: f32,
     /// 上一帧画布的实际宽度（**点**）—— `reveal()` 要用它算"一屏多少帧"。
     /// 以前 `reveal` 由调用方硬塞一个 900.0，和真实宽度差多少全凭运气。
     pub 视宽: f32,
@@ -56,7 +61,14 @@ pub struct TimelineState {
 
 impl Default for TimelineState {
     fn default() -> Self {
-        Self { px_per_frame: 0.30, offset: 0, 视宽: 0.0, 拖条中: false, 抓偏移: 0.0 }
+        Self {
+            px_per_frame: 0.30,
+            offset: 0,
+            滚余: 0.0,
+            视宽: 0.0,
+            拖条中: false,
+            抓偏移: 0.0,
+        }
     }
 }
 
@@ -67,11 +79,16 @@ pub struct TimelineAction {
     pub hovered: Option<usize>,
 }
 
-/// 时间轴画布的高度 —— `app.rs` 拿它算下方面板的默认尺寸。
+/// 时间轴画布的高度 —— `app.rs` 拿它算下方面板的**默认与最小**尺寸
+/// （面板比这矮就会把滚动条带切掉，见 `app.rs::最小尺寸`）。
 ///
-/// 2026-10-17 改造：标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64 = **152**
-/// （帧/音频序列等高；双曲线叠加进帧序列，不再单独占条）。
-pub const 画布高: f32 = 152.0;
+/// 2026-10-17：标尺 22 ｜ 帧序列 64 ｜ 分隔 2 ｜ 音频序列 64 ｜ **滚动条带 12**
+/// = **164**（帧/音频序列等高；双曲线叠加进帧序列；条带常显 ——
+/// 「自动扩大时间轴高度让水平滚动条显示」按此落实）。
+pub const 画布高: f32 = 164.0;
+
+/// 底部专用滚动条带的高度（在画布内、不再浮在序列上）
+pub const 条带高: f32 = 12.0;
 
 /// 一套随主题切换的配色
 struct Palette {
@@ -153,7 +170,10 @@ pub fn show(
     let 帧顶 = rect.top() + ruler_h;
     let 帧底 = 帧顶 + 轨高;
     let 音顶 = 帧底 + 2.0;
-    let 音底 = rect.bottom();
+    // 底部一条**专用滚动条带**（2026-10-17 用户要求「自动扩大时间轴高度让
+    // 水平滚动条显示」）：条不再浮在音频序列上，而是独占画布最底 12px，
+    // 常显不隐藏（画布总高同步 152 → 164，见 `画布高`）。
+    let 音底 = rect.bottom() - 条带高;
     let 段条高 = 20.0;
     let 态顶 = 帧顶 + 段条高;
     // 用户定案配色：帧序列基本背景 / 音频序列基本背景 / 响度
@@ -190,16 +210,26 @@ pub fn show(
             d
         });
         if scroll.abs() > 0.1 {
-            let anchor_frame = resp
-                .hover_pos()
-                .map(|pos| st.offset + ((pos.x - rect.left()) / st.px_per_frame) as usize)
-                .unwrap_or(cur);
             let k = (scroll * 0.0015).exp();
-            st.px_per_frame = (st.px_per_frame * k).clamp(0.02, 40.0);
-            let new_off = anchor_frame as f32
-                - (resp.hover_pos().map(|q| q.x - rect.left()).unwrap_or(0.0)) / st.px_per_frame;
-            st.offset = new_off.max(0.0) as usize;
-            act.seek = Some(anchor_frame.min(a.frames.saturating_sub(1)));
+            // 指针锚定（2026-10-17 重写，用户反馈「缩放漂移、要手动挪回指针」）：
+            // ① 锚点用**连续帧位**（f64，不先取整）——旧版每步取整，多帧平滑的
+            //    一次缩放里一格一格地丢，越缩越偏；
+            // ② 先算好新缩放（含最小缩放钳制）**再**反解 offset；先后顺序反了
+            //    就是"钳一次、锚一次"，照样漂；
+            // ③ 缩放**不动播放头**——旧版顺手 seek 到光标帧，指针被带走，
+            //    这正是用户说的"漂移、要手动回到指针位置"。
+            if let Some(pos) = resp.hover_pos() {
+                let 位移 = (pos.x - rect.left()) as f64;
+                let 锚 = st.offset as f64 + 位移 / st.px_per_frame as f64;
+                let mut 新 = (st.px_per_frame * k).clamp(0.02, 40.0);
+                if a.frames > 0 {
+                    新 = 新.max(rect.width() / a.frames.max(1) as f32);
+                }
+                st.px_per_frame = 新;
+                st.offset = (锚 - 位移 / 新 as f64).max(0.0).round() as usize;
+            } else {
+                st.px_per_frame = (st.px_per_frame * k).clamp(0.02, 40.0);
+            }
         }
     }
 
@@ -239,26 +269,41 @@ pub fn show(
         }
     }
 
-    // ── 普通滚轮＝横向平移 ──
+    // ── 普通滚轮＝横向平移（双向同速；2026-10-17 重写）──
     //
-    // ⚠️ 这里**必须**自己吃掉，不能再让给外层 ScrollArea。
-    //    让出去的那一版实测就是"滚不动"：这个面板的内容只有一条时间轴，
-    //    外层没有可滚的余量，滚轮落下去什么都不会发生。
-    //    位移按**点**算（与 `ScrollArea` 的口径一致），所以缩放级别越小、
+    // ⚠️ 这里**必须**自己吃掉，不能再让给外层 ScrollArea（让出去 = "滚不动"）。
+    //    位移按**点**算（与 `ScrollArea` 的口径一致）：缩放级别越小、
     //    一格滚轮跨过的帧越多 —— 这正是"一格 = 屏宽的一小截"该有的比例。
     //
+    // 🐛 用户反馈「向左很快、向右却按帧」——旧实现每帧把 `滚/ppf` 直接
+    //    **截断成整数帧**，余量当场丢掉：同一格滚轮两个方向走的帧数能差 ±1，
+    //    放大后几乎"一格滚轮 = 一帧"，观感就是"向左快、向右按帧"。
+    //    现在改用**点数累加器**：跨过整帧才移动、不足一帧的余量留到下一格 ——
+    //    两个方向完全对称，慢滚也终会走满。
+    //
     // ⚠️ **带修饰键就一律不碰**：Ctrl 归"面板上下滚"（上面那段）、Alt 归缩放，
-    //    只有**光秃秃的滚轮**才是时间轴前进/后退 —— 三种手势各归各的，谁也不抢谁。
+    //    只有**光秃秃的滚轮**才是时间轴前进/后退 —— 三种手势各归各的。
+    //    横向分量（横拨轮/触控板的 x）同口径并入。
     if resp.hovered() && !ui.input(|i| i.modifiers.alt || i.modifiers.ctrl || i.modifiers.shift) {
         let 滚 = ui.input_mut(|i| {
-            let d = i.smooth_scroll_delta.y;
+            let d = i.smooth_scroll_delta.x + i.smooth_scroll_delta.y;
             if d != 0.0 {
                 i.smooth_scroll_delta = Vec2::ZERO;
             }
             d
         });
-        if 滚.abs() > 0.01 {
-            st.offset = (st.offset as f32 - 滚 / ppf).clamp(0.0, max_off as f32) as usize;
+        if 滚 != 0.0 {
+            st.滚余 += 滚;
+        }
+        let 整 = (st.滚余 / ppf).trunc() as i64;
+        if 整 != 0 {
+            st.滚余 -= 整 as f32 * ppf;
+            let 期望 = st.offset as i64 - 整;
+            let 夹 = 期望.clamp(0, max_off as i64);
+            if 夹 != 期望 {
+                st.滚余 = 0.0; // 顶到边界：清余量，不"顶着墙蓄力"
+            }
+            st.offset = 夹 as usize;
         }
     }
 
@@ -267,8 +312,9 @@ pub fn show(
     // 条区 = 画布**底边**那条 `bar_width` 高的带子。命中判定用"起拖/点击时指针的 y"，
     // 而不是另开一个 widget（见文件头的说明）。
     let 样 = ui.spacing().scroll;
-    let 条高 = 样.bar_width;
-    let 条上 = rect.bottom() - 条高;
+    // 条区 = 画布最底部的专用条带（见几何段「条带高」）。「指针 y 落在条带内
+    // = 滚动条」的分流判定沿用 —— 只是这 12px 现在始终归条带、不压内容。
+    let 条上 = 音底;
     let 轨宽 = rect.width();
     let 可见帧 = 轨宽 / ppf;
     // 全片都装得下就没有滚动条，那 10 px 也还给"拖动定位"
@@ -330,10 +376,28 @@ pub fn show(
         }
     }
 
+    // ── 帧刻度（与秒刻度「画一起」）──
+    // 2026-10-17 用户定案：「帧段和时间段画一起，不要画在序列上」——
+    // 帧格线不再画进帧序列（那里只留状态色块），而是作为更细的一档刻度，
+    // 跟秒刻度同住标尺区（只占标尺下沿 5px；每帧 ≥2px 才画）。
+    if ppf >= 2.0 {
+        let 首帧 = 原点;
+        let 末帧 = ((原点 as f32 + rect.width() / ppf).ceil() as usize + 1).min(n);
+        for f in 首帧..=末帧 {
+            let x = fx(f as f32);
+            if x < rect.left() - 1.0 || x > rect.right() + 1.0 {
+                continue;
+            }
+            p.line_segment(
+                [egui::pos2(x, rect.top() + ruler_h - 5.0), egui::pos2(x, 帧顶)],
+                Stroke::new(1.0, pal.tick_text.gamma_multiply(0.45)),
+            );
+        }
+    }
+
     // ── 帧状态色块 ──
-    // 2026-10-17 用户设计：刻度细到 **1 秒**（step == 1）时改为**逐帧渲染「帧段」**——
-    // 每帧一个格子（非正常帧填色、正常帧画淡分隔线），放大后能看清每一帧；
-    // 更远缩放下保持按像素列聚合（老行为，图中元少）。
+    // 逐帧渲染保留（非正常帧填色，放大后能看清每一帧），但**帧格线归标尺**
+    // （上一段，与时间刻度画一起）；更远缩放下按像素列聚合（老行为）。
     let width = rect.width();
     let cols = (width.ceil() as usize).max(1);
     let 渲染帧段 = step == 1 && ppf >= 1.6;
@@ -344,13 +408,8 @@ pub fn show(
             let s = a.states.get(f).copied().unwrap_or(FRAME_NORMAL);
             let x0 = fx(f as f32) + 0.5;
             let x1 = (fx((f + 1) as f32) - 0.5).max(x0 + 1.0);
-            if s == FRAME_NORMAL {
-                // 正常帧：淡分隔线（帧格感；底色即「正常」）
-                p.line_segment(
-                    [egui::pos2(x0, 态顶 + 1.0), egui::pos2(x0, 帧底 - 1.0)],
-                    Stroke::new(1.0, Color32::from_white_alpha(22)),
-                );
-            } else {
+            // 正常帧不画（帧格线已归标尺区：与时间刻度画一起）
+            if s != FRAME_NORMAL {
                 let color = match s {
                     FRAME_AUTO_DEL => pal.auto_del,
                     FRAME_MANUAL_DEL => pal.manual_del,
@@ -502,7 +561,7 @@ pub fn show(
         }
     }
 
-    // ── 音频序列：响度曲线（预留接入；数据填了自动出图，#9ECB79）──────────
+    // ── 音频序列：响度曲线（分析尾段真算；#9ECB79）────────────────────────
     if !a.响度.is_empty() {
         let 高 = (音底 - 音顶) - 4.0;
         for c in 0..cols {
@@ -525,7 +584,7 @@ pub fn show(
 
     // ── 交互：定位 / 滚屏 / 右键改写 ──
     //
-    // 分流规则只有一条：**起拖/点击时指针的 y 落在底边 10 px 内 = 滚动条**，
+    // 分流规则只有一条：**起拖/点击时指针的 y 落在底部条带（12px）内 = 滚动条**，
     // 其余都是定位。用一个 widget 干两件事，是为了绕开"两个 widget 抢命中"
     // （见文件头）—— 那版实测拖不动。
     //
@@ -579,11 +638,11 @@ pub fn show(
             };
             // 悬停分三区：滚动条 / 音频序列 / 段条 / 帧区（2026-10-17 改造）
             let 在段条 = pos.y >= 帧顶 && pos.y < 态顶;
-            let 在音轨 = pos.y >= 音顶;
+            let 在音轨 = pos.y >= 音顶 && pos.y < 条上;
             let text = if 在条上(pos.y) {
                 crate::ui_text::时间轴_滚动条提示.to_owned()
             } else if 在音轨 {
-                crate::ui_text::悬停_音频行(f, sec)
+                crate::ui_text::悬停_音频行(f, sec, a.响度.get(f).copied())
             } else if 在段条 {
                 match a.segments.iter().position(|s| f >= s.start && f < s.end) {
                     Some(i) => crate::ui_text::悬停_段条(
@@ -597,7 +656,7 @@ pub fn show(
                         f,
                         (sec as usize) / 60,
                         (sec as usize) % 60,
-                        ((sec.fract()) * 100.0) as usize,
+                        ((sec.fract()) * 1000.0) as usize,
                         sc,
                         df,
                         crate::engine::state_name(
@@ -610,7 +669,7 @@ pub fn show(
                     f,
                     (sec as usize) / 60,
                     (sec as usize) % 60,
-                    ((sec.fract()) * 100.0) as usize,
+                    ((sec.fract()) * 1000.0) as usize,
                     sc,
                     df,
                     crate::engine::state_name(
@@ -655,7 +714,7 @@ pub fn show(
     let px = fx(cur as f32);
     if px >= rect.left() - 2.0 && px <= rect.right() + 2.0 {
         p.line_segment(
-            [egui::pos2(px, rect.top()), egui::pos2(px, rect.bottom())],
+            [egui::pos2(px, rect.top()), egui::pos2(px, 音底)],
             Stroke::new(2.0, pal.playhead),
         );
         // 播放头手柄
@@ -674,73 +733,60 @@ pub fn show(
         egui::StrokeKind::Inside,
     );
 
-    // ── 水平滚动条（浮在画布底边）──────────────────────────
+    // ── 水平滚动条（画布底部专用条带，常显）─────────────────
     //
-    // ① 位置：**浮着**（`egui::ScrollArea` 里那条也是浮的），不额外占一行 ——
-    //    否则下方面板要高 14 px。
-    // ② 样式：宽度/圆角/配色/透明度/出现时机**整套读 `ScrollStyle` + `WidgetVisuals`**，
-    //    不自己定颜色。这样它就是同一件东西：闲置透明、指针进画布才淡出，
-    //    停在它上面时从 2 px 长到 10 px。
-    // ③ 它**不注册自己的 widget** —— 交互在上面那段里按"指针 y 是否落在底边"分流。
-    if 有滚动条 {
-        let 悬停条 = resp.hovered()
-            && resp.hover_pos().is_some_and(|q| q.y >= 条上)
-            || st.拖条中;
-        let 悬停区 = resp.hovered() || 悬停条;
-        let 条id = resp.id.with("滚动条");
-        let 悬停条_t = ui.ctx().animate_bool_responsive(条id.with("条热"), 悬停条);
-        let 悬停区_t = ui.ctx().animate_bool_responsive(条id.with("区热"), 悬停区);
-        let 出现 = ui.ctx().animate_bool_responsive(条id.with("出现"), true);
-
-        let 粗 = (出现 * egui::lerp(样.floating_width..=样.bar_width, 悬停条_t)).max(0.0);
+    // 2026-10-17 用户要求「自动扩大时间轴高度让水平滚动条显示」——旧版沿用
+    // `ScrollArea` 的**浮条**（闲置透明、悬停才浮现），实际观感就是"看不出
+    // 有没有滚动条、还压在音频序列上"。现在：画布底部留 12px 专用带
+    // （`条带高`），条**常显**（闲置 50% 不透明、悬停更亮），样式仍读
+    // `WidgetVisuals` 保持与 egui 同源；交互走上文"指针 y 落在条带内"分流。
+    {
         let 槽 = Rect::from_min_max(
-            egui::pos2(rect.left(), 条上 + (条高 - 粗)),
-            egui::pos2(rect.right(), 条上 + 条高),
-        );
-
-        // 配色与 `ScrollArea` 同源
-        let 视 = ui.visuals();
-        let 件 = if resp.is_pointer_button_down_on() && st.拖条中 {
-            &视.widgets.active
-        } else if 悬停条 {
-            &视.widgets.hovered
-        } else {
-            &视.widgets.inactive
-        };
-        let 柄色 = if 样.foreground_color { 件.fg_stroke.color } else { 件.bg_fill };
-        let 圆角 = 件.corner_radius;
-        let 底基色 = 视.extreme_bg_color;
-        let (柄透明, 底透明) = if 样.floating {
-            (
-                if 悬停条 {
-                    样.interact_handle_opacity
-                } else {
-                    egui::lerp(样.dormant_handle_opacity..=样.active_handle_opacity, 悬停区_t)
-                },
-                if 悬停条 {
-                    样.interact_background_opacity
-                } else if 悬停区 {
-                    样.active_background_opacity
-                } else {
-                    样.dormant_background_opacity
-                },
-            )
-        } else {
-            (1.0, 1.0)
-        };
-
-        // ⚠️ 柄的位置要用**本帧交互之后**的 `st.offset`（拖的时候要跟手），
-        //    不能用上面那个绘制快照。
-        let 柄 = Rect::from_min_size(
-            egui::pos2(柄左(st.offset), 槽.top()),
-            Vec2::new(柄宽, 槽.height()),
-        );
-        let 条p = ui.painter_at(Rect::from_min_max(
             egui::pos2(rect.left(), 条上),
             egui::pos2(rect.right(), rect.bottom()),
-        ));
-        条p.rect_filled(槽, 圆角, 底基色.gamma_multiply(底透明));
-        条p.rect_filled(柄, 圆角, 柄色.gamma_multiply(柄透明));
+        );
+        let 条p = ui.painter_at(槽);
+        // 带底：与画布同底色，形成"独立的一条"
+        条p.rect_filled(槽, 0.0, pal.bg);
+        if 有滚动条 {
+            let 悬停条 = resp.hovered()
+                && resp.hover_pos().is_some_and(|q| q.y >= 条上)
+                || st.拖条中;
+            let 条id = resp.id.with("滚动条");
+            let 悬停条_t = ui.ctx().animate_bool_responsive(条id.with("条热"), 悬停条);
+            // 配色与 `ScrollArea` 同源（仍读 WidgetVisuals）
+            let 视 = ui.visuals();
+            let 件 = if resp.is_pointer_button_down_on() && st.拖条中 {
+                &视.widgets.active
+            } else if 悬停条 {
+                &视.widgets.hovered
+            } else {
+                &视.widgets.inactive
+            };
+            let 柄色 = if 样.foreground_color { 件.fg_stroke.color } else { 件.bg_fill };
+            let 圆角 = 件.corner_radius;
+            // 轨道暗槽（内凹细线，常显，作为"全片范围"的定位参考）
+            条p.rect_filled(
+                Rect::from_min_max(
+                    egui::pos2(rect.left() + 2.0, 条上 + 条带高 * 0.5 - 1.5),
+                    egui::pos2(rect.right() - 2.0, 条上 + 条带高 * 0.5 + 1.5),
+                ),
+                1.5,
+                Color32::from_white_alpha(12),
+            );
+            // ⚠️ 柄的位置要用**本帧交互之后**的 `st.offset`（拖的时候要跟手），
+            //    不能用上面那个绘制快照。
+            let 柄 = Rect::from_min_size(
+                egui::pos2(柄左(st.offset), 条上 + 2.0),
+                Vec2::new(柄宽, (条带高 - 4.0).max(4.0)),
+            );
+            let 柄透明 = if 悬停条 {
+                1.0
+            } else {
+                egui::lerp(0.5..=0.85, 悬停条_t)
+            };
+            条p.rect_filled(柄, 圆角, 柄色.gamma_multiply(柄透明));
+        }
     }
 
     // 图元统计（自检用）
