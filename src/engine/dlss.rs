@@ -618,17 +618,22 @@ pub fn 扫描本机引擎(名: &str) -> Vec<(std::path::PathBuf, Option<(u16, u1
 // `D://work//dlss_exp//cloud_dlss_upload//`（切分脚本同目录；上传到云托管 `dlss/` 路径）。
 // dlssg（7.2MB）走单文件直链；dlss（56MB）走 8 片分片（片级断点续传）。
 
-/// nvngx_dlssg.dll 直链
+/// nvngx_dlssg.dll 直链源（**已退役**：2026-10-17 深夜起服务器只放分片，
+/// 改走 `dlss/parts/nvngx_dlssg.partNN` 两片；常量留档）
 pub const DLSSG直链源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/nvngx_dlssg.dll";
 pub const DLSSG大小: u64 = 7_499_376;
 pub const DLSSG_SHA256: &str =
     "17e00fc66d32f348fa16d387d635ac1b994aa7317b3e6d968867d1ee77af3564";
 
-/// nvngx_dlss.dll 分片（8 片整除：8 × 7,353,806 = 58,830,448）
+/// nvngx_dlss.dll 分片（2 片整除：2 × 29,415,224 = 58,830,448）
 pub const DLSS大小: u64 = 58_830_448;
-pub const DLSS分片数: usize = 8;
-pub const DLSS分片大小: u64 = 7_353_806;
+pub const DLSS分片数: usize = 2;
+pub const DLSS分片大小: u64 = 29_415_224;
+/// nvngx_dlssg.dll 分片（2 片整除：2 × 3,749,688 = 7,499,376；2026-10-17 深夜：
+/// 服务器不放原始文件——dllsg 的直链改分片）
+pub const DLSSG分片数: usize = 2;
+pub const DLSSG分片大小: u64 = 3_749_688;
 pub const DLSS_SHA256: &str =
     "2173e05733fde21c7ae77c7573d1d5b60d651e659f71708807a680afe2829e4d";
 /// 分片源基址（每片 URL = 基址 + `nvngx_dlss.partNN`）
@@ -637,8 +642,8 @@ pub const DLSS分片源: &str =
 
 /// 下载一份引擎到收纳目录（阻塞式；请在后台线程里调用）。
 ///
-/// * `nvngx_dlssg.dll` → 直链（尝试性 Range 续传）
-/// * `nvngx_dlss.dll`  → 8 片分片下载（片级断点续传）
+/// * `nvngx_dlssg.dll` → 2 片分片下载（2026-10-17 深夜：不再走直链）
+/// * `nvngx_dlss.dll`  → 2 片分片下载（片级断点续传）
 ///
 /// 完成后自动就位（目标 = 收纳目录），无需再调「确保」。
 pub fn 下载引擎(
@@ -648,7 +653,20 @@ pub fn 下载引擎(
     let 目标 = 本地帧生成引擎(名);
     match 名 {
         帧生成引擎名 => {
-            crate::engine::ffmpeg_setup::直链下载(&目标, DLSSG直链源, DLSSG大小, DLSSG_SHA256, 报进度)?;
+            // 2026-10-17 深夜：与 dlss 同规——服务器只放分片（不放原始文件）
+            debug_assert_eq!(
+                DLSSG分片大小 * DLSSG分片数 as u64,
+                DLSSG大小,
+                "dllsg 分片规格与总大小不一致"
+            );
+            let 规 = crate::engine::ffmpeg_setup::分片规格 {
+                片们: vec![DLSSG分片大小; DLSSG分片数],
+                源基址: &[DLSS分片源],
+                前缀: "nvngx_dlssg.part",
+                整体sha: DLSSG_SHA256,
+                缓存名: ".zt-dlssg-parts",
+            };
+            crate::engine::ffmpeg_setup::分片下载核心(&目标, &规, 报进度)?;
         }
         DLAA引擎名 => {
             // 分片常量自洽（防「改一半」；测试 `dlss下载常量自洽` 同覆盖）
@@ -760,7 +778,12 @@ mod tests {
             DLSS大小,
             "分片规格与总大小不整除"
         );
-        assert_eq!(DLSS分片数, 8);
+        assert_eq!(DLSS分片数, 2);
+        assert_eq!(
+            DLSSG分片大小 * DLSSG分片数 as u64,
+            DLSSG大小,
+            "dllsg 分片规格与总大小不整除"
+        );
         assert_eq!(DLSSG大小, 7_499_376);
         assert_eq!(DLSS大小, 58_830_448);
         assert_eq!(DLSSG_SHA256.len(), 64, "SHA256 应为 64 hex");
