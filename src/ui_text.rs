@@ -27,7 +27,7 @@ pub const 面板名_时间: &str = "时间线";
 pub const 菜单_面板布局: &str = "面板布局";
 // ⚠️ 拖拽改停靠位暂时停用（2026-10-10，见 `app.rs::ui` 里的说明）：
 //    菜单上的说明与抓手提示都改成"用菜单切换"，不再承诺拖动。
-pub const 布局_说明: &str = "用这个菜单切换每个面板的停靠位（停用）";
+pub const 布局_说明: &str = "切换每个面板的停靠位置";
 /// 拖到窗口外时覆盖层中央显示的提示 —— 对应 PR 的 DragLeave
 #[allow(dead_code)]
 pub const 布局_取消停靠: &str = "松手取消";
@@ -64,32 +64,35 @@ pub const 菜单_插件: &str = "插件";
 /// 「插件」菜单的第一项（固定）：打开插件管理窗口（2026-10-17 用户定案）
 pub const 插件_管理: &str = "插件管理";
 /// 「视图 → 面板焦点」（2026-10-17 用户新增：指定面板获得焦点）
-pub const 菜单_面板焦点: &str = "面板焦点";
-pub const 焦点_说明: &str = "选一个面板名 → 它获得焦点（青色边框；与鼠标点击同一套机制）";
+pub const 菜单_面板焦点: &str = "指定面板获得焦点";
+pub const 焦点_说明: &str = "选取一个面板让它获得焦点";
 
 pub const 插件_窗口标题: &str = "插件";
 
 pub const 插件_说明: &str = "\
-插件按能力打包，只在用到时下载（支持断点续传）。**点插件名称**看各自详情。
+你可以在这里管理所有的插件
+";
 
-· mui —— 视频引擎：分析加速 / GPU 混合 / 导出全链
-· CUDA —— 超分链：dlisr_upscale 工具 + DLISR 引擎（×2/×4/×8 超分）
-· DLSS —— DLAA 画质增强 + 帧生成：zt_dlssg 工具 + DLSS 引擎
-· 音频提纯 —— 底噪 / 环境音清理（筹备中，暂未开放）
-  引擎 / 工具优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到才云端下载";
-
-pub const 插件_mui名: &str = "插件 · mui";
-pub const 插件_mui说明: &str = "视频引擎 ffmpeg_mui（约 23MB）：分析链 / GPU 混合 / 导出链共用。缺失时点「下载」，完成后自动可用。";
-pub const 插件_cuda名: &str = "插件 · CUDA";
-pub const 插件_cuda说明: &str = "超分链组件：dlisr_upscale 工具（云端下载）+ DLISR 引擎（从本机 NVIDIA App 复制）。×2 / ×4 / ×8 超分导出用。";
-pub const 插件_dlss名: &str = "插件 · DLSS";
-pub const 插件_提纯名: &str = "插件 · 音频提纯";
+pub const 插件_mui名: &str = "Mui";
+pub const 插件_mui说明: &str = "\
+引擎 ffmpeg_mui 是 ffmpeg 的定制版本,提供原版能力优化和自研的CUDA能力
+包含：
+ffmpeg_mui.exe 22.4 MB
+";
+pub const 插件_cuda名: &str = "CUDA";
+pub const 插件_cuda说明: &str = "\
+提供CUDA能力支持
+包含：
+能力调用中间桥 dlisr_upscale.exe 516KB
+DLISR 引擎 nvngx_dlisr.dll (从驱动中复制)
+";
+pub const 插件_dlss名: &str = "DLSS";
+pub const 插件_提纯名: &str = "音频提纯";
 pub const 插件_筹备中: &str = "筹备中";
 /// 列表里项名的悬停提示
-pub const 插件_点名字提示: &str = "点开 = 该项详情（独立子窗，标题就是项名）";
+pub const 插件_点名字提示: &str = "点击查看详情";
 /// 「音频提纯」条目说明（预增：规划中，暂未开放 —— 2026-10-17 用户要求）
-pub const 插件_提纯说明: &str = "音频提纯（筹备中）：清理底噪 / 环境杂音、突出人声 —— \
-试听更干净、暂停判据的音频侧也更稳。尚未开放下载，上线后这里会出现模型选择与下载入口。";
+pub const 插件_提纯说明: &str = "音频提纯";
 
 /// 插件列表第 i 项的**名称**（子窗标题 = 它；索引：0=mui / 1=CUDA / 2=DLSS / 3=音频提纯）
 pub fn 插件_项名(i: usize) -> &'static str {
@@ -100,7 +103,11 @@ pub fn 插件_项名(i: usize) -> &'static str {
         _ => 插件_提纯名,
     }
 }
-pub const 插件_dlss说明: &str = "DLSS 组件：zt_dlssg 工具（云端下载）+ 帧生成 / DLAA 引擎。引擎优先借用本机（驱动 / 已装游戏自带副本），借不到才云端下载。";
+pub const 插件_dlss说明: &str = "\
+提供DLSS的超分/帧生成/抗锯齿功能，包含：
+nvngx_dlss.dll 56.1MB   
+nvngx_dlssg.dll 7.15MB
+能力调用中间桥 zt_dlssg.exe 82.5KB";
 pub const 插件_下载缺失: &str = "下载缺失";
 
 pub const 组件_就绪: &str = "就绪";
@@ -153,43 +160,22 @@ pub const 参数_性能分组: &str = "分析性能";
 /// 拆分前一个下拉同时管「解码参数」和「滤镜链」，名字却叫「计算」——名不副实。
 /// 现在：**解码**管「谁把画面解出来」，**计算**（下一行）管「谁做缩放」。
 /// 2026-10-13 用户定名：解码行 =「分析侧解码硬件」，计算行 =「冻结分析硬件」。
-pub const 参数_冻结解码行: &str = "分析侧解码硬件";
+pub const 参数_冻结解码行: &str = "分析前帧解码硬件";
 /// 「性能」组的**计算**行（就是原来的「冻结计算硬件」改名）
-pub const 参数_冻结计算行: &str = "冻结分析硬件";
+pub const 参数_冻结计算行: &str = "冻结前帧缩放硬件";
 pub const 参数_判据分组: &str = "分析设置";
 pub const 参数_导出分组: &str = "导出";
 pub const 参数_输出名默认: &str = "1.mp4";
 
 /// 「解码硬件」这一行的浮层说明（选项各自的长说明挂在每个选项上）
 pub const 参数_冻结解码_提示: &str = "\
-分析侧用谁把画面解出来
-
-· CPU：软件解码 —— **实测最快**（1204 帧/秒）
-· CUDA：显卡 NVDEC —— 实测**比 CPU 慢 32%**（912 帧/秒），
-  而且解码单元已经 99% 满负荷。留着是为了换显卡 / 换 ffmpeg 后能一键对比
-
-⚠️ 与下一行的联动（界面上是硬约束）：
-· 下面「冻结分析硬件」切到 CUDA 时，这一行会**自动跟着切到 CUDA**
-· 这一行切回 CPU 时，下面「冻结分析硬件」也会自动跟着回 CPU
-
-⚠️ 合并链与「并行分段数」只在 **CPU 解码**路径可用：
-· 选 CUDA 会退回旧两遍结构（更慢），且「并行分段数」失效
+计算冻结前解码帧的硬件
 
 分析中不会生效";
 
 /// 「计算硬件」这一行的浮层说明
 pub const 参数_冻结计算_提示: &str = "\
-分析侧用谁做缩放（1080p → 400×225 的帧差图）
-
-· CPU：`scale=400:225:flags=area+accurate_rnd` —— 几乎免费（600 秒素材仅 0.81 s）
-· CUDA：`scale_cuda` —— **要求帧留在显存**，所以选它时上面的解码会**一起切到 CUDA**
-  （这个组合是硬约束，界面已联动，不会让你选出「CPU 解码 + CUDA 计算」）
-
-· ⚠️ 端到端实测：走 CUDA 反而慢 22%（两遍并行抢 CPU + 显存往返）
-· ⚠️ 切到 CUDA 会连带失去合并链与「并行分段数」（它们只在纯 CPU 路径可用）
-· 反过来：把上面解码切回 CPU 时，这里会自动跟着回 CPU
-
-下面「NCC 计算硬件」管的是图标匹配（另一类计算），与这里无关
+冻结计算用的帧做缩放处理的硬件
 
 分析中不会生效";
 
@@ -227,21 +213,21 @@ pub const 参数_跳帧: &str = "跳帧间隔";
 pub const 参数_逐帧分段: &str = "判定方式";
 
 /// 「抽样步长 k」只读行（2026-10-11 定稿锁定，恒为 1 —— 只读展示）
-pub const 参数_跳帧K行: &str = "抽样步长 k";
+pub const 参数_跳帧K行: &str = "二次跳帧间隔";
 
 /// 「抽样步长 k」的锁定说明（只读行的浮层 tooltip）
 pub const 说明_跳帧K: &str = "\
-已定稿锁定（2026-10-11）：k 恒为 1（窗口内逐帧）—— 显示实际值，不开放修改
+分析跳帧跳过的区间时每分析 1 帧后跳过 K 帧分析下一帧
 
-· k > 1 只省 1~4% 实算帧，却开始出误删 —— 误删必须为 0
-·「跳帧判据」同样定稿锁定（帧状态）：比旧的定长少算 13% 帧、漏删少 24%
-· 两者仍留在引擎配置里，供 `--bench --rule 0|1 --k N` 做同机 A/B 复现";
+不开放修改
+";
 
 
 // ── 判据组的行提示（浮层 tooltip 用，不在面板上铺文本）──
 
 pub const 参数_冻结阈值_提示: &str = "\
-相邻2个采样帧画面变化低于此值则视为「冻结帧」，画面完全静止时帧差≈0
+相邻2个采样帧画面变化低于此值则视为「冻结帧」
+画面完全静止时帧差≈0
 ";
 
 pub const 参数_HUD阈值_提示: &str = "\
@@ -256,17 +242,14 @@ pub const 参数_缓冲帧_提示: &str = "\
 每个暂停段的头尾各保留帧数";
 
 pub const 参数_HUD判据_提示: &str = "\
-用游戏图标判断暂停态，识别失败会退回冻结识别，可能会被误判，记得人工检查";
+用游戏图标判断暂停态，识别失败会退回冻结识别
+可能会误判，记得人工检查";
 
 /// 「导出硬件」这一行的浮层说明（2026-10-16 改名自「编码器」+ 扩为四档）——
 /// 逐档的细节挂在每个选项自己的浮层上（见 `导出硬件::说明`）。
 pub const 说明_导出硬件: &str = "\
-用哪套硬件跑导出
-
-· CPU：软解 + 软编（兼容性最好）
-· GPU：软解 + NVENC 硬编
-· CUDA：NVDEC 硬解 + NVENC 硬编（全显卡链；原「CUDA 硬解」开关并入此档）
-· DLSS：AI 超分导出（RTX VSR 引擎）—— 集成准备中，尚未接入（已置灰）";
+123456
+";
 
 pub const 说明_编码格式: &str = "\
 输出的编码格式
@@ -284,21 +267,17 @@ pub const 参数_编码效率行: &str = "编码效率选择";
 pub const 参数_超分分辨率行: &str = "超分辨率";
 
 pub const 说明_超分分辨率: &str = "\
-AI 超分（DLSS 档专属）：输出 = 源分辨率 × 倍数
-
-DLAA = 不变分辨率（1×）的画面增强：DLSS 抗锯齿引擎去锯齿/微锐化/颗粒收敛。
-×2 / ×4 / ×8 = 引擎原生倍数**零缩放直达**，不做重采样对齐：
-540p×2=1080p、1080p×2=4K、480p×8≈4K 级。";
+使用DLSS做AI超分
+输出分辨率 = 源分辨率 × 倍数
+";
 
 /// 「插帧帧率」行（DLSS 链专属，2026-10-16）
 pub const 参数_插帧帧率行: &str = "帧生成";
 
 pub const 说明_插帧帧率: &str = "\
-DLSS 帧生成（DLSS 档专属）：在相邻帧之间 AI 生成中间帧
+在相邻帧之间 AI 生成中间帧
 
-×2 = 帧数翻倍（30→60fps）；×4 = 两级连乘（30→120fps）。
-内置场景切换检测（auto-reset）：镜头切换/菜单弹出处自动用干净帧替代插值伪影。
-插帧会让超分帧数成倍增加——耗时也成倍增加。";
+40卡选择4x会跑两次2x";
 
 /// 超分/插帧两行在非 DLSS 档位的置灰原因（浮层用）。
 pub const 超分插帧_禁用于: &str = "仅在「导出硬件 = DLSS」时可用——AI 超分/插帧是 DLSS 链的能力";
@@ -320,9 +299,9 @@ pub const AI引擎_下载按钮: &str = "下载";
 
 /// 引擎行悬停说明（借用来源清单 + 下载大小提示）
 pub fn AI引擎_提示(帧生成: bool, dlaa: bool) -> String {
-    let mut s = String::from("AI 引擎（借用 NVIDIA 组件，不随本包分发）：\n\n");
-    s += "需要时自动借用：驱动 / NVIDIA App / 已安装游戏（绝区零、星穹铁道、原神等自带副本）\n";
-    s += "都找不到 → 点「下载」从云端获取\n\n";
+    let mut s = String::from("AI 引擎：\n\n");
+    s += "借用源：驱动 / NVIDIA App / 游戏（绝区零、星穹铁道、终末地）\n";
+    s += "没有借用源请从云端获取\n\n";
     s += match (帧生成, dlaa) {
         (true, true) => "· 帧生成 nvngx_dlssg.dll 已就位\n· DLAA nvngx_dlss.dll 已就位",
         (true, false) => "· 帧生成 nvngx_dlssg.dll 已就位\n· DLAA nvngx_dlss.dll 缺失（约 56MB）",
@@ -335,18 +314,10 @@ pub fn AI引擎_提示(帧生成: bool, dlaa: bool) -> String {
 }
 
 pub const 说明_编码效率: &str = "\
-两条路都不丢画质，区别在效率与切点精度：
+关键帧直通 = 不重新编码，直接把原片的片段原样拼起来，可能会出现漏删
 
-关键帧直通 = 不重新编码，直接把原片的片段原样拼起来。
-切点会自动吸到关键帧；导出快数十倍、体积几乎不变、逐字节与原片一致。
-代价：每个暂停段的「尾部」最多多留 1 个关键帧间隔（属漏删，不会误删）。
-直通不可行时自动转「视觉无损」——不会退回普通有损。
-
-视觉无损 = 每个片段都重新压缩（crf14/cq17，≈48dB 肉眼不可辨）。
-切点帧精确（不吸附）；体积约 1/3.6、全生态可播。
-（原「无损重编码」（qp=0）因 4:4:4 播放兼容问题已退役——真无损需求用「关键帧直通」。）
-
-⚠️ 不会出现「以为无损其实有损」：两条路都不可能丢画质。";
+视觉无损 = 以极小的画质损失代价重新压缩每个片段以保证切点帧精确
+";
 
 // ── CPU 分段（2026-10-17 用户设计）——CPU 编码时的并行分段数 1~4 ──
 
@@ -354,12 +325,8 @@ pub const 说明_编码效率: &str = "\
 pub const 参数_CPU分段行: &str = "CPU 分段";
 
 pub const 说明_CPU分段: &str = "\
-CPU 编码时的并行路数（1~4）。
-
-导出会按帧数把任务均分成 N 段，每段独立跑「解码 → 压缩」，最后按序拼起来。
-· 段多：压缩算力铺得更开，但每段都要从源重复读取更多内容；
-· 实测 2 段是甜点（默认）；换了机器/想比速度时可自己试 3~4 段。
-仅 CPU 档生效：GPU / CUDA（硬件编码）与 DLSS 档固定单路。";
+让 CPU 编码时分视频段并行工作
+";
 
 
 pub const 说明_容器: &str = "\
@@ -379,18 +346,13 @@ pub const 参数_音频处理行: &str = "音频处理方式";
 pub const 参数_音频处理_选项: [&str; 2] = ["跟随剪切", "完整导出 MP3"];
 /// 浮层说明——两种模式的行为与代价说清楚
 pub const 说明_音频处理: &str = "\
-音频的两种去向（「保留音频」关着时本行不生效）
+· 跟随剪切：音频跟着保留区间一起剪
 
-· 跟随剪切（默认）：音频跟着保留区间一起剪（复制流优先、不重压），
-  拼好后混入成片——成片带音频
-· 完整导出：音频不剪，**整条**导出为独立 MP3 文件
-  （成片同目录、同主文件名；**成片不含音频**）
-  格式允许选择、现在固定 MP3（LAME VBR）
-
-多音轨素材：跟随剪切保留全部音轨；完整导出取第一条音轨";
+· 完整导出：音频导出为独立文件
+";
 /// 「保留音频」关着时本行置灰的原因
 pub const 音频处理_禁用于_音频关: &str =
-    "「保留音频」关着时不生效 —— 先决定要不要音频，再选处理方式";
+    "";
 
 // ── 导出格式（完整导出的音频格式，2026-10-15）──
 
@@ -398,14 +360,7 @@ pub const 音频处理_禁用于_音频关: &str =
 pub const 参数_音频格式行: &str = "导出格式";
 /// 浮层说明——格式取舍 + PR 兼容性
 pub const 说明_音频格式: &str = "\
-完整导出的音频格式（PR 支持的格式 + FLAC）
-
-· 跟随原格式（默认）：能直接复制就复制——原汁原味、零损失、最快
-  （aac→m4a / mp3 / flac / pcm→wav）；复制不了的（opus 等）自动转 FLAC
-· FLAC / WAV：无损转码（WAV 兼容性最广、体积最大；FLAC 体积约 60%）
-· MP3 / AAC：有损、体积小（通用分享档）
-
-全部格式均可在 Premiere Pro 中直接导入";
+";
 /// 「音频处理方式」未选完整导出时本行置灰的原因
 pub const 音频格式_禁用于_非完整导出: &str =
     "仅「音频处理方式 = 完整导出」时生效 —— 跟随剪切请用「保留音频」开关";
@@ -642,12 +597,8 @@ pub fn 右键_当前状态(状态: &str) -> String {
 pub const 关于_本喵_标题: &str = "暂停喵";
 pub const 关于_本喵_副标题: &str = "自动剪掉游戏录屏里的暂停段";
 /// 本喵页的正文行（`{上游}` 那一行在 `app.rs` 里单独画成超链接）。
-pub const 关于_本喵_要点: &[&str] = &[
-    "判据不是「画面不动」——游戏挂机时画面也长时间静止。",
-    "真正的暂停 = 帧差冻结 AND 右上角大按钮是 ▶ AND 倍速图标在，三样都要。",
-    "同一批素材上误删必须为 0，这是底线。",
-];
-pub const 关于_本喵_署名: &str = "由「缪缪」基于上游 MIT 项目重写为原生 Rust：";
+pub const 关于_本喵_要点: &[&str] = &["喵喵喵"];
+pub const 关于_本喵_署名: &str = "由「缪缪」基于上游 MIT 项目重写为原生 Rust 应用：";
 
 pub fn 关于_版本(egui: &str, eframe: &str) -> String {
     format!("egui {egui} · eframe {eframe}")
@@ -655,10 +606,8 @@ pub fn 关于_版本(egui: &str, eframe: &str) -> String {
 
 /// 字体页的正文行（第一行是**运行时探测**到的实际字体，见 `theme::字体来源`）。
 pub const 关于_字体_要点: &[&str] = &[
-    "界面文字优先用系统里的中文字体；找不到就退到内嵌的 Noto Sans SC 子集（约 2.4 MB，打进 exe）。",
-    "图标与 emoji 由内嵌的 Noto Sans Symbols 2 + Noto Emoji 兜底 —— 换台机器也不会变成方框。",
-    "本程序**不依赖任何微软字体**（不用雅黑、不用 Segoe UI Symbol）。",
-    "上面这些字体全部是 OFL 授权，可以随 exe 自由分发。",
+    "字体来自 Noto Sans Symbols",
+    "图标与 emoji 来自Noto Emoji",
 ];
 
 /// 许可证原文：**直接写在代码里**，不再 `include_str!` 仓库文件 ——
@@ -670,23 +619,11 @@ pub const LICENSE_原文: &str = r#"MIT License
 
 Copyright (c) 2026 muimuiYoHo
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 "#;
 
 /// SIL Open Font License 1.1 原文 —— 内嵌字体（Noto Sans SC / Symbols 2 / Emoji）的授权。
@@ -703,164 +640,96 @@ SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
 -----------------------------------------------------------
 
 PREAMBLE
-The goals of the Open Font License (OFL) are to stimulate worldwide
-development of collaborative font projects, to support the font creation
-efforts of academic and linguistic communities, and to provide a free and
-open framework in which fonts may be shared and improved in partnership
-with others.
+The goals of the Open Font License (OFL) are to stimulate worldwide development of collaborative font projects, to support the font creation efforts of academic and linguistic communities, and to provide a free and open framework in which fonts may be shared and improved in partnership with others.
 
-The OFL allows the licensed fonts to be used, studied, modified and
-redistributed freely as long as they are not sold by themselves. The
-fonts, including any derivative works, can be bundled, embedded, 
-redistributed and/or sold with any software provided that any reserved
-names are not used by derivative works. The fonts and derivatives,
-however, cannot be released under any other type of license. The
-requirement for fonts to remain under this license does not apply
-to any document created using the fonts or their derivatives.
+The OFL allows the licensed fonts to be used, studied, modified and redistributed freely as long as they are not sold by themselves. The fonts, including any derivative works, can be bundled, embedded,  redistributed and/or sold with any software provided that any reserved names are not used by derivative works. The fonts and derivatives, however, cannot be released under any other type of license. The requirement for fonts to remain under this license does not apply to any document created using the fonts or their derivatives.
 
 DEFINITIONS
-"Font Software" refers to the set of files released by the Copyright
-Holder(s) under this license and clearly marked as such. This may
-include source files, build scripts and documentation.
+"Font Software" refers to the set of files released by the Copyright Holder(s) under this license and clearly marked as such. This may include source files, build scripts and documentation.
 
-"Reserved Font Name" refers to any names specified as such after the
-copyright statement(s).
+"Reserved Font Name" refers to any names specified as such after the copyright statement(s).
 
-"Original Version" refers to the collection of Font Software components as
-distributed by the Copyright Holder(s).
+"Original Version" refers to the collection of Font Software components as distributed by the Copyright Holder(s).
 
-"Modified Version" refers to any derivative made by adding to, deleting,
-or substituting -- in part or in whole -- any of the components of the
-Original Version, by changing formats or by porting the Font Software to a
-new environment.
+"Modified Version" refers to any derivative made by adding to, deleting, or substituting -- in part or in whole -- any of the components of the Original Version, by changing formats or by porting the Font Software to a new environment.
 
-"Author" refers to any designer, engineer, programmer, technical
-writer or other person who contributed to the Font Software.
+"Author" refers to any designer, engineer, programmer, technical writer or other person who contributed to the Font Software.
 
 PERMISSION & CONDITIONS
-Permission is hereby granted, free of charge, to any person obtaining
-a copy of the Font Software, to use, study, copy, merge, embed, modify,
-redistribute, and sell modified and unmodified copies of the Font
-Software, subject to the following conditions:
+Permission is hereby granted, free of charge, to any person obtaining a copy of the Font Software, to use, study, copy, merge, embed, modify, redistribute, and sell modified and unmodified copies of the Font Software, subject to the following conditions:
 
-1) Neither the Font Software nor any of its individual components,
-in Original or Modified Versions, may be sold by itself.
+1) Neither the Font Software nor any of its individual components, in Original or Modified Versions, may be sold by itself.
 
-2) Original or Modified Versions of the Font Software may be bundled,
-redistributed and/or sold with any software, provided that each copy
-contains the above copyright notice and this license. These can be
-included either as stand-alone text files, human-readable headers or
-in the appropriate machine-readable metadata fields within text or
-binary files as long as those fields can be easily viewed by the user.
+2) Original or Modified Versions of the Font Software may be bundled, redistributed and/or sold with any software, provided that each copy contains the above copyright notice and this license. These can be included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or binary files as long as those fields can be easily viewed by the user.
 
-3) No Modified Version of the Font Software may use the Reserved Font
-Name(s) unless explicit written permission is granted by the corresponding
-Copyright Holder. This restriction only applies to the primary font name as
-presented to the users.
+3) No Modified Version of the Font Software may use the Reserved Font Name(s) unless explicit written permission is granted by the corresponding Copyright Holder. This restriction only applies to the primary font name as presented to the users.
 
-4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
-Software shall not be used to promote, endorse or advertise any
-Modified Version, except to acknowledge the contribution(s) of the
-Copyright Holder(s) and the Author(s) or with their explicit written
-permission.
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font Software shall not be used to promote, endorse or advertise any Modified Version, except to acknowledge the contribution(s) of the Copyright Holder(s) and the Author(s) or with their explicit written permission.
 
-5) The Font Software, modified or unmodified, in part or in whole,
-must be distributed entirely under this license, and must not be
-distributed under any other license. The requirement for fonts to
-remain under this license does not apply to any document created
-using the Font Software.
+5) The Font Software, modified or unmodified, in part or in whole, must be distributed entirely under this license, and must not be distributed under any other license. The requirement for fonts toremain under this license does not apply to any document created using the Font Software.
 
 TERMINATION
-This license becomes null and void if any of the above conditions are
-not met.
+This license becomes null and void if any of the above conditions are not met.
 
 DISCLAIMER
-THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
-EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF
-MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
-OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
-COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
-INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
-DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
-OTHER DEALINGS IN THE FONT SOFTWARE.
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENTOF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISINGFROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
 "#;
 
 /// 字体页里引出 OFL 原文的那一句
-pub const 关于_字体_OFL: &str = "内嵌字体的授权原文（SIL Open Font License 1.1）：";
+pub const 关于_字体_OFL: &str = "SIL Open Font License 1.1";
 
 /// 第三方素材与依赖声明 —— 同样**内联**，编译期不依赖任何仓库文件。
 ///
 /// ⚠️ 现在有**两份**：仓库里的 `第三方素材与依赖声明.md`（发行包要放）与这里的字面量。
 ///    改内容要**两处一起改**。
-pub const 第三方声明_原文: &str = r#"# 第三方素材与依赖声明
+pub const 第三方声明_原文: &str = r#"
 
-本文件说明「暂停喵」二进制与源码中包含的**第三方素材**及其授权。
+本文件说明「暂停喵」二进制与源码中包含的第三方素材及其授权。
 软件本体采用 [MIT](LICENSE) 授权。
 
----
+1. HUD 识别模板（`assets/*.png`）—— 来自上游开源项目
 
-## 1. HUD 识别模板（`assets/*.png`）—— 来自上游开源项目
+暂停喵的暂停识别靠比对游戏 HUD 图标。这些模板图取自同为 MIT 授权的开源项目明日方舟可视化剪暂停与变速工具（arknight-auto-editing）：
+https://github.com/liemark/arknight-auto-editing（MIT，Copyright (c) 2026 liemark）
 
-暂停喵的暂停识别靠比对游戏 HUD 图标。这些模板图**取自**同为 MIT 授权的
-开源项目 **`arknight-auto-editing`**（*明日方舟可视化剪暂停与变速工具*）：
+1倍.png → templates_1x/Screenshot_20251103-024931.png
+2倍.png → templates_2x/Screenshot_20251103-024858.png
+继续.png → templates_play/Screenshot_20251103-024858.png
+暂停.png → 由截图裁出放大
 
-| 本仓库文件 | 上游对应文件 | 关系 |
-|---|---|---|
-| `assets/1倍.png` | `templates_1x/Screenshot_20251103-024931.png` | **逐字节相同** |
-| `assets/2倍.png` | `templates_2x/Screenshot_20251103-024858.png` | **逐字节相同** |
-| `assets/继续.png` | `templates_play/Screenshot_20251103-024858.png` | **逐字节相同** |
-| `assets/暂停.png` | —（由上游截图裁出的倍速小箭头放大 ×1.9） | 衍生自上游素材 |
+按 MIT 条款,以上素材在此保留其原始版权声明与许可。其余暂停识别相关的实现（定点 NCC 匹配、判据、跳帧与继承、段构建等）均为本项目独立重写，详见 文档/算法说明.md
 
-> 上游：`https://github.com/liemark/arknight-auto-editing`（MIT，Copyright (c) 2026 liemark）
+2. 内嵌字体（cjk.ttf）
 
-按 MIT 条款，以上素材在此**保留其原始版权声明与许可**：
+中文字形子集，来自 Noto Sans SC / Noto Sans Symbols 2 / Noto Emoji，授权为 **SIL Open Font License 1.1**。
 
-```
-MIT License
-Copyright (c) 2026 liemark
-（完整文本见上游仓库；本仓库的 LICENSE 同为 MIT）
-```
+- 完整许可文本：已内联进程序（帮助 → 关于字体）
+- 处理方式：从完整字体裁剪子集只保留UI实际用到的字形，未修改字形本身。
+- 目的：不依赖 Windows 的微软雅黑等系统字体。
 
-其余暂停识别相关的实现（定点 NCC 匹配、判据、跳帧与继承、段构建）均为本项目
-**独立重写**，详见 `文档/算法说明.md`。
+3. Rust 依赖
 
-## 2. 内嵌字体（`assets/cjk.ttf`）
+eframe / egui / winit / glow：UI与窗口（MIT / Apache-2.0）
+rfd：原生文件对话框 / 崩溃弹窗（MIT / Apache-2.0）
+ureq（rustls）：下载定制 ffmpeg（TLS）（MIT / Apache-2.0）
 
-中文字形子集，来自 **Noto Sans SC / Noto Sans Symbols 2 / Noto Emoji**，
-授权为 **SIL Open Font License 1.1**。
+依赖树与精确版本见 Cargo.lock。
 
-- 完整许可文本：**已内联进程序**（界面「帮助 → 关于字体」页可直接看到；源码见 `src/ui_text.rs` 的 `OFL_原文`）
-- 处理方式：从上游字体**裁剪子集**（10.07 MB → 2.37 MB），只保留界面实际用到的字形，
-  未修改字形本身（OFL 允许）。
-- 目的：**零系统字体依赖** —— 不依赖 Windows 的微软雅黑等系统字体。
+4. 外部依赖组件
 
-## 3. Rust 依赖（构建期，不随二进制分发源码）
+FFmpeg —— 本工具通过命令行调用其完成解码与编码；
 
-| crate | 用途 | 授权 |
-|---|---|---|
-| `eframe` / `egui` / `winit` / `glow` | 界面与窗口 | MIT / Apache-2.0 |
-| `png` | 解 HUD 模板 PNG | MIT / Apache-2.0 |
-| `rfd` | 原生文件对话框 / 崩溃弹窗 | MIT / Apache-2.0 |
-| `ureq`（rustls） | 下载定制 ffmpeg（TLS） | MIT / Apache-2.0 |
-| `zip` | 流式解压 ffmpeg 包 | MIT |
+5. 字体/图标的生成工具说明
 
-依赖树与精确版本见 `Cargo.lock`。
-
-## 4. 外部程序（不随本项目分发）
-
-**FFmpeg** —— 本工具通过命令行调用外部 `ffmpeg.exe` 完成解码与编码，
-**不包含任何 FFmpeg 代码或二进制**。用户自备，或由应用按
-`文档/FFmpeg精简与分发方案.md` 描述的流程从第三方镜像下载
-（LGPL/GPL 取决于用户选择的构建；本项目不修改、不静态链接 FFmpeg）。
-
-## 5. 字体/图标的生成工具说明
-
-`开发工具/make_font_subset.py` 用于从 Noto 原始字体生成 `assets/cjk.ttf` 子集；
+开发工具/make_font_subset.py用于从 Noto 原始字体生成 assets/cjk.ttf 子集；
 运行它需要自行下载 Noto 字体（OFL 1.1），本仓库不分发未裁剪的原始字体。
 "#;
-pub const 关于_许可_开头: &str = "本程序采用 MIT 许可证（原文如下，可直接选中复制）：";
-pub const 关于_许可_第三方: &str = "第三方素材与依赖（HUD 模板来自上游项目，必须署名）：";
+pub const 关于_许可_开头: &str = "\
+本程序采用 MIT 许可证
+
+";
+pub const 关于_许可_第三方: &str = "第三方素材与依赖：";
 
 // ══════════════════════════ 浮窗：自检 ══════════════════════════
 

@@ -821,7 +821,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             }
         }
 
-        // ── 冻结分析硬件：把两个档位翻成 ffmpeg 的输入参数与滤镜 ──
+        // ── 冻结前帧缩放硬件：把两个档位翻成 ffmpeg 的输入参数与滤镜 ──
         //    GPU 会先 `-hwaccels` 查能力、再**实测一帧**，过不了就回退 CPU；
         //    CUDA 目前按用户要求直接路由到 CPU；
         //    混合档 = 第 1 遍 CPU 软解 + 第 2 遍 GPU 硬解，两条管道并行。

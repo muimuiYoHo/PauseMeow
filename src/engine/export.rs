@@ -270,7 +270,6 @@ pub struct 音频格式项 {
     pub 扩展: &'static str,
     /// 转码编码器（None = 跟随原格式：复制优先、FLAC 兜底）
     pub 编码: Option<&'static str>,
-    pub 说明: &'static str,
 }
 
 pub const 音频格式表: [音频格式项; 5] = [
@@ -278,31 +277,26 @@ pub const 音频格式表: [音频格式项; 5] = [
         名称: "跟随原格式",
         扩展: "",
         编码: None,
-        说明: "能直接复制就复制（aac→m4a / mp3 / flac / pcm→wav），复制不了自动转 FLAC（无损）",
     },
     音频格式项 {
         名称: "FLAC",
         扩展: "flac",
         编码: Some("flac"),
-        说明: "无损压缩（PR 支持），体积约为 WAV 的 60%",
     },
     音频格式项 {
         名称: "WAV",
         扩展: "wav",
         编码: Some("pcm_s16le"),
-        说明: "无损未压缩、兼容性最广（体积最大）",
     },
     音频格式项 {
         名称: "MP3",
         扩展: "mp3",
         编码: Some("libmp3lame"),
-        说明: "有损通用档（VBR ~190kbps）",
     },
     音频格式项 {
         名称: "AAC",
         扩展: "m4a",
         编码: Some("aac"),
-        说明: "有损通用档（m4a 封装，PR 原生支持）",
     },
 ];
 
