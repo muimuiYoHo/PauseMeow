@@ -562,15 +562,33 @@ pub fn show(
     }
 
     // ── 音频序列：响度曲线（分析尾段真算；#9ECB79）────────────────────────
+    //
+    // 2026-10-17 用户反馈两件事：「还是按帧、一格一格的台阶」+「太小的地方
+    // 没有响度」——① 放大到每帧 ≥1 列时改为**帧间线性插值**（平滑包络，不再
+    // 是硬台阶）；② 分析侧的 dB 区间底已放宽到 −65（见 `decode::响度底dB`），
+    // 安静但可闻的内容也会出图。
     if !a.响度.is_empty() {
         let 高 = (音底 - 音顶) - 4.0;
         for c in 0..cols {
-            let f0 = 原点 + (c as f32 / ppf) as usize;
-            let f1 = 原点 + ((c as f32 + 1.0) / ppf).ceil() as usize;
-            let mut v = 0.0f32;
-            for f in f0..f1.min(a.响度.len()) {
-                v = v.max(a.响度[f].clamp(0.0, 1.0));
-            }
+            let v = if ppf >= 1.0 {
+                // 深放大：按列中心连续取样 → 相邻帧之间画斜坡（像波形包络线）
+                let 位 = 原点 as f32 + (c as f32 + 0.5) / ppf;
+                let 整 = 位.floor().max(0.0);
+                let f = 整 as usize;
+                let 小数 = 位 - 整;
+                let v0 = a.响度.get(f).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                let v1 = a.响度.get(f + 1).copied().unwrap_or(v0).clamp(0.0, 1.0);
+                v0 + (v1 - v0) * 小数
+            } else {
+                // 缩略：按像素列取峰值（不漏峰）
+                let f0 = 原点 + (c as f32 / ppf) as usize;
+                let f1 = 原点 + ((c as f32 + 1.0) / ppf).ceil() as usize;
+                let mut v = 0.0f32;
+                for f in f0..f1.min(a.响度.len()) {
+                    v = v.max(a.响度[f].clamp(0.0, 1.0));
+                }
+                v
+            };
             if v <= 0.001 {
                 continue;
             }

@@ -68,6 +68,25 @@ impl 面板 {
     }
 }
 
+/// 调色板截图 → PNG（调试用；`png` 本来就是依赖，见 Cargo.toml）。
+fn 存png(路径: &str, img: &egui::ColorImage) -> Result<(), String> {
+    let f = std::fs::File::create(路径).map_err(|e| e.to_string())?;
+    let mut e = png::Encoder::new(
+        std::io::BufWriter::new(f),
+        img.size[0] as u32,
+        img.size[1] as u32,
+    );
+    e.set_color(png::ColorType::Rgba);
+    e.set_depth(png::BitDepth::Eight);
+    let mut w = e.write_header().map_err(|x| x.to_string())?;
+    let mut 数据: Vec<u8> = Vec::with_capacity(img.pixels.len() * 4);
+    for p in &img.pixels {
+        数据.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+    }
+    w.write_image_data(&数据).map_err(|x| x.to_string())?;
+    Ok(())
+}
+
 /// 停靠位。中央位**不独占**：多个面板停中央就纵向堆叠，之间是原生可拖拽分界线。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum 停靠位 {
@@ -241,6 +260,8 @@ pub struct App {
     /// 「关于」三个窗各自的开合（索引同 `ui_text::帮助_条目`）。
     /// ⚠️ 是**三个独立窗**，不是"一个窗切换页" —— 用户明确要求别共用。
     show_about: [bool; 3],
+    /// 插件详情子窗各自的开合（索引 = 插件列表项；窗口标题 = 项名称 —— 2026-10-17 用户要求）
+    插件详情: [bool; 4],
     show_picker: bool,
     picker_dir: std::path::PathBuf,
     picker_sel: Option<std::path::PathBuf>,
@@ -298,6 +319,8 @@ pub struct App {
     #[allow(dead_code)]
     /// 候选已连续稳定的帧数（防抖计数）
     吸附停留: u32,
+    /// 本帧要描的焦点环（所有面板画完后统一画 —— 2026-10-17 修「边框融合」）
+    焦点框: Option<(egui::LayerId, egui::Rect)>,
     /// **当前获得焦点的面板**（点过哪个面板就是哪个）。
     ///
     /// 同一时刻**只有一个**：点另一个面板会直接顶掉前一个（PR 也是这个行为）。
@@ -317,6 +340,16 @@ pub struct App {
     // 而 egui 原生折叠头拖不出那个版式。
     /// 参数面板的四个分组头（ffmpeg / 性能 / 判据 / 导出）的展开状态
     参数组展开: [bool; 4],
+    /// 属性面板的**子页**：0 = 元数据 / 1 = 参数（**切换显示**，不是两块常驻
+    /// 摊开 —— 2026-10-17 用户定稿；和「操作」面板的标签页同款）
+    属性子页: usize,
+    /// 调试截图（`ZT_SHOT=<png 路径>`，配合 `ZT_SHOT_AF` 秒数）：跑够时间抓一帧
+    /// 存盘 —— 自动化复核 UI 用（配合 `ZT_FOCUS_SET` 预置焦点）
+    调试截图: Option<(String, f32, bool)>,
+    /// `ZT_FOCUS_SET=<0..3>`：启动后把焦点预置到指定面板（0=属性/1=节目/2=操作/3=时间）
+    焦点预置: Option<usize>,
+    /// 首次 tick 的时刻（调试截图计时用）
+    tick刻: Option<std::time::Instant>,
 
     /// 系统文件对话框在独立线程里跑，结果用 channel 回传（见 open_system_dialog）
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
@@ -410,9 +443,11 @@ impl App {
             // 用户口径：默认 = 逻辑线程 − 4
             cpu线程: engine::hw::默认线程(),
             工作池: engine::hw::默认池(), // SIMD 后实测无收益，默认关（UI 可开）
-            分段数: 4, // 段版默认 4 段（2026-10-15 实测 3 段更快，默认暂不变）
-            gpu混合: false, // GPU 混合（需 ffmpeg_mui，默认关）
-            gpu段位置: 0,   // 0 = 末尾段
+            // ★ 以下三行 = 历史最优实测（用户 2026-10-17 要求「按历史最好数据
+            //   填默认参数值」）：4 段 + GPU 混合 + 中后段 = 3k 达成的那套。
+            分段数: 4,
+            gpu混合: true, // GPU 混合（需 ffmpeg_mui）—— 历史最优默认开
+            gpu段位置: 1,  // 1 = 中后段（实测更快）
             自动补下载: false, // 默认关（首次下载必须手动同意；见字段文档）
             设置待落盘: false,
             上次设置变更: None,
@@ -426,10 +461,11 @@ impl App {
             跳过去块滤波: true,
             流水线: true,
             ncc硬件: 0,
-            导出硬件: 0,
+            导出硬件: 1, // GPU（历史最优：全片 35.9s）
             编码格式: 0,
             container: 0,
             out_name: T::参数_输出名默认.into(),
+            焦点框: None,
             焦点面板: None,
             exporting: false,
             export_cancel: std::sync::Arc::new(
@@ -449,6 +485,7 @@ impl App {
             // `ZT_SELFTEST=1` 强制弹出（调试自检本身用）。
             show_selftest: std::env::var("ZT_SELFTEST").is_ok(),
             show_about: [false; 3],
+            插件详情: [false; 4],
             show_picker: false,
             picker_dir: std::env::current_dir().unwrap_or_else(|_| ".".into()),
             picker_sel: None,
@@ -477,6 +514,19 @@ impl App {
             自检已因失败弹出: false,
 
             参数组展开: [true, true, true, true],
+            属性子页: 0,
+            调试截图: std::env::var("ZT_SHOT").ok().map(|p| {
+                (
+                    p,
+                    std::env::var("ZT_SHOT_AF")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(20.0),
+                    false,
+                )
+            }),
+            焦点预置: std::env::var("ZT_FOCUS_SET").ok().and_then(|s| s.parse().ok()),
+            tick刻: None,
             ff: None,
             ff_探测中: false,
             ff_rx: None,
@@ -602,6 +652,32 @@ impl App {
             变了 = true;
         }
 
+        // ── 一次性迁移（2026-10-17，用户要求「按历史最好数据填默认参数值」）──
+        // 性能组 + 导出硬件这组键换到「历史最优默认」= 4 段 + GPU 混合（中后段）
+        // + 满线程 + 导出 GPU（3k 达成的那套）。旧存档里的 set_seg=3 等值不再沿用。
+        // 只做一次：落一个 perf_ver=2 记号，之后一切照常（用户此后改的值继续尊重）。
+        if 读("perf_ver") != "2" {
+            self.冻结解码 = 0;
+            self.冻结计算 = 0;
+            self.cpu线程 = engine::hw::默认线程();
+            self.跳过去块滤波 = true;
+            self.分段数 = 4;
+            self.gpu混合 = true;
+            self.gpu段位置 = 1;
+            self.skip = 2;
+            self.工作池 = engine::hw::默认池();
+            self.ncc硬件 = 0;
+            self.流水线 = true;
+            self.导出硬件 = 1;
+            变了 = true;
+            engine::push_log(
+                &self.shared,
+                "性能参数已填入历史最优默认（4 段 + GPU 混合·中后段 + 满线程 + 导出 GPU）"
+                    .to_owned(),
+            );
+            self.存性能设置(); // 同时落 perf_ver=2 记号（下次不再迁移）
+        }
+
         if 变了 {
             engine::push_log(
                 &self.shared,
@@ -679,6 +755,7 @@ impl App {
             ("set_cthreads", self.cpu线程.to_string()),
             ("set_skiplf", 布(self.跳过去块滤波)),
             ("set_seg", self.分段数.to_string()),
+            ("perf_ver", "2".to_string()),
             ("set_gpu_mix", 布(self.gpu混合)),
             ("set_gpu_seg_pos", self.gpu段位置.to_string()),
             ("set_auto_dl", 布(self.自动补下载)),
@@ -1285,135 +1362,179 @@ impl App {
         crate::theme::内部分隔线(ui);
         ui.add_space(6.0);
 
-        // 通用子状态行（✓/✗ + 引擎版本）
-        let 子行 = |ui: &mut egui::Ui, 名: &str, 就绪: bool, 版本: &str| {
-            ui.horizontal(|ui| {
-                ui.add_space(26.0);
-                if 就绪 {
-                    ui.colored_label(egui::Color32::from_rgb(80, 190, 110), "✓");
-                } else {
-                    ui.colored_label(egui::Color32::from_rgb(230, 170, 70), "✗");
+        // ── 四个插件项（2026-10-17 用户要求「列表放 4 个项」，预增「音频提纯」）──
+        // 列表一行一项：**项名可点 → 该项自己的详情子窗**（子窗标题 = 项名称）；
+        // 行右侧只留一枚状态徽章（就绪 / 缺失 / 下载中 / 筹备中），明细都在子窗里。
+        for i in 0..4usize {
+            let (态, 按钮) = match i {
+                0 => {
+                    let 进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
+                    match 进度 {
+                        Some(p) => (插件态::下载中(p), None),
+                        None if self.组件快照.mui => (插件态::就绪, None),
+                        None => (插件态::缺失, Some(T::组件_下载)),
+                    }
                 }
-                ui.label(
-                    egui::RichText::new(名)
-                        .size(11.5)
-                        .color(crate::theme::弱文字色(ui)),
-                );
-                if !版本.is_empty() {
-                    ui.label(
-                        egui::RichText::new(format!("v{版本}"))
-                            .size(11.0)
-                            .color(crate::theme::弱文字色(ui)),
-                    );
+                3 => (插件态::筹备中, None),
+                _ => {
+                    let 组成 = if i == 1 {
+                        engine::dlss::CUDA插件组成
+                    } else {
+                        engine::dlss::DLSS插件组成
+                    };
+                    let 缺 = engine::dlss::插件缺失项(组成);
+                    let 进度 = self
+                        .dlss下载
+                        .as_ref()
+                        .filter(|(n, _, _)| 组成.iter().any(|(_, f)| f == n))
+                        .map(|(_, 已, 总)| (*已, *总));
+                    match 进度 {
+                        Some(p) => (插件态::下载中(p), None),
+                        None if 缺.is_empty() => (插件态::就绪, None),
+                        None => (插件态::缺失, Some(T::插件_下载缺失)),
+                    }
                 }
-            });
-        };
-
-        // ══ 插件 ①：mui ══
-        let mui进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
-        if 组件行(
-            ui,
-            T::插件_mui名,
-            T::插件_mui说明,
-            self.组件快照.mui,
-            "",
-            mui进度,
-            (!self.组件快照.mui).then_some(T::组件_下载),
-        ) {
-            self.开始下载mui();
-        }
-        ui.add_space(2.0);
-        crate::theme::内部分隔线(ui);
-        ui.add_space(4.0);
-
-        // ══ 插件 ②：CUDA（超分链；2026-10-17 从原「CUDA DLSS」拆出）══
-        let mut 触发cuda = false;
-        {
-            let 缺 = engine::dlss::插件缺失项(engine::dlss::CUDA插件组成);
-            let 进度 = self
-                .dlss下载
-                .as_ref()
-                .filter(|(n, _, _)| engine::dlss::CUDA插件组成.iter().any(|(_, f)| f == n))
-                .map(|(_, 已, 总)| (*已, *总));
-            if 组件行(
-                ui,
-                T::插件_cuda名,
-                T::插件_cuda说明,
-                缺.is_empty(),
-                "",
-                进度,
-                (!缺.is_empty()).then_some(T::插件_下载缺失),
-            ) {
-                触发cuda = true;
+            };
+            let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 态, 按钮);
+            if 点名 {
+                self.插件详情[i] = true;
             }
-        }
-        子行(
-            ui,
-            &format!("超分工具 {}", engine::dlss::工具名),
-            self.组件快照.工具超分,
-            "",
-        );
-        子行(
-            ui,
-            &format!("DLISR 引擎 {}", engine::dlss::引擎名),
-            self.组件快照.dlisr,
-            "",
-        );
-        if 触发cuda {
-            self.开始下载插件(engine::dlss::CUDA插件组成);
-        }
-        ui.add_space(2.0);
-        crate::theme::内部分隔线(ui);
-        ui.add_space(4.0);
-
-        // ══ 插件 ③：DLSS（DLAA / 帧生成）══
-        let mut 触发dlss = false;
-        {
-            let 缺 = engine::dlss::插件缺失项(engine::dlss::DLSS插件组成);
-            let 进度 = self
-                .dlss下载
-                .as_ref()
-                .filter(|(n, _, _)| engine::dlss::DLSS插件组成.iter().any(|(_, f)| f == n))
-                .map(|(_, 已, 总)| (*已, *总));
-            if 组件行(
-                ui,
-                T::插件_dlss名,
-                T::插件_dlss说明,
-                缺.is_empty(),
-                "",
-                进度,
-                (!缺.is_empty()).then_some(T::插件_下载缺失),
-            ) {
-                触发dlss = true;
+            if 点钮 {
+                match i {
+                    0 => self.开始下载mui(),
+                    1 => self.开始下载插件(engine::dlss::CUDA插件组成),
+                    2 => self.开始下载插件(engine::dlss::DLSS插件组成),
+                    _ => {}
+                }
             }
-        }
-        子行(
-            ui,
-            &format!("帧生成工具 {}", engine::dlss::帧生成工具名),
-            self.组件快照.工具zt,
-            "",
-        );
-        子行(
-            ui,
-            &format!("帧生成引擎 {}", engine::dlss::帧生成引擎名),
-            self.组件快照.帧生成.is_some(),
-            self.组件快照.帧生成.as_deref().unwrap_or(""),
-        );
-        子行(
-            ui,
-            &format!("DLAA 引擎 {}", engine::dlss::DLAA引擎名),
-            self.组件快照.dlaa.is_some(),
-            self.组件快照.dlaa.as_deref().unwrap_or(""),
-        );
-        if 触发dlss {
-            self.开始下载插件(engine::dlss::DLSS插件组成);
+            ui.add_space(2.0);
+            crate::theme::内部分隔线(ui);
+            ui.add_space(4.0);
         }
 
-        ui.add_space(4.0);
-        子行(ui, "NGX 核心（驱动自带，无需下载）", self.组件快照.核心, "");
+        ui.add_space(2.0);
+        组件子行(ui, "NGX 核心（驱动自带，无需下载）", self.组件快照.核心, "");
         ui.add_space(6.0);
         if ui.small_button(T::组件_刷新).clicked() {
             self.刷新组件快照();
+        }
+    }
+
+    /// 插件详情子窗内容（索引：0=mui / 1=CUDA / 2=DLSS / 3=音频提纯）。
+    /// 由 `windows()` 以**项名称**为标题打开 —— 2026-10-17 用户要求。
+    fn 插件详情窗内容(&mut self, ui: &mut egui::Ui, i: usize) {
+        match i {
+            0 => {
+                ui.label(T::插件_mui说明);
+                ui.add_space(6.0);
+                let 进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
+                match 进度 {
+                    Some((已, 总)) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if 总 > 0 {
+                                crate::theme::下载进度条(ui, 已, 总);
+                            } else {
+                                ui.label(T::组件_下载中);
+                            }
+                        });
+                    }
+                    None if self.组件快照.mui => {
+                        ui.colored_label(egui::Color32::from_rgb(80, 190, 110), T::组件_就绪);
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(egui::Color32::from_rgb(230, 170, 70), T::组件_缺失);
+                            if ui.button(T::组件_下载).clicked() {
+                                self.开始下载mui();
+                            }
+                        });
+                    }
+                }
+            }
+            1 | 2 => {
+                if i == 1 {
+                    ui.label(T::插件_cuda说明);
+                } else {
+                    ui.label(T::插件_dlss说明);
+                }
+                ui.add_space(6.0);
+                if i == 1 {
+                    组件子行(
+                        ui,
+                        &format!("超分工具 {}", engine::dlss::工具名),
+                        self.组件快照.工具超分,
+                        "",
+                    );
+                    组件子行(
+                        ui,
+                        &format!("DLISR 引擎 {}", engine::dlss::引擎名),
+                        self.组件快照.dlisr,
+                        "",
+                    );
+                } else {
+                    组件子行(
+                        ui,
+                        &format!("帧生成工具 {}", engine::dlss::帧生成工具名),
+                        self.组件快照.工具zt,
+                        "",
+                    );
+                    组件子行(
+                        ui,
+                        &format!("帧生成引擎 {}", engine::dlss::帧生成引擎名),
+                        self.组件快照.帧生成.is_some(),
+                        self.组件快照.帧生成.as_deref().unwrap_or(""),
+                    );
+                    组件子行(
+                        ui,
+                        &format!("DLAA 引擎 {}", engine::dlss::DLAA引擎名),
+                        self.组件快照.dlaa.is_some(),
+                        self.组件快照.dlaa.as_deref().unwrap_or(""),
+                    );
+                }
+                ui.add_space(6.0);
+                let 组成 = if i == 1 {
+                    engine::dlss::CUDA插件组成
+                } else {
+                    engine::dlss::DLSS插件组成
+                };
+                let 缺 = engine::dlss::插件缺失项(组成);
+                let 进度 = self
+                    .dlss下载
+                    .as_ref()
+                    .filter(|(n, _, _)| 组成.iter().any(|(_, f)| f == n))
+                    .map(|(_, 已, 总)| (*已, *总));
+                match 进度 {
+                    Some((已, 总)) => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if 总 > 0 {
+                                crate::theme::下载进度条(ui, 已, 总);
+                            } else {
+                                ui.label(T::组件_下载中);
+                            }
+                        });
+                    }
+                    None if 缺.is_empty() => {
+                        ui.colored_label(egui::Color32::from_rgb(80, 190, 110), T::组件_就绪);
+                    }
+                    None => {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(egui::Color32::from_rgb(230, 170, 70), T::组件_缺失);
+                            if ui.button(T::插件_下载缺失).clicked() {
+                                self.开始下载插件(组成);
+                            }
+                        });
+                    }
+                }
+            }
+            _ => {
+                ui.label(T::插件_提纯说明);
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(T::插件_筹备中).color(crate::theme::弱文字色(ui)),
+                );
+            }
         }
     }
 
@@ -1516,6 +1637,10 @@ impl App {
     /// 每帧的公共逻辑（轮询结果、fps、dump）
     fn tick(&mut self, ctx: &egui::Context) {
         self.frames_drawn += 1;
+        if self.tick刻.is_none() {
+            self.tick刻 = Some(std::time::Instant::now());
+        }
+        self.调试截图(ctx);
         let dt = ctx.input(|i| i.stable_dt);
         self.selftest.fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
 
@@ -1909,9 +2034,112 @@ impl App {
 
     // ── 面板内容：参数 ──────────────────────────────────
     fn 参数面板内容(&mut self, ui: &mut egui::Ui) {
-        ui.scope(|ui| {
+        // ── 子页切换（2026-10-17 用户定稿）──
+        // 「元数据 / 参数」两个切换标签**水平并列**、内容**切换显示** —— 不再
+        // 两块常驻摊开占空间（与「操作」面板的标签页同款）。
+        // ⚠️ 面板宽度已**撤回**到原来的 280 默认（上一版为两列加宽到 460、
+        //    最小 330 —— 用户点名"为什么参数面板会自动扩大"，一并撤回）。
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.属性子页, 0, T::子面板_元数据);
+            ui.selectable_value(&mut self.属性子页, 1, T::子面板_参数);
+        });
+        crate::theme::内部分隔线(ui);
+        // 子页内容：整幅面板宽度 + 自己的滚动条（滚动条由子面板提供）
+        match self.属性子页 {
+            0 => {
+                egui::ScrollArea::vertical()
+                    .id_salt("属性页_元数据")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.属性_元数据列(ui));
+            }
+            _ => {
+                egui::ScrollArea::vertical()
+                    .id_salt("属性页_参数")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| self.属性_参数列(ui));
+            }
+        }
+    }
+
+    /// 属性子页：**元数据**（内容独立滚动 —— 2026-10-17）
+    fn 属性_元数据列(&mut self, ui: &mut egui::Ui) {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(T::参数_打开视频).clicked() {
+                            self.open_system_dialog();
+                        }
+                        if ui
+                            .add_enabled(self.video.is_some(), egui::Button::new(T::参数_重新分析))
+                            .on_hover_text(T::参数_重新分析_提示)
+                            .clicked()
+                        {
+                            if let Some(v) = self.video.clone() {
+                                self.start_real(&v);
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(T::参数_重置).clicked() {
+                            self.analysis = None;
+                            self.live = None;
+                            self.cur = 0;
+                            self.previewer = None;
+                        }
+                        match &self.video {
+                            Some(v) => {
+                                let name = std::path::Path::new(v)
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| v.clone());
+                                ui.weak(name);
+                            }
+                            None => {
+                                ui.weak(T::参数_未打开视频);
+                            }
+                        }
+                    });
+                    self.selftest.mark("按钮 Button", "");
+
+                    // 进度条已移到底部状态栏（2026-10-17 用户要求：放信息栏中间、
+                    // 基本吃满剩余长度）—— 此面板不再重复显示。
+
+                    if let Some(a) = self.analysis.clone() {
+                        crate::theme::内部分隔线(ui);
+                        egui::Grid::new("stats").num_columns(2).striped(true).show(ui, |ui| {
+                            ui.label(T::统计_总帧数);
+                            ui.label(format!("{}", a.frames));
+                            ui.end_row();
+                            ui.label(T::统计_总时长);
+                            ui.label(T::统计_时长秒(a.duration()));
+                            ui.end_row();
+                            ui.label(T::统计_暂停段);
+                            ui.label(T::统计_段(a.segments.len()));
+                            ui.end_row();
+                            ui.label(T::统计_拟删除);
+                            ui.label(T::统计_帧与时长(a.deleted_frames(), a.seconds_saved()));
+                            ui.end_row();
+                            ui.label(T::统计_确定误删);
+                            ui.label(T::统计_帧(a.certain_misdelete()));
+                            ui.end_row();
+                            ui.label(T::统计_判据);
+                            ui.label(if a.used_hud { T::判据_全量 } else { T::判据_仅冻结 });
+                            ui.end_row();
+                            ui.label(T::统计_手动抢救);
+                            ui.label(T::统计_帧(a.kept_frames()));
+                            ui.end_row();
+                            ui.label(T::统计_分析耗时);
+                            ui.label(T::统计_耗时(a.elapsed_ms, a.frames));
+                            ui.end_row();
+                        });
+                        self.selftest.mark("网格 Grid", "统计表 + 段列表");
+                    }
+
+    }
+
+    /// 属性子页：**参数**（内容独立滚动 —— 2026-10-17）
+    fn 属性_参数列(&mut self, ui: &mut egui::Ui) {
                 ui.add_space(2.0);
-                ui.heading(T::参数_标题);
 
                 // ── 组 0：ffmpeg（独立分组 —— 2026-10-15 用户要求）──
                 //
@@ -1969,8 +2197,8 @@ impl App {
                     self.cpu线程 = engine::hw::默认线程();
                     self.工作池 = engine::hw::默认池();
                     self.分段数 = 4;
-                    self.gpu混合 = false;
-                    self.gpu段位置 = 0;
+                    self.gpu混合 = true; // 历史最优默认（2026-10-17）
+                    self.gpu段位置 = 1;  // 中后段
                     self.跳过去块滤波 = true;
                     self.流水线 = true;
                     self.ncc硬件 = 0;
@@ -2473,7 +2701,7 @@ impl App {
                     self.参数组展开[3] = !self.参数组展开[3];
                 }
                 if 重导 {
-                    self.导出硬件 = 0;
+                    self.导出硬件 = 1; // GPU（历史最优默认；2026-10-17）
                     self.编码格式 = 0;
                     self.container = 0;
                     self.编码效率 = 0;
@@ -2875,77 +3103,6 @@ impl App {
                     self.selftest.mark("属性面板导出组", "下拉 + 开关 + 导出按钮");
                 }
 
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(T::参数_打开视频).clicked() {
-                        self.open_system_dialog();
-                    }
-                    if ui
-                        .add_enabled(self.video.is_some(), egui::Button::new(T::参数_重新分析))
-                        .on_hover_text(T::参数_重新分析_提示)
-                        .clicked()
-                    {
-                        if let Some(v) = self.video.clone() {
-                            self.start_real(&v);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if ui.button(T::参数_重置).clicked() {
-                        self.analysis = None;
-                        self.live = None;
-                        self.cur = 0;
-                        self.previewer = None;
-                    }
-                    match &self.video {
-                        Some(v) => {
-                            let name = std::path::Path::new(v)
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| v.clone());
-                            ui.weak(name);
-                        }
-                        None => {
-                            ui.weak(T::参数_未打开视频);
-                        }
-                    }
-                });
-                self.selftest.mark("按钮 Button", "");
-
-                // 进度条已移到底部状态栏（2026-10-17 用户要求：放信息栏中间、
-                // 基本吃满剩余长度）—— 此面板不再重复显示。
-
-                if let Some(a) = self.analysis.clone() {
-                    crate::theme::内部分隔线(ui);
-                    egui::Grid::new("stats").num_columns(2).striped(true).show(ui, |ui| {
-                        ui.label(T::统计_总帧数);
-                        ui.label(format!("{}", a.frames));
-                        ui.end_row();
-                        ui.label(T::统计_总时长);
-                        ui.label(T::统计_时长秒(a.duration()));
-                        ui.end_row();
-                        ui.label(T::统计_暂停段);
-                        ui.label(T::统计_段(a.segments.len()));
-                        ui.end_row();
-                        ui.label(T::统计_拟删除);
-                        ui.label(T::统计_帧与时长(a.deleted_frames(), a.seconds_saved()));
-                        ui.end_row();
-                        ui.label(T::统计_确定误删);
-                        ui.label(T::统计_帧(a.certain_misdelete()));
-                        ui.end_row();
-                        ui.label(T::统计_判据);
-                        ui.label(if a.used_hud { T::判据_全量 } else { T::判据_仅冻结 });
-                        ui.end_row();
-                        ui.label(T::统计_手动抢救);
-                        ui.label(T::统计_帧(a.kept_frames()));
-                        ui.end_row();
-                        ui.label(T::统计_分析耗时);
-                        ui.label(T::统计_耗时(a.elapsed_ms, a.frames));
-                        ui.end_row();
-                    });
-                    self.selftest.mark("网格 Grid", "统计表 + 段列表");
-                }
-            });
     }
 
     // ── 固定的底部状态栏（不属于四个面板）───────────────
@@ -3180,16 +3337,7 @@ impl App {
                     Some(a) => T::预览_来源(&a.source),
                     None => T::预览_无数据.into(),
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let 弱 = crate::theme::弱文字色(ui);
-                    ui.label(egui::RichText::new("…").size(14.0).color(弱));
-                    let running = self.shared.lock().map(|g| g.running).unwrap_or(false);
-                    if !running && self.previewer.is_some() {
-                        if let Some(f) = &self.live {
-                            ui.weak(T::预览_按需取帧帧号(f.frame));
-                        }
-                    }
-                });
+                // 2026-10-17 用户要求：删「按需取帧 第 N 帧」提示（连同旁边的装饰省略号）。
             });
             // 媒体行下面的分隔线（跟分组头下面那条同款）
             crate::theme::细分隔线(ui);
@@ -3299,9 +3447,12 @@ impl App {
         let fps = if a.fps > 0.0 { a.fps } else { 60.0 };
         let mut seek = None;
         let mut toggle = None;
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // 2026-10-17 用户要求：面板窄时**出水平滚动条**，不要挤压列 ——
+                // 给内容一个最小宽度，放不下就横滚（列永不压缩）。
+                ui.set_min_width(560.0);
                 egui::Grid::new("segs").num_columns(6).striped(true).show(ui, |ui| {
                     for h in T::段表_表头 {
                         ui.label(egui::RichText::new(h).strong());
@@ -3356,10 +3507,12 @@ impl App {
             }
         });
         crate::theme::内部分隔线(ui);
-        egui::ScrollArea::vertical()
+        egui::ScrollArea::both()
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                // 日志行**不折行** —— 长了就横向滚（与段表同口径；2026-10-17）
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 let logs = self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
                 let f = self.log_filter.to_lowercase();
                 for l in logs.iter().filter(|l| f.is_empty() || l.to_lowercase().contains(&f)) {
@@ -3431,6 +3584,24 @@ impl App {
                 });
             if !开 {
                 self.show_components = false;
+            }
+        }
+
+        // ── 插件详情子窗 ×4（2026-10-17 用户要求：**子窗标题 = 项名称**）──
+        for i in 0..4usize {
+            if !self.插件详情[i] {
+                continue;
+            }
+            let mut 开 = true;
+            egui::Window::new(T::插件_项名(i))
+                .open(&mut 开)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(460.0)
+                .default_pos(egui::pos2(470.0 + 26.0 * i as f32, 150.0 + 26.0 * i as f32))
+                .show(ctx, |ui| self.插件详情窗内容(ui, i));
+            if !开 {
+                self.插件详情[i] = false;
             }
         }
 
@@ -3542,6 +3713,53 @@ impl App {
 
     /// 自检模式（--dump）：自动触发那些"可无副作用地自动化"的能力项，
     /// 让报告里 ✔ 的数量真实反映"开箱可用"的覆盖面。
+    /// 调试截图（`ZT_SHOT=<png 路径>` + `ZT_SHOT_AF=<秒，默认20>`）：
+    /// 跑够时间抓一帧整窗画面存盘；配合 `ZT_FOCUS_SET=<0..3>` 预置焦点面板，
+    /// 用于自动化复核 UI（焦点框 / 子面板 / 时间轴画法）。
+    fn 调试截图(&mut self, ctx: &egui::Context) {
+        if let Some(idx) = self.焦点预置 {
+            // 每帧硬置（防真实鼠标点击干扰，截图复核用）
+            if self.frames_drawn >= 15 {
+                self.焦点面板 = 面板::全部.get(idx.min(3)).copied();
+            }
+        }
+        let Some((路径, 延迟, 已发)) = &mut self.调试截图 else {
+            return;
+        };
+        let (路径, 延迟, 已发) = (路径.clone(), *延迟, *已发);
+        if !已发 {
+            let 已到 = self
+                .tick刻
+                .map(|t| t.elapsed().as_secs_f32() >= 延迟)
+                .unwrap_or(false);
+            if 已到 {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(
+                    egui::UserData::default(),
+                ));
+                self.调试截图 = Some((路径, 延迟, true));
+                eprintln!("[截图] 已请求（{延迟}s 到点）");
+            }
+            return;
+        }
+        // 已请求：收图 → 存 PNG
+        let 图 = ctx.input(|i| {
+            i.events.iter().find_map(|e| match e {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        match 图 {
+            Some(img) => {
+                match 存png(&路径, &img) {
+                    Ok(()) => eprintln!("[截图] 已存: {路径}"),
+                    Err(e) => eprintln!("[截图] 存盘失败: {e}"),
+                }
+                self.调试截图 = None;
+            }
+            None => ctx.request_repaint(),
+        }
+    }
+
     fn dump_drive(&mut self, ctx: &egui::Context) {
         if !self.dump {
             return;
@@ -3985,20 +4203,28 @@ impl App {
 
     fn 面板体(&mut self, ui: &mut egui::Ui, p: 面板) {
         self.面板头(ui, p);
-        // 面板内容整体可滚动：面板被挤窄/挤矮时内容不再"溢出不可达"。
-        // 预览面板自己会按剩余空间收缩，不需要滚动条（两套滚动会打架）。
+        // ── 滚动结构（2026-10-17 用户定案）──
+        // · 操作面板：**面板级不滚动** —— 滚动条由各标签页内容自己提供，
+        //   标签栏固定不动。之前外层 `ScrollArea::both` 水平一滚，会把它
+        //   连同内容一起拖走，体现不出"标签栏在上、内容在下"的层级与隔离。
+        // · 属性 / 时间：外层只做**纵向**滚（滚轮；子面板多了就用它滚）——
+        //   水平滚动整个去掉（横向一拖所有子面板一起滑的怪相，用户点名不要）。
         if p == 面板::预览 {
             self.预览面板内容(ui);
+        } else if p == 面板::操作 {
+            self.操作面板内容(ui);
+        } else if p == 面板::参数 {
+            // 属性：元数据/参数两列，各自带滚动条（2026-10-17 用户定案）
+            self.参数面板内容(ui);
         } else {
-            egui::ScrollArea::both()
+            egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     match p {
                         面板::参数 => self.参数面板内容(ui),
-                        面板::操作 => self.操作面板内容(ui),
                         面板::时间 => self.时间面板内容(ui),
-                        面板::预览 => unreachable!(),
+                        面板::操作 | 面板::预览 => unreachable!(),
                     }
                 });
         }
@@ -4135,13 +4361,15 @@ impl App {
         //   正解：**画进面板自己那一层**（根 `Ui` 的 layer）。同一层内按**绘制先后**
         //   排序，这一步在所有面板之后 ⇒ 框稳稳盖在面板内容上、又稳稳待在
         //   所有 `Area`（浮窗/菜单/提示）之下。
+        // ── 只**记录**，不在这里画（2026-10-17 修「节目和操作的面板焦点边框融合」）──
+        //
+        // 旧版：在面板画完后立刻描边 —— 后面才画的面板（左/右/中央）的背景会把
+        // 先画那块的环边缘**盖掉一截**，环就断断续续、和邻板的黑缝粘在一起，
+        // 观感就是"两个面板的边框融合了"。
+        // 现在：所有面板画完之后（见 `布局` 尾部）统一描一遍，且**向内收 2px、
+        // 圆角 3** —— 环老老实实待在被聚焦面板内部，和黑缝有明确间隙。
         if self.焦点面板 == Some(p) {
-            ctx.layer_painter(根层).rect_stroke(
-                区,
-                0.0,
-                egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
-                egui::StrokeKind::Inside,
-            );
+            self.焦点框 = Some((根层, 区));
         }
     }
 
@@ -4286,6 +4514,19 @@ impl App {
         // `停靠到`，与本函数无关）。`吸附层` / `拖动中` 这套代码**完整保留**，
         // 等抓手判定查清后把这一行取消注释即可恢复。
         //
+        // ── 焦点环：**所有面板画完之后**统一描一遍 ──
+        //
+        // 2026-10-17 修「节目和操作的面板焦点边框会融合」：旧版在面板自己画完
+        // 之后立刻描边，后画的面板背景会盖掉它一截（环断开、与邻板黑缝粘连）。
+        // 这里统一补画：向内收 2px + 圆角 3 —— 环明确待在聚焦面板内部。
+        if let Some((层, 区)) = self.焦点框.take() {
+            ctx.layer_painter(层).rect_stroke(
+                区.shrink(2.0),
+                3.0,
+                egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
+                egui::StrokeKind::Inside,
+            );
+        }
         // self.吸附层(&ctx);
         self.windows(&ctx);
     }
@@ -4543,53 +4784,83 @@ fn 关于_许可页(ui: &mut egui::Ui) {
 ///    锚定过的窗根本拖不动（拖完下一帧就弹回去）。三个错开一点，
 ///    同时开三个也不会完全叠在一起。
 /// 组件窗口的一行：名称（左）+ 状态/按钮（右）+ 说明（小字）；返回 true = 点了动作按钮。
-fn 组件行(
-    ui: &mut egui::Ui,
-    名: &str,
-    说明: &str,
-    就绪: bool,
-    版本: &str,
-    下载中: Option<(u64, u64)>,
-    按钮: Option<&str>,
-) -> bool {
-    let mut 点了 = false;
+/// 插件列表行的状态徽章（2026-10-17 列表改「4 项 + 详情子窗」后的形状）
+enum 插件态 {
+    就绪,
+    缺失,
+    下载中((u64, u64)),
+    筹备中,
+}
+
+/// 插件列表的一行：**项名可点**（→ 该项详情子窗，子窗标题 = 项名称）+
+/// 右侧状态/进度/按钮。返回 (项名被点, 按钮被点)。
+fn 插件行(ui: &mut egui::Ui, 名: &str, 态: 插件态, 按钮: Option<&str>) -> (bool, bool) {
+    let mut 点名 = false;
+    let mut 点钮 = false;
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(名).strong().size(13.0));
+        let t = egui::RichText::new(名).strong().size(13.0);
+        if ui
+            .add(egui::Button::new(t).frame(false))
+            .on_hover_text(crate::ui_text::插件_点名字提示)
+            .clicked()
+        {
+            点名 = true;
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some((已, 总)) = 下载中 {
-                ui.spinner();
-                if 总 > 0 {
-                    crate::theme::下载进度条(ui, 已, 总);
-                } else {
-                    ui.label(crate::ui_text::组件_下载中);
-                }
-            } else {
-                if 就绪 {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(80, 190, 110),
-                        crate::ui_text::组件_就绪版本(版本),
-                    );
-                } else {
-                    ui.colored_label(
-                        egui::Color32::from_rgb(230, 170, 70),
-                        crate::ui_text::组件_缺失,
-                    );
-                }
-                if let Some(文案) = 按钮 {
-                    if ui.button(文案).clicked() {
-                        点了 = true;
+            match 态 {
+                插件态::下载中((已, 总)) => {
+                    ui.spinner();
+                    if 总 > 0 {
+                        crate::theme::下载进度条(ui, 已, 总);
+                    } else {
+                        ui.label(crate::ui_text::组件_下载中);
                     }
+                }
+                插件态::就绪 => {
+                    ui.colored_label(egui::Color32::from_rgb(80, 190, 110), crate::ui_text::组件_就绪);
+                }
+                插件态::缺失 => {
+                    ui.colored_label(egui::Color32::from_rgb(230, 170, 70), crate::ui_text::组件_缺失);
+                    if let Some(文案) = 按钮 {
+                        if ui.button(文案).clicked() {
+                            点钮 = true;
+                        }
+                    }
+                }
+                插件态::筹备中 => {
+                    ui.label(
+                        egui::RichText::new(crate::ui_text::插件_筹备中)
+                            .color(crate::theme::弱文字色(ui)),
+                    );
                 }
             }
         });
     });
-    ui.label(
-        egui::RichText::new(说明)
-            .size(11.5)
-            .color(crate::theme::弱文字色(ui)),
-    );
-    ui.add_space(6.0);
-    点了
+    (点名, 点钮)
+}
+
+/// 组件明细子行（✓/✗ + 名 + 可选版本）—— 插件详情子窗用
+fn 组件子行(ui: &mut egui::Ui, 名: &str, 就绪: bool, 版本: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        if 就绪 {
+            ui.colored_label(egui::Color32::from_rgb(80, 190, 110), "✓");
+        } else {
+            ui.colored_label(egui::Color32::from_rgb(230, 170, 70), "✗");
+        }
+        ui.label(
+            egui::RichText::new(名)
+                .size(11.5)
+                .color(crate::theme::弱文字色(ui)),
+        );
+        if !版本.is_empty() {
+            ui.label(
+                egui::RichText::new(format!("v{版本}"))
+                    .size(11.0)
+                    .color(crate::theme::弱文字色(ui)),
+            );
+        }
+    });
 }
 
 fn 关于窗默认位(i: usize) -> egui::Pos2 {

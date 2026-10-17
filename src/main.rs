@@ -185,8 +185,9 @@ fn main() -> eframe::Result<()> {
                         it.next()?.trim().parse().ok()?,
                     ])
                 })
-                // 默认：屏幕工作区的 80% 宽 / 80% 高（拿不到显示器信息时退回 1380×920）
-                .unwrap_or_else(屏幕八成);
+                // 默认：屏幕的 **85%** 宽 / 85% 高（用户 2026-10-17 定，原为 80%；
+                // 拿不到显示器信息时退回 1380×920）
+                .unwrap_or_else(屏幕默认尺寸);
             let mut v = egui::ViewportBuilder::default()
                 .with_inner_size(尺寸)
                 .with_min_inner_size([960.0, 640.0])
@@ -219,7 +220,8 @@ fn main() -> eframe::Result<()> {
 /// 自己建一个 EventLoop 去问显示器，之后 eframe 再建就会拿到
 /// `WinitEventLoop(RecreationAttempt)` 直接起不来（实测踩过）。
 /// 所以这里直接问操作系统：Windows 走 `GetSystemMetrics`，其余平台退回固定尺寸。
-fn 屏幕八成() -> [f32; 2] {
+/// 默认窗口尺寸 = 屏幕的 **85%**（用户 2026-10-17 定）。
+fn 屏幕默认尺寸() -> [f32; 2] {
     let 兜底 = [1380.0, 920.0];
     #[cfg(windows)]
     {
@@ -234,7 +236,7 @@ fn 屏幕八成() -> [f32; 2] {
             (GetSystemMetrics(0), GetSystemMetrics(1))
         };
         if w > 0 && h > 0 {
-            return [w as f32 * 0.8, h as f32 * 0.8];
+            return [w as f32 * 0.85, h as f32 * 0.85];
         }
     }
     兜底

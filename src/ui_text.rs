@@ -65,18 +65,36 @@ pub const 菜单_插件: &str = "插件";
 pub const 插件_窗口标题: &str = "插件";
 
 pub const 插件_说明: &str = "\
-插件按能力打包，只在用到时下载（支持断点续传）。
+插件按能力打包，只在用到时下载（支持断点续传）。**点插件名称**看各自详情。
 
 · mui —— 视频引擎：分析加速 / GPU 混合 / 导出全链
 · CUDA —— 超分链：dlisr_upscale 工具 + DLISR 引擎（×2/×4/×8 超分）
 · DLSS —— DLAA 画质增强 + 帧生成：zt_dlssg 工具 + DLSS 引擎
-  引擎优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到才云端下载";
+· 音频提纯 —— 底噪 / 环境音清理（筹备中，暂未开放）
+  引擎 / 工具优先从本机借用（驱动 / NVIDIA App / 已装游戏），借不到才云端下载";
 
 pub const 插件_mui名: &str = "插件 · mui";
 pub const 插件_mui说明: &str = "视频引擎 ffmpeg_mui（约 23MB）：分析链 / GPU 混合 / 导出链共用。缺失时点「下载」，完成后自动可用。";
 pub const 插件_cuda名: &str = "插件 · CUDA";
 pub const 插件_cuda说明: &str = "超分链组件：dlisr_upscale 工具（云端下载）+ DLISR 引擎（从本机 NVIDIA App 复制）。×2 / ×4 / ×8 超分导出用。";
 pub const 插件_dlss名: &str = "插件 · DLSS";
+pub const 插件_提纯名: &str = "插件 · 音频提纯";
+pub const 插件_筹备中: &str = "筹备中";
+/// 列表里项名的悬停提示
+pub const 插件_点名字提示: &str = "点开 = 该项详情（独立子窗，标题就是项名）";
+/// 「音频提纯」条目说明（预增：规划中，暂未开放 —— 2026-10-17 用户要求）
+pub const 插件_提纯说明: &str = "音频提纯（筹备中）：清理底噪 / 环境杂音、突出人声 —— \
+试听更干净、暂停判据的音频侧也更稳。尚未开放下载，上线后这里会出现模型选择与下载入口。";
+
+/// 插件列表第 i 项的**名称**（子窗标题 = 它；索引：0=mui / 1=CUDA / 2=DLSS / 3=音频提纯）
+pub fn 插件_项名(i: usize) -> &'static str {
+    match i {
+        0 => 插件_mui名,
+        1 => 插件_cuda名,
+        2 => 插件_dlss名,
+        _ => 插件_提纯名,
+    }
+}
 pub const 插件_dlss说明: &str = "DLSS 组件：zt_dlssg 工具（云端下载）+ 帧生成 / DLAA 引擎。引擎优先借用本机（驱动 / 已装游戏自带副本），借不到才云端下载。";
 pub const 插件_下载缺失: &str = "下载缺失";
 
@@ -87,13 +105,6 @@ pub const 组件_刷新: &str = "刷新状态";
 pub const 组件_下载中: &str = "下载中…";
 
 /// 「就绪 · v310.6.0」样式的版本后缀（版本为空则只有「就绪」）
-pub fn 组件_就绪版本(v: &str) -> String {
-    if v.is_empty() {
-        组件_就绪.to_owned()
-    } else {
-        format!("就绪 · v{v}")
-    }
-}
 
 pub const 文件_打开_系统对话框: &str = "打开视频(Windows)";
 pub const 文件_打开_内置选择器: &str = "打开视频(Rust)";
@@ -124,7 +135,9 @@ pub fn 自检进度(已通过: usize, 总数: usize) -> String {
 
 // ══════════════════════════ 侧栏：参数 ══════════════════════════
 
-pub const 参数_标题: &str = "参数";
+/// 属性面板的两个子面板（2026-10-17 用户要求）
+pub const 子面板_元数据: &str = "元数据";
+pub const 子面板_参数: &str = "参数";
 /// 「ffmpeg」独立组（2026-10-15 用户要求）—— 管「用哪个 ffmpeg / 缺了怎么办」：
 /// 状态条（就绪/缺失 + 云端下载）、重新检测、自定义位置、自动补下载。
 pub const 参数_ffmpeg分组: &str = "ffmpeg";
@@ -441,7 +454,13 @@ pub fn 状态_帧进度(当前: usize, 总数: usize) -> String {
 }
 /// 状态栏里的 HUD 状态（例：`HUD 暂停（未操作）· 1×`）
 pub fn 状态_HUD(描述: &str, 倍速: &str) -> String {
-    format!("HUD {}· {}", 描述, 倍速)
+    // 「无倍速」不再挂尾巴——「HUD 非战斗ui· 无」这类读着奇怪（2026-10-17 用户反馈）；
+    // 只有真的识别到 1×/2× 才附在后面。
+    if 倍速 == HUD_倍速无 {
+        format!("HUD {描述}")
+    } else {
+        format!("HUD {描述} · {倍速}")
+    }
 }
 /// 播放头时间码
 /// 播放头时间。⚠️ 口径 = **素材真帧率**（调用方按 `Analysis::fps` 换算；
@@ -516,9 +535,6 @@ pub const 预览_无数据: &str = "没有喵";
 pub const 预览_占位_拖入: &str = "拖入视频后这里会显示处理后的画面";
 pub const 预览_占位_取帧中: &str = "正在取帧…";
 
-pub fn 预览_按需取帧帧号(帧: usize) -> String {
-    format!("按需取帧 第 {} 帧", 帧)
-}
 pub fn 预览_来源(来源: &str) -> String {
     format!("来源：{}", 来源)
 }
@@ -580,8 +596,12 @@ pub fn 悬停_段条(序号: usize, 起: usize, 止: usize, fps: f32, 状态: &s
 pub fn 悬停_音频行(帧: usize, 秒: f32, 响度: Option<f32>) -> String {
     // 用户要求：时间**精确到毫秒**；响度已真算（0..1 映射回 dB：−50 → −8）
     let db = match 响度 {
-        Some(v) if v > 0.001 => format!("{:.1} dB", v * 42.0 - 50.0),
-        Some(_) => "≤ −50 dB（近似静音）".to_string(),
+        Some(v) if v > 0.001 => {
+            let 底 = crate::engine::decode::响度底dB;
+            let 顶 = crate::engine::decode::响度顶dB;
+            format!("{:.1} dB", v * (顶 - 底) + 底)
+        }
+        Some(_) => format!("≤ {} dB（近似静音）", crate::engine::decode::响度底dB as i32),
         None => "—".to_string(),
     };
     format!("音频序列 · 帧 {} · {:.3}s\n响度 {}", 帧, 秒, db)
@@ -1163,7 +1183,9 @@ pub const 状态名_手动抢救: &str = "抢救";
 pub const HUD_暂停未操作: &str = "暂停（冻结）";
 pub const HUD_暂停操作中: &str = "暂停（操作中）";
 pub const HUD_运行中: &str = "运行中";
-pub const HUD_非战斗: &str = "非战斗ui";
+/// 既不是暂停界面、也不是运行图标 —— 就是普通画面/其它界面
+/// （2026-10-17 从「非战斗ui」改名：旧名混排大小写、读着奇怪，用户点名）
+pub const HUD_非战斗: &str = "非暂停界面";
 pub const HUD_倍速1: &str = "1×";
 pub const HUD_倍速2: &str = "2×";
 pub const HUD_倍速无: &str = "无";

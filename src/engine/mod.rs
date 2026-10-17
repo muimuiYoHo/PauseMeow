@@ -433,10 +433,13 @@ impl Default for Cfg {
             合并链: true,
             ncc硬件: 0, // CPU（内部自动 AVX2 分派）；CUDA 档已预留但未启用
             工作池: hw::默认池(),
-            分片段数: 0,
-            gpu段数: 0,
+            // ★ 2026-10-17 按**历史最优实测**填默认（用户要求「按历史最好数据
+            //   填默认参数值」）：4 段 + GPU 混合 1 段（中后段）+ 满线程 ——
+            //   即 3k 达成的那套 `--seg 4 --gpu-seg 1 --cthreads 32`。
+            分片段数: 4,
+            gpu段数: 1,
             ffmpeg_mui: ffmpeg_setup::找一个能用的mui(),
-            gpu中后段: false,
+            gpu中后段: true,
         }
     }
 }
