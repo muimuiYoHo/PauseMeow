@@ -760,13 +760,22 @@ pub const MUI分片大小: u64 = 3_480_365;
 /// ffmpeg_mui 分片源基址（每片 URL = 基址 + `ffmpeg_mui.partNN.gz`）
 pub const MUI分片源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/ffmpeg_mui/parts/";
-/// 源列表（供 [`mui规格`] 引用；单源可扩双源）
-const MUI源列表: &[&str] = &[MUI分片源];
+/// 源列表（供 [`mui规格`] 引用；云开发 + 轻量云**全量镜像**，片间轮换首选、互为备份）
+const MUI源列表: &[&str] = &[
+    MUI分片源,
+    "http://106.55.18.169/ffmpeg_mui/parts/",
+];
 
 /// ffmpeg_mui 单文件兜底 .gz 的字节数与 SHA256（= 2 片拼接后的同一份字节）
 pub const MUI_GZ大小: u64 = 6_960_730;
 pub const MUI_GZ_SHA256: &str =
     "750eea788d57f55f924f285a60afd1f05f593af3c6aa104f4363b33e3359c9e4";
+
+/// 单文件兜底源列表（云开发 + 轻量云镜像；逐个试，全失败才报错）
+const MUI直链源列表: &[&str] = &[
+    MUI直链源,
+    "http://106.55.18.169/ffmpeg_mui/ffmpeg_mui.exe.gz",
+];
 
 /// ffmpeg_mui 的落盘位置（收纳目录里，见 [`依赖目录`]）
 pub fn mui目标路径() -> PathBuf {
@@ -798,28 +807,28 @@ pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
         Err(e) => 错误集.push(format!("分片源：{e}")),
     }
 
-    // ② 兜底：单文件 .gz（先整包取回并验 .gz 自身，再解压验 exe）
-    match mui单文件兜底(&目标, 报进度) {
-        Ok(()) => {
-            // 目标已就位，分片缓存用不上了，清掉防堆积
-            let 分片缓存目录 = 依赖目录().join(MUI缓存名);
-            let _ = std::fs::remove_dir_all(&分片缓存目录);
-            Ok(目标)
-        }
-        Err(e) => {
-            错误集.push(format!("直链源：{e}"));
-            Err(T::下载_全部失败(错误集.join("；")))
+    // ② 兜底：单文件 .gz（先整包取回并验 .gz 自身，再解压验 exe）；两云逐个试
+    for &源 in MUI直链源列表 {
+        match mui单文件兜底(源, &目标, 报进度) {
+            Ok(()) => {
+                // 目标已就位，分片缓存用不上了，清掉防堆积
+                let 分片缓存目录 = 依赖目录().join(MUI缓存名);
+                let _ = std::fs::remove_dir_all(&分片缓存目录);
+                return Ok(目标);
+            }
+            Err(e) => 错误集.push(format!("{源} → {e}")),
         }
     }
+    Err(T::下载_全部失败(错误集.join("；")))
 }
 
-/// mui 单文件兜底：先按「.gz 自身」下载 + 强校验（复用 [`直链下载`] 的 Range 续传），
+/// mui 单文件兜底（单源版）：先按「.gz 自身」下载 + 强校验（复用 [`直链下载`] 的 Range 续传），
 /// 再流式解压并校验内层 exe 的 SHA256（[`MUI_SHA256`]），最后原子改名。
 ///
 /// 失败时清掉半成品与 .gz —— .gz 自身已过关，内层不符 = 数据/预期可疑，重下无意义。
-fn mui单文件兜底(目标: &Path, 报进度: 进度回调) -> Result<(), String> {
+fn mui单文件兜底(源: &str, 目标: &Path, 报进度: 进度回调) -> Result<(), String> {
     let gz = 依赖目录().join("ffmpeg_mui.exe.gz");
-    直链下载(&gz, MUI直链源, MUI_GZ大小, MUI_GZ_SHA256, 报进度)?;
+    直链下载(&gz, 源, MUI_GZ大小, MUI_GZ_SHA256, 报进度)?;
 
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
     let 结果 = std::fs::File::open(&gz)
@@ -1744,6 +1753,7 @@ mod tests {
             末片大小.abs_diff(分片大小) <= 1,
             "两片是同一 gz 流切半，长度差 ≤1（15,554,206 / 15,554,207）"
         );
+        assert!(分片源列表.len() >= 2, "原版分片应两云互备（轻量云 + 云开发）");
     }
 
     /// ★ mui 分片常量必须自洽 —— 整包 gzip 6,960,730 = 2 × 3,480,365（整除）。
@@ -1768,6 +1778,8 @@ mod tests {
         );
         assert_eq!(MUI_SHA256.len(), 64, "SHA256 应为 64 hex");
         assert_eq!(MUI_GZ_SHA256.len(), 64, "GZ SHA256 应为 64 hex");
+        assert!(MUI源列表.len() >= 2, "mui 分片应两云互备");
+        assert!(MUI直链源列表.len() >= 2, "mui 单文件兜底应两云互备");
     }
 
     /// 链读：多片按序拼接成一个连续流（片间无缝、片内分段读也对）

@@ -37,6 +37,11 @@ pub const DLISR直链源: &str =
 pub const DLISR工具大小: u64 = 529_384;
 pub const DLISR工具_SHA256: &str =
     "d82bd9901e65ac73d5ea642b9a61d5572595b411b42ae97cb9838c116ad68987";
+/// dlisr 工具源列表（云开发 + 轻量云**全量镜像**；2026-10-18 起两云同份，逐个试）
+pub const DLISR源列表: &[&str] = &[
+    DLISR直链源,
+    "http://106.55.18.169/cuda/dlisr_upscale.exe",
+];
 
 /// 引擎的系统来源（NVIDIA App 安装目录）。
 ///
@@ -169,6 +174,11 @@ pub const ZT工具直链源: &str =
 pub const ZT工具大小: u64 = 84_480;
 pub const ZT工具_SHA256: &str =
     "c28b3ca45a0aef4a36d7b88e0f609cbd2f1285617bd7c50083002de9e0850673";
+/// zt 工具源列表（云开发 + 轻量云镜像；逐个试，全失败才报错）
+pub const ZT工具源列表: &[&str] = &[
+    ZT工具直链源,
+    "http://106.55.18.169/dlss/zt_dlssg.exe",
+];
 
 /// 收纳目录里的帧生成引擎（部署目标位置）
 pub fn 本地帧生成引擎(名: &str) -> PathBuf {
@@ -204,7 +214,7 @@ pub fn 确保帧生成工具() -> Result<PathBuf, String> {
 
 /// 下载一份工具到收纳目录（阻塞式；请在后台线程里调用）。
 ///
-/// * `zt_dlssg.exe`（84KB）→ 直链 + SHA256 校验
+/// * `zt_dlssg.exe`（84KB）→ 直链 + SHA256 校验（源列表逐个试）
 /// * `dlisr_upscale.exe`（529KB）→ 同上
 ///
 /// 完成后自动就位（目标 = 收纳目录），无需再调「确保」。
@@ -213,28 +223,19 @@ pub fn 下载工具(
     报进度: crate::engine::ffmpeg_setup::进度回调,
 ) -> Result<PathBuf, String> {
     let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(名);
-    match 名 {
-        帧生成工具名 => {
-            crate::engine::ffmpeg_setup::直链下载(
-                &目标,
-                ZT工具直链源,
-                ZT工具大小,
-                ZT工具_SHA256,
-                报进度,
-            )?;
-        }
-        工具名 => {
-            crate::engine::ffmpeg_setup::直链下载(
-                &目标,
-                DLISR直链源,
-                DLISR工具大小,
-                DLISR工具_SHA256,
-                报进度,
-            )?;
-        }
+    let (源列表, 大小, sha): (&[&str], u64, &str) = match 名 {
+        帧生成工具名 => (ZT工具源列表, ZT工具大小, ZT工具_SHA256),
+        工具名 => (DLISR源列表, DLISR工具大小, DLISR工具_SHA256),
         _ => return Err(format!("未知工具：{名}（只支持 {帧生成工具名} / {工具名}）")),
+    };
+    let mut 错集: Vec<String> = Vec::new();
+    for &源 in 源列表 {
+        match crate::engine::ffmpeg_setup::直链下载(&目标, 源, 大小, sha, 报进度) {
+            Ok(()) => return Ok(目标),
+            Err(e) => 错集.push(format!("{源} → {e}")),
+        }
     }
-    Ok(目标)
+    Err(format!("全部源失败：{}", 错集.join("；")))
 }
 
 /// **「CUDA」插件组成**（2026-10-17 用户定案：原「CUDA DLSS」按能力拆分）：
@@ -642,6 +643,11 @@ pub const DLSS_SHA256: &str =
 /// 分片源基址（每片 URL = 基址 + `nvngx_dlss.partNN.gz`）
 pub const DLSS分片源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/parts/";
+/// DLSS 引擎分片源列表（云开发 + 轻量云镜像；片间轮换首选、互为备份）
+pub const DLSS源列表: &[&str] = &[
+    DLSS分片源,
+    "http://106.55.18.169/dlss/parts/",
+];
 
 /// 下载一份引擎到收纳目录（阻塞式；请在后台线程里调用）。
 ///
@@ -663,7 +669,7 @@ pub fn 下载引擎(
             );
             let 规 = crate::engine::ffmpeg_setup::分片规格 {
                 片们: vec![DLSSG分片大小; DLSSG分片数],
-                源基址: &[DLSS分片源],
+                源基址: DLSS源列表,
                 前缀: "nvngx_dlssg.part",
                 后缀: ".gz",
                 整体sha: DLSSG_SHA256,
@@ -682,7 +688,7 @@ pub fn 下载引擎(
             片们.push(DLSS末片大小);
             let 规 = crate::engine::ffmpeg_setup::分片规格 {
                 片们,
-                源基址: &[DLSS分片源],
+                源基址: DLSS源列表,
                 前缀: "nvngx_dlss.part",
                 后缀: ".gz",
                 整体sha: DLSS_SHA256,
@@ -709,6 +715,12 @@ mod tests {
         assert_eq!(DLISR工具_SHA256.len(), 64);
         assert!(ZT工具直链源.ends_with(".exe"));
         assert!(DLISR直链源.ends_with(".exe"));
+        // 两云互备：每个源列表 ≥2 条，且云开发 / 轻量云各至少一条
+        for 列 in [ZT工具源列表, DLISR源列表] {
+            assert!(列.len() >= 2, "工具源列表应有云开发 + 轻量云两源");
+            assert!(列.iter().any(|s| s.contains("tcloudbaseapp")), "缺云开发源");
+            assert!(列.iter().any(|s| s.contains("106.55.18.169")), "缺轻量云源");
+        }
         // 素材文件（assets/）如存在，大小必须与常量一致（防「换了 exe 忘改常量」）
         let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/zt_dlssg.exe");
         if p.is_file() {
@@ -800,6 +812,8 @@ mod tests {
         assert_eq!(DLSS_SHA256.len(), 64);
         assert!(DLSSG直链源.ends_with(".dll"));
         assert!(DLSS分片源.ends_with('/'));
+        assert!(DLSS源列表.len() >= 2, "DLSS 引擎分片应两云互备");
+        assert!(DLSS源列表.iter().any(|s| s.contains("106.55.18.169")));
     }
 
     /// 确保链实测：收纳目录缺引擎时，应从本机来源（驱动/游戏名单）自动就位。
