@@ -1451,9 +1451,11 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         g.progress = 1.0;
         g.stage = crate::ui_text::阶段_完成耗时(elapsed_ms / frames.max(1) as f64);
         drop(g);
-        push_log(
-            &sh,
-            crate::ui_text::日志_真实完成行(frames, elapsed_ms, fps, 地板),
+        let 指标 = crate::ui_text::指标行(frames, (elapsed_ms / 1000.0) as f32, fps, 地板);
+        // ★ 通知点（分析完成）——同码同文案：日志 + Windows 系统通知
+        crate::notify::通知(
+            crate::log::码::分析_完成,
+            &[&frames.to_string(), &format!("{:.0}", elapsed_ms), &指标],
         );
 
         // ── 帧效率基准懒测量（2026-10-15）──

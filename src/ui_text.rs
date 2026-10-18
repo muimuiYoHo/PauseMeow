@@ -814,14 +814,6 @@ pub fn 阶段_AI超分(已: usize, 共: usize) -> String {
     format!("AI 超分 {已}/{共} 帧…")
 }
 
-pub fn 日志_导出完成(输出: &str, 编码器: &str, 直通: bool, 指标: &str) -> String {
-    if 直通 {
-        format!("导出完成（关键帧直通；{指标}）：{输出}")
-    } else {
-        format!("导出完成（视觉无损重编码 · {编码器}；{指标}）：{输出}")
-    }
-}
-
 pub const 日志_导出失败: &str = "导出失败：";
 pub const 日志_源无音频: &str = "源视频没有音频轨，将补一条等长静音";
 /// 完整导出模式下的无音频提示（没有可导出的音轨）
@@ -1036,7 +1028,6 @@ pub const 自检_说明: &str = "\n说明：○ 需要真实鼠标/键盘输入�
 pub const 日志_未找到ffmpeg: &str = "未找到 ffmpeg";
 pub const 日志_模板加载失败: &str = "游戏 HUD 模板加载失败";
 pub const 日志_拖入文件: &str = "拖入文件:";
-pub const 日志_真实完成: &str = "分析完成:";
 
 /// 音频推进不可用时改为静默时钟（预览不卡，留痕可查）
 pub fn 日志_音频降级(因: &str) -> String {
@@ -1075,21 +1066,6 @@ pub fn 日志_跳帧统计(skip: usize, 总帧: usize, 实算: usize) -> String 
         "跳帧 x{skip}：实际分析 {实算} / {总帧} 帧（省 {:.0}%）",
         省.max(0.0)
     )
-}
-pub fn 日志_毫秒耗时(毫秒: f64) -> String {
-    format!("{:.0} ms", 毫秒)
-}
-pub fn 日志_真实完成行(帧数: usize, 毫秒: f64, 素材fps: f32, 地板: Option<f64>) -> String {
-    let mut s = format!("{} {} 帧 / {}", 日志_真实完成, 帧数, 日志_毫秒耗时(毫秒));
-    // 指标追加在完成行上（口径见 [`指标行`]）——秒数由毫秒换算，帧率用素材 fps。
-    s.push_str(" · ");
-    s.push_str(&指标行(
-        帧数,
-        (毫秒 / 1000.0) as f32,
-        素材fps,
-        地板,
-    ));
-    s
 }
 pub fn 日志_模板失败退回顾(错误: String) -> String {
     format!("{}（{}），退回纯帧差判据", 日志_模板加载失败, 错误)

@@ -16,6 +16,7 @@
 mod app;
 mod engine;
 mod log; // 日志系统（10-18）：统一出口 + 信息码 + 落盘
+mod notify; // 系统通知（10-18）：同套信息码，只给"值得打断"的事件
 mod selftest;
 mod theme;
 mod timeline;
@@ -39,6 +40,14 @@ fn main() -> eframe::Result<()> {
     安装崩溃钩子();
     let _ = 启动时刻.set(std::time::Instant::now());
     let args: Vec<String> = std::env::args().collect();
+    // `--notify-test`：系统通知自检（真弹一条，走完整的"共用信息码"链路）
+    if args.iter().any(|a| a == "--notify-test") {
+        notify::通知(
+            log::码::分析_完成,
+            &["600", "1028", "1.0s · 19.5× 实时（自检）"],
+        );
+        return Ok(());
+    }
 
     if let Some(i) = args.iter().position(|a| a == "--bench" || a == "--analyze") {
         if let Some(p) = args.get(i + 1) {
@@ -1096,6 +1105,7 @@ fn run_export(
     let 导出参 = 参.clone();
     let 导出sh = sh.clone();
     let 导出ff = ff.clone();
+    let 导始 = std::time::Instant::now();
     let 句柄 = std::thread::spawn(move || engine::export::导出实跑(&导出sh, &导出ff, &导出参));
     let mut 上次 = String::new();
     loop {
@@ -1127,6 +1137,11 @@ fn run_export(
     println!("  实际编码: {}", r.实际编码器);
     println!("  用时    : {:.1} 秒", r.用时秒);
     println!("  消息    : {}", r.消息);
+    // ★ 导出完成上报（与 GUI 同一条路）：指标 + 系统通知点（Info-Export-001）。
+    //    CLI 以前没有这一步（完成行只挂在 GUI 的 spawn 里）——顺手补上。
+    if r.成功 {
+        engine::export::完成上报(&参, &r, 导始.elapsed().as_secs_f32());
+    }
     // 引擎日志（关键帧判定 / 编码器回退 / 源无音频…）都进这里
     let g = sh.lock().unwrap_or_else(|e| e.into_inner());
     if !g.log.is_empty() {

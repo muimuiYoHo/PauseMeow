@@ -2326,17 +2326,7 @@ pub fn spawn(
             };
         }
         if r.成功 {
-            let 地板 = crate::engine::decode::读解码地板(&参.视频);
-            let 指标 = crate::ui_text::指标行(r.总帧, 用时, 参.fps, 地板);
-            push_log(
-                &sh,
-                crate::ui_text::日志_导出完成(
-                    &参.输出.to_string_lossy(),
-                    &r.实际编码器,
-                    r.直通,
-                    &指标,
-                ),
-            );
+            完成上报(&参, &r, 用时);
         } else {
             push_log(&sh, format!("{} {}", crate::ui_text::日志_导出失败, r.消息));
         }
@@ -2345,6 +2335,22 @@ pub fn spawn(
             ..r
         });
     });
+}
+
+/// 导出完成上报（两处共用：GUI 的 [`spawn`] 与 CLI 的 `--export`）：
+/// 地板缓存 + 指标行 + **★系统通知点**（`Info-Export-001`，同码同文案进日志与通知）。
+pub fn 完成上报(参: &选项, r: &结果, 用时: f32) {
+    let 地板 = crate::engine::decode::读解码地板(&参.视频);
+    let 指标 = crate::ui_text::指标行(r.总帧, 用时, 参.fps, 地板);
+    crate::notify::通知(
+        crate::log::码::导出_完成,
+        &[
+            &参.输出.to_string_lossy(),
+            &r.实际编码器,
+            if r.直通 { "1" } else { "0" },
+            &指标,
+        ],
+    );
 }
 
 /// 主流程。**pub** 是为了让 `main.rs --export` 这条无头通路能直接调用它
