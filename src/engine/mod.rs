@@ -227,17 +227,17 @@ pub struct Shared {
     pub 总帧: usize,
 }
 
-pub fn push_log(sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
+/// 统一的日志入口（过渡期）：自由文本 → [`crate::log`]（**落盘 + 显示端**）。
+///
+/// 2026-10-18 起（用户定案）：**全部日志无论是否显示都落盘**——
+/// `依赖/日志/yymmddhh.log`，只追加、不重建。`sh` 参数退役中：
+/// 显示端由 [`安装日志显示端`] 安装（创建 `Shared` 后立刻调一次）。
+/// 新代码直接用 `crate::log::记(码, 参, 显)`，文案写在 `log::文案`。
+pub fn push_log(_sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
     let m: String = msg.into();
-    if let Ok(mut g) = sh.lock() {
-        let idx = g.log.len() + 1;
-        g.log.push(format!("[{}] {}", idx, m));
-        if g.log.len() > 300 {
-            g.log.remove(0);
-        }
-    }
-    // 诊断口（2026-10-17）：`ZT_LOGFILE=<路径>` → 每条日志同步追加到文件
-    //（epoch 秒.毫秒 + 文本）——排查「分析不完成/界面无结果」这类黑盒问题用。
+    crate::log::记文本(m.clone(), true);
+    // 诊断口（2026-10-17，保留）：`ZT_LOGFILE=<路径>` → epoch 秒.毫秒 追加
+    //（旧口子带毫秒、新系统只到秒；排查黑盒问题时继续可用）
     if let Some(path) = std::env::var_os("ZT_LOGFILE") {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
@@ -248,6 +248,20 @@ pub fn push_log(sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
             let _ = writeln!(f, "{t:.3} {m}");
         }
     }
+}
+
+/// 把 UI 日志面板装成「显示端」（创建 `Shared` 后立刻调一次）。
+pub fn 安装日志显示端(sh: &Arc<Mutex<Shared>>) {
+    let sh = sh.clone();
+    crate::log::安装显示端(move |文本| {
+        if let Ok(mut g) = sh.lock() {
+            let idx = g.log.len() + 1;
+            g.log.push(format!("[{}] {}", idx, 文本));
+            if g.log.len() > 300 {
+                g.log.remove(0);
+            }
+        }
+    });
 }
 
 // ── 判定参数 ──────────────────────────────────────────────
@@ -624,9 +638,10 @@ fn 跑段版(
                 解码参数前.push(format!("{秒:.6}"));
             }
             if 用gpu {
-                push_log(
-                    sh,
-                    format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", idx + 1, 段起点),
+                crate::log::记(
+                    crate::log::码::段版_GPU行,
+                    &[&(idx + 1).to_string(), &段起点.to_string()],
+                    true,
                 );
             }
             let 取帧数 = if 段起点 == 0 {
@@ -669,31 +684,33 @@ fn 跑段版(
     let mut 结果们 = 结果们.into_inner().unwrap_or_else(|e| e.into_inner());
     结果们.sort_by_key(|(i, _)| *i);
     if 结果们.len() != 段数 {
-        push_log(
-            sh,
-            format!("段版：只收到 {}/{} 段结果（回退单管道）", 结果们.len(), 段数),
+        crate::log::记(
+            crate::log::码::段版_缺段行,
+            &[&结果们.len().to_string(), &段数.to_string()],
+            true,
         );
         return false;
     }
     let mut 有败 = false;
     for (idx, 果) in &结果们 {
         match 果 {
-            Ok(产) => push_log(
-                sh,
-                format!(
-                    "段版：段{} S={} 产出 {} 帧 · 对齐 起点={} 相位={} 首帧={} ✓",
-                    idx + 1,
-                    界[*idx],
-                    产.差.len(),
-                    产.对齐.起点,
-                    产.对齐.相位,
-                    产.对齐.首帧
-                ),
+            Ok(产) => crate::log::记(
+                crate::log::码::段版_确认行,
+                &[
+                    &(idx + 1).to_string(),
+                    &界[*idx].to_string(),
+                    &产.差.len().to_string(),
+                    &产.对齐.起点.to_string(),
+                    &产.对齐.相位.to_string(),
+                    &产.对齐.首帧.to_string(),
+                ],
+                true,
             ),
             Err(e) => {
-                push_log(
-                    sh,
-                    format!("段版：段{} 失败——{}（回退单管道）", idx + 1, e),
+                crate::log::记(
+                    crate::log::码::段版_失败行,
+                    &[&(idx + 1).to_string(), &e.to_string()],
+                    true,
                 );
                 有败 = true;
             }
@@ -723,23 +740,29 @@ fn 跑段版(
     *diffs = 差2;
     *已分析 = 掩2;
     *hud = hud2;
-    push_log(
-        sh,
-        format!(
-            "段版：{} 段拼接 · {} 帧（采样 {}）· 每段 {} 线程 / NCC 池 {} · 用时 {:.1}s",
-            段数,
-            总产出,
-            实采样,
-            每段线程,
-            每段池,
-            起.elapsed().as_secs_f32()
-        ),
+    crate::log::记(
+        crate::log::码::段版_拼接行,
+        &[
+            &段数.to_string(),
+            &总产出.to_string(),
+            &实采样.to_string(),
+            &每段线程.to_string(),
+            &每段池.to_string(),
+            &format!("{:.1}", 起.elapsed().as_secs_f32()),
+        ],
+        true,
     );
     // 段版耗时细分（每段均值）—— 与单管道的「合并链细分」对齐，定位瓶颈用
     let n = 段数 as f64;
-    push_log(
-        sh,
-        crate::ui_text::日志_段版细分(读帧和 / n, 本地和 / n, 收尾和 / n, 段数),
+    crate::log::记(
+        crate::log::码::段版_细分行,
+        &[
+            &format!("{:.2}", 读帧和 / n),
+            &format!("{:.2}", 本地和 / n),
+            &format!("{:.2}", 收尾和 / n),
+            &段数.to_string(),
+        ],
+        true,
     );
     true
 }
@@ -761,7 +784,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             g.stage = crate::ui_text::阶段_探测视频.into();
             g.result = None;
         }
-        push_log(&sh, format!("{} {}", crate::ui_text::日志_开始真实分析, video));
+        crate::log::记(crate::log::码::分析_开始, &[&video], true);
         let t0 = Instant::now();
         let 探测 = decode::probe_帧数率(&ffmpeg, &video);
         // ★ 真帧率（2026-10-17 修「非 30fps 素材分析只有 1k」）——
@@ -787,9 +810,10 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let total = 探测.map(|(n, _)| n);
         if let Some(n) = total {
             // 探测耗时写进日志（用户反馈「探测视频好慢」——先让这一步可度量）
-            push_log(
-                &sh,
-                crate::ui_text::日志_视频帧数(n, t0.elapsed().as_secs_f64() * 1000.0),
+            crate::log::记(
+                crate::log::码::分析_视频帧数,
+                &[&n.to_string(), &format!("{:.1}", t0.elapsed().as_secs_f64() * 1000.0)],
+                true,
             );
         }
         if let Ok(mut g) = sh.lock() {
@@ -813,11 +837,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             let 位深 = decode::probe_source_video(&ffmpeg, &video).位深;
             if 位深 > 8 {
                 cfg.gpu段数 = 0;
-                push_log(
-                    &sh,
-                    "GPU 混合：高位深源（10bit+）——canvasgrab 不支持 p010，本会话段版全 CPU 跑"
-                        .to_owned(),
-                );
+                crate::log::记(crate::log::码::GPU混合_10bit, &[], true);
             }
         }
 
@@ -827,13 +847,14 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //    混合档 = 第 1 遍 CPU 软解 + 第 2 遍 GPU 硬解，两条管道并行。
         //    无论落在哪一档都写一行日志留痕。
         let 硬件方案 = hw::解析(cfg.冻结解码, cfg.冻结计算, &ffmpeg, &video);
-        push_log(
-            &sh,
-            crate::ui_text::日志_硬件(
+        crate::log::记(
+            crate::log::码::分析_硬件,
+            &[
                 硬件方案.实际解码.短名(),
                 硬件方案.实际计算.短名(),
-                硬件方案.备注.as_deref(),
-            ),
+                硬件方案.备注.as_deref().unwrap_or(""),
+            ],
+            true,
         );
         // ── GPU 混合会话（`--gpu-seg` + ffmpeg_mui 就绪）：像素基线统一为非 skip_lf ──
         //
@@ -844,11 +865,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let 混合启用 = cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_some();
         let 有效跳过去块滤波 = cfg.跳过去块滤波 && !混合启用;
         if cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_none() {
-            push_log(
-                &sh,
-                "GPU 混合：设了 --gpu-seg 但没找到 ffmpeg_mui ——本会话按全 CPU 跑"
-                    .to_string(),
-            );
+            crate::log::记(crate::log::码::GPU混合_无mui, &[], true);
         }
 
         // 第 2 遍（HUD/NCC）的解码**固定 CPU** —— 实测它配硬解慢 49%：
@@ -871,10 +888,13 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let 并行 = false; // 「混合」档已删（2026-10-12 拆成解码/计算两行）
         // 第 1 遍的滤镜：正常就是 VF_SMALL；CUDA 档换成 scale_cuda 那条链。
         // 拿到 `String` 是为了避免闭包里借用 `硬件方案`。
-        let 帧差滤镜 = 硬件方案.滤镜.clone();        push_log(
-            &sh,
-            crate::ui_text::日志_CPU线程(cfg.cpu线程, 并行),
-        );
+        let 帧差滤镜 = 硬件方案.滤镜.clone();
+        let 线程文案 = if cfg.cpu线程 == 0 {
+            "auto".to_owned()
+        } else {
+            cfg.cpu线程.to_string()
+        };
+        crate::log::记(crate::log::码::分析_CPU线程, &[&线程文案], true);
 
         let 跳帧 = decode::跳帧参 {
             窗口: cfg.skip,
@@ -882,16 +902,17 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             子步长: cfg.跳帧子步长,
             冻结阈值: cfg.freeze_diff,
         };
-        push_log(
-            &sh,
-            crate::ui_text::日志_跳帧策略(
+        crate::log::记(
+            crate::log::码::分析_跳帧策略,
+            &[
                 match cfg.跳帧判据 {
                     crate::engine::跳帧判据::状态窗口 => "帧状态",
                     crate::engine::跳帧判据::定长 => "定长",
                 },
-                cfg.skip,
-                cfg.跳帧子步长.max(1),
-            ),
+                &cfg.skip.to_string(),
+                &cfg.跳帧子步长.max(1).to_string(),
+            ],
+            true,
         );
 
         // ── NCC 计算硬件（CPU 内部自动 AVX2 分派 / CUDA 预留未启用）──
@@ -914,13 +935,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             参数1.insert(1, "all".into());
             参数2.insert(0, "-skip_loop_filter".into());
             参数2.insert(1, "all".into());
-            push_log(&sh, crate::ui_text::日志_跳过去块滤波);
+            crate::log::记(crate::log::码::分析_跳过去块滤波, &[], true);
         } else if 混合启用 && cfg.跳过去块滤波 {
-            push_log(
-                &sh,
-                "GPU 混合：像素基线统一为「不跳去块滤波」（NVDEC 无法 skip_lf；与软解全滤波逐字节一致）"
-                    .to_string(),
-            );
+            crate::log::记(crate::log::码::GPU混合_基线, &[], true);
         }
         // v2（2026-10-17）：第 1 遍（合并链）解码参数定稿 → 存 Shared。
         // 导出侧「快进锚定」探测用它保持同口径（-skip_loop_filter 改像素，

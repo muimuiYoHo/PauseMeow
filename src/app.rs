@@ -419,8 +419,10 @@ impl App {
         let 尺寸覆盖 = std::env::var("ZT_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<f32>().ok());
+        let 共享 = Arc::new(Mutex::new(Shared::default()));
+        engine::安装日志显示端(&共享);
         let mut app = Self {
-            shared: Arc::new(Mutex::new(Shared::default())),
+            shared: 共享,
             analysis: None,
             timeline: TimelineState::default(),
             selftest: SelfTest::new(),

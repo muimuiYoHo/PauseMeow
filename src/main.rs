@@ -15,6 +15,7 @@
 
 mod app;
 mod engine;
+mod log; // 日志系统（10-18）：统一出口 + 信息码 + 落盘
 mod selftest;
 mod theme;
 mod timeline;
@@ -361,6 +362,7 @@ fn 跑一次(
     基准: Option<&engine::Analysis>,
 ) -> (跑次, Option<engine::Analysis>) {
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
+    engine::安装日志显示端(&sh);
     let t0 = std::time::Instant::now();
     engine::spawn_real(sh.clone(), path.to_string(), ff.to_string(), 30.0, cfg);
     loop {
@@ -727,6 +729,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     // 通用分析参数（--skip/--slug 等——见 `应用分析参数`）
     应用分析参数(&mut cfg);
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
+    engine::安装日志显示端(&sh);
     match engine::hud::Detector::load() {
         Ok(d) => println!("模板    = {}", d.describe_templates()),
         Err(e) => println!("模板加载失败: {e}"),
@@ -943,6 +946,7 @@ fn run_export(
         }
     }
     let sh = Arc::new(Mutex::new(engine::Shared::default()));
+    engine::安装日志显示端(&sh);
     engine::spawn_real(sh.clone(), 视频.to_string(), ff.clone(), fps, cfg.clone());
     // 与导出那段一样：**带进度打印，且只在内容变化时才打**。
     // 旧的写法每 400 ms 无条件打一次同样的 stage 行，日志里全是重复；

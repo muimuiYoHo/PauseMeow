@@ -1,0 +1,376 @@
+//! 日志系统（2026-10-18 建立）—— **全项目日志的唯一出口**。
+//!
+//! # 行为约定（用户定案）
+//! * **无论是否在界面上显示，每条都落盘**：`喵干活的依赖/日志/{yymmddhh}.log`；
+//! * 文件**只增加** —— 同一小时跨运行/跨进程直接**追加**，从不重建、从不清空；
+//! * `显` 参数 = 该条是否进「显示端」（UI 日志面板 / CLI 的最终打印）；
+//! * **文案集中在本文档的 [`文案`]**（信息码 → 文本），调用方只传码 + 参数，
+//!   不传自由文本 —— 改文案只改一处。
+//!
+//! # 信息码标准
+//! **4 位数字**：首位 = 模块组，后三位 = 组内序号（从 001 起顺延；**不复用**已删码）。
+//!
+//! | 组   | 范围      | 归属                                  |
+//! |------|-----------|---------------------------------------|
+//! | 1xxx | 分析链    | 探测 / 解码 / 匹配 / 响度 / 段版 / 锚  |
+//! | 2xxx | 导出链    | 切点 / 视频遍 / 音频 / 混流 / 成品     |
+//! | 3xxx | 组件与网络| ffmpeg / mui / 插件 / 引擎下载         |
+//! | 4xxx | 界面与设置| 面板 / 持久化 / 交互                   |
+//! | 9xxx | 通用      | 启动 / 崩溃 / 杂项                     |
+//!
+//! 行格式：`[yy-mm-dd hh:mm:ss][码] 文案`（本地时区；自由文本没有 `[码]` 段）。
+//!
+//! # 用法
+//! ```ignore
+//! use crate::log::{记, 记文本, 码};
+//! 记(码::分析_开始, &[&视频], true);                  // 带码：文案从 文案() 取
+//! 记文本(format!("…临时自由文本…"), true);            // 过渡：自由文本也全量落盘
+//! ```
+//! **迁移期约定**：老代码里的 `engine::push_log(sh, 文本)` 已统一走本模块（落盘 + 显示），
+//! 逐组搬家到 `记(码, …)` 时：① 在 [`码`] 加常量；② 在 [`文案`] 加分支；③ 调用点换掉。
+//!
+//! # 时间来源
+//! 本地时间不走任何依赖：按本项目惯例手搓 `GetLocalTime`（kernel32，见 [`时间`]）。
+
+// 信息码常量/分支用中文名（项目惯例）——关掉「非全大写常量」的命名 lint。
+#![allow(non_upper_case_globals)]
+
+use std::io::Write;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+/// 显示端：装一次（UI：推进日志面板；CLI：不装，最后整段打印）。
+/// 未安装 = 日志只落盘（启动早期/纯后台场景）。
+static 显示端: Mutex<Option<Box<dyn Fn(&str) + Send>>> = Mutex::new(None);
+
+/// 会话横幅只写一次（每进程）。
+static 已开过场: AtomicBool = AtomicBool::new(false);
+
+/// 安装显示端。UI 在创建 `Shared` 后立刻调（见 `engine::安装日志显示端`）。
+pub fn 安装显示端(f: impl Fn(&str) + Send + 'static) {
+    if let Ok(mut g) = 显示端.lock() {
+        *g = Some(Box::new(f));
+    }
+}
+
+/// 记一条**带信息码**的日志。文案由 [`文案`] 统一管理。
+pub fn 记(码: u32, 参: &[&str], 显: bool) {
+    let 文本 = 文案(码, 参);
+    输出(&文本, 码, 显);
+}
+
+/// 过渡用：既有自由文本（(file))。**仍然走完整出口**（落盘 + 显示）。
+pub fn 记文本(文本: String, 显: bool) {
+    输出(&文本, 0, 显);
+}
+
+// ═══════════════════════ 信息码 ═══════════════════════
+
+/// 信息码常量表（标准见模块头注）。**只增不改**：码不删除、不复用。
+#[allow(dead_code)]
+pub mod 码 {
+    // ── 1xxx 分析链 ──
+    pub const 分析_开始: u32 = 1101;
+    pub const 分析_视频帧数: u32 = 1102;
+    pub const 分析_硬件: u32 = 1103;
+    pub const 分析_CPU线程: u32 = 1104;
+    pub const 分析_跳帧策略: u32 = 1105;
+    pub const 分析_跳过去块滤波: u32 = 1106;
+    pub const 段版_GPU行: u32 = 1107;
+    pub const 段版_确认行: u32 = 1108;
+    pub const 段版_失败行: u32 = 1109;
+    pub const 段版_缺段行: u32 = 1110;
+    pub const 段版_拼接行: u32 = 1111;
+    pub const 段版_细分行: u32 = 1112;
+    pub const GPU混合_10bit: u32 = 1113;
+    pub const GPU混合_无mui: u32 = 1114;
+    pub const GPU混合_基线: u32 = 1115;
+
+    // ── 9xxx 通用 ──
+    pub const 会话开始: u32 = 9001;
+}
+
+/// 信息码 → 文案。**所有带码日志的文本都写在这里**（参数的个数/含义随码约定）。
+///
+/// 约定：简单文本走 [`填`]（`{}` 顺序填充）；需要分支/数值格式化的码在分支里写。
+fn 文案(码: u32, 参: &[&str]) -> String {
+    use 码::*;
+    // 取参（缺参不 panic —— 宁缺勿崩，日志缺个参数不该弄死进程）
+    let a = |i: usize| -> &str { 参.get(i).copied().unwrap_or("?") };
+    match 码 {
+        // ── 1xxx 分析链 ──
+        分析_开始 => 填("开始真实分析: {}", 参),
+        分析_视频帧数 => {
+            let 帧 = a(0);
+            let ms: f64 = a(1).parse().unwrap_or(f64::NAN);
+            if ms.is_finite() && ms < 1000.0 {
+                format!("视频共 {帧} 帧（探测用时 {ms:.0} ms）")
+            } else if ms.is_finite() {
+                format!("视频共 {帧} 帧（探测用时 {:.2} s）", ms / 1000.0)
+            } else {
+                format!("视频共 {帧} 帧（探测用时 {})", a(1))
+            }
+        }
+        分析_硬件 => {
+            if a(2).is_empty() {
+                format!("分析硬件：解码 {} · 计算 {}", a(0), a(1))
+            } else {
+                format!("分析硬件：解码 {} · 计算 {} —— {}", a(0), a(1), a(2))
+            }
+        }
+        分析_CPU线程 => {
+            if a(0) == "auto" {
+                "CPU 线程：交给 ffmpeg 自己定".to_owned()
+            } else {
+                format!("CPU 线程：{}", a(0))
+            }
+        }
+        分析_跳帧策略 => {
+            let 窗口: usize = a(1).parse().unwrap_or(0);
+            if 窗口 == 0 {
+                format!("跳帧：{} · 窗口 0（逐帧全算）", a(0))
+            } else {
+                format!(
+                    "跳帧：{} · 窗口 {窗口}（每 {} 帧采一帧）· 窗口内抽样步长 {}",
+                    a(0),
+                    窗口 + 1,
+                    a(2)
+                )
+            }
+        }
+        分析_跳过去块滤波 => 填(
+            "已启用跳过去块滤波,像素值可能会变，约 0.6% 的帧可能会翻转，问题不大\n· 但还是尽量人工复核 （＞人＜；）",
+            参,
+        ),
+        段版_GPU行 => format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", a(0), a(1)),
+        段版_确认行 => format!(
+            "段版：段{} S={} 产出 {} 帧 · 对齐 起点={} 相位={} 首帧={} ✓",
+            a(0), a(1), a(2), a(3), a(4), a(5)
+        ),
+        段版_失败行 => format!("段版：段{} 失败——{}（回退单管道）", a(0), a(1)),
+        段版_缺段行 => format!("段版：只收到 {}/{} 段结果（回退单管道）", a(0), a(1)),
+        段版_拼接行 => format!(
+            "段版：{} 段拼接 · {} 帧（采样 {}）· 每段 {} 线程 / NCC 池 {} · 用时 {}s",
+            a(0), a(1), a(2), a(3), a(4), a(5)
+        ),
+        段版_细分行 => format!(
+            "段版细分（每段均值 · {} 段并行）：读帧(等解码+管道) {}s · 本地计算 {}s · 收尾(对齐+重放+切片) {}s",
+            a(3), a(0), a(1), a(2)
+        ),
+        GPU混合_10bit => 填(
+            "GPU 混合：高位深源（10bit+）——canvasgrab 不支持 p010，本会话段版全 CPU 跑",
+            参,
+        ),
+        GPU混合_无mui => 填(
+            "GPU 混合：设了 --gpu-seg 但没找到 ffmpeg_mui ——本会话按全 CPU 跑",
+            参,
+        ),
+        GPU混合_基线 => 填(
+            "GPU 混合：像素基线统一为「不跳去块滤波」（NVDEC 无法 skip_lf；与软解全滤波逐字节一致）",
+            参,
+        ),
+
+        // ── 9xxx 通用 ──
+        会话开始 => format!("—— 会话开始（pid {}）——", a(0)),
+
+        _ => format!("[未知信息码 {码}] {}", 参.join(" · ")),
+    }
+}
+
+/// 模板填充：`{}` 按顺序吃掉参数（不够就原样留 `{}`，多余参数忽略）。
+fn 填(模板: &str, 参: &[&str]) -> String {
+    let mut 出 = String::with_capacity(模板.len() + 32);
+    let mut 迭代 = 参.iter();
+    let mut 余 = 模板;
+    while let Some(i) = 余.find("{}") {
+        出.push_str(&余[..i]);
+        match 迭代.next() {
+            Some(v) => 出.push_str(v),
+            None => 出.push_str("{}"),
+        }
+        余 = &余[i + 2..];
+    }
+    出.push_str(余);
+    出
+}
+
+// ═══════════════════════ 输出出口 ═══════════════════════
+
+fn 输出(文本: &str, 码: u32, 显: bool) {
+    let (yy, mm, dd, hh, mi, ss) = 时间::现在();
+    开场一次(); // 会话横幅（只第一条之前写一次）
+
+    // ① 落盘（永远）：依赖/日志/yymmddhh.log，追加
+    let 行 = if 码 == 0 {
+        format!("[{yy:02}-{mm:02}-{dd:02} {hh:02}:{mi:02}:{ss:02}] {文本}")
+    } else {
+        format!("[{yy:02}-{mm:02}-{dd:02} {hh:02}:{mi:02}:{ss:02}][{码:04}] {文本}")
+    };
+    落盘(&行, &format!("{:02}{:02}{:02}{:02}.log", yy % 100, mm, dd, hh));
+
+    // ② 显示（可选）：装了显示端才给
+    if 显 {
+        if let Ok(g) = 显示端.lock() {
+            if let Some(f) = g.as_ref() {
+                if 码 == 0 {
+                    f(文本);
+                } else {
+                    f(&format!("[{码:04}] {文本}"));
+                }
+            }
+        }
+    }
+}
+
+fn 落盘(行: &str, 文件名: &str) {
+    let 目录 = crate::engine::ffmpeg_setup::依赖目录().join("日志");
+    if std::fs::create_dir_all(&目录).is_err() {
+        return; // 建不出目录只能放弃落盘（不影响主流程）
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true) // ★ 只增加：同小时文件跨运行接着写
+        .open(目录.join(文件名))
+    {
+        let _ = writeln!(f, "{行}");
+    }
+}
+
+fn 开场一次() {
+    if 已开过场.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let (yy, mm, dd, hh, mi, ss) = 时间::现在();
+    let 行 = format!(
+        "[{yy:02}-{mm:02}-{dd:02} {hh:02}:{mi:02}:{ss:02}][{:04}] {}",
+        码::会话开始,
+        format!("—— 会话开始（pid {}）——", std::process::id())
+    );
+    落盘(&行, &format!("{:02}{:02}{:02}{:02}.log", yy % 100, mm, dd, hh));
+}
+
+// ═══════════════════════ 本地时间（手搓 FFI，零依赖）═══════════════════════
+
+/// 本地时间。跟 `engine::hw` 的注册表一样的路数：直接 `extern "system"`，
+/// 不为「读个时钟」牵一整个 windows-sys / chrono。
+pub mod 时间 {
+    /// `(年, 月, 日, 时, 分, 秒)`（本地时区）
+    pub fn 现在() -> (u16, u16, u16, u16, u16, u16) {
+        平台::现在()
+    }
+
+    #[cfg(windows)]
+    mod 平台 {
+        #[repr(C)]
+        struct SYSTEMTIME {
+            w_year: u16,
+            w_month: u16,
+            w_day_of_week: u16,
+            w_day: u16,
+            w_hour: u16,
+            w_minute: u16,
+            w_second: u16,
+            w_milliseconds: u16,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SYSTEMTIME);
+        }
+
+        pub fn 现在() -> (u16, u16, u16, u16, u16, u16) {
+            let mut st = SYSTEMTIME {
+                w_year: 0,
+                w_month: 0,
+                w_day_of_week: 0,
+                w_day: 0,
+                w_hour: 0,
+                w_minute: 0,
+                w_second: 0,
+                w_milliseconds: 0,
+            };
+            // SAFETY: 传的是本栈帧上合法可写的 SYSTEMTIME 指针。
+            unsafe { GetLocalTime(&mut st) };
+            (st.w_year, st.w_month, st.w_day, st.w_hour, st.w_minute, st.w_second)
+        }
+    }
+
+    #[cfg(not(windows))]
+    mod 平台 {
+        /// 非 Windows 平台本工具不发货；给个可编译的近似（UTC 直接当本地）。
+        pub fn 现在() -> (u16, u16, u16, u16, u16, u16) {
+            let s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let 天 = s / 86400;
+            (
+                1970 + (天 / 365) as u16,
+                1,
+                1,
+                ((s / 3600) % 24) as u16,
+                ((s / 60) % 60) as u16,
+                (s % 60) as u16,
+            )
+        }
+    }
+}
+
+// ═══════════════════════ 测试 ═══════════════════════
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 模板填充：顺序吃参 / 缺参留原样 / 多余参忽略
+    #[test]
+    fn 填_行为() {
+        assert_eq!(填("a={} b={}", &["1", "2"]), "a=1 b=2");
+        assert_eq!(填("a={} b={}", &["1"]), "a=1 b={}");
+        assert_eq!(填("no slot", &["x"]), "no slot");
+    }
+
+    /// 信息码文案：条件分支与数值格式
+    #[test]
+    fn 文案_行为() {
+        assert_eq!(文案(码::分析_开始, &["x.mkv"]), "开始真实分析: x.mkv");
+        assert_eq!(
+            文案(码::分析_视频帧数, &["600", "173"]),
+            "视频共 600 帧（探测用时 173 ms）"
+        );
+        assert_eq!(
+            文案(码::分析_视频帧数, &["600", "1730"]),
+            "视频共 600 帧（探测用时 1.73 s）"
+        );
+        assert_eq!(
+            文案(码::分析_硬件, &["CPU", "CPU", ""]),
+            "分析硬件：解码 CPU · 计算 CPU"
+        );
+        assert_eq!(
+            文案(码::分析_硬件, &["CPU", "CUDA", "备注"]),
+            "分析硬件：解码 CPU · 计算 CUDA —— 备注"
+        );
+        assert_eq!(文案(码::分析_CPU线程, &["auto"]), "CPU 线程：交给 ffmpeg 自己定");
+        assert_eq!(
+            文案(码::分析_跳帧策略, &["帧状态", "2", "1"]),
+            "跳帧：帧状态 · 窗口 2（每 3 帧采一帧）· 窗口内抽样步长 1"
+        );
+        // 未知码不 panic
+        assert!(文案(999999, &["x"]).contains("未知信息码"));
+    }
+
+    /// 落盘：写到 依赖目录/日志/*.log，且**追加**不覆盖
+    #[test]
+    fn 落盘_只增加() {
+        let (yy, mm, dd, hh, _, _) = 时间::现在();
+        let 名 = format!("{:02}{:02}{:02}{:02}.log", yy % 100, mm, dd, hh);
+        let 路径 = crate::engine::ffmpeg_setup::依赖目录().join("日志").join(&名);
+        let 之前 = std::fs::read_to_string(&路径).map(|s| s.len()).unwrap_or(0);
+        记文本("测试_只增加_第一条".into(), false);
+        记文本("测试_只增加_第二条".into(), false);
+        let 之后 = std::fs::read_to_string(&路径).expect("日志文件应存在");
+        assert!(之后.len() > 之前);
+        assert!(之后.contains("测试_只增加_第一条"));
+        assert!(之后.contains("测试_只增加_第二条"));
+    }
+}
