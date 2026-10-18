@@ -2071,6 +2071,18 @@ fn 剪音频(
 ///
 /// `音频 = None`（源本来就没音频，或用户关了「保留音频」）时直接把视频搬过去，
 /// 同样**不重编**。跨盘时 `rename` 会失败，退化成复制。
+/// 最终封装：把「无声」中间视频（与可选音频）写成 `参.输出`。
+///
+/// # 容器 / 标签纪律（2026-10-18「PR 报压缩类型不支持」反馈修复）
+///
+/// ① **任何链的「无声」中间体都是 MKV**（直通 `.znov.mkv`；重编码与 DLSS `.zv.mkv`）——
+///    目标为 mp4 时**必须真封装**，绝不能改名充数：把 .mkv 改名 .mp4 会产出
+///    「内容 Matroska、名字 mp4」的假 mp4，Premiere 直接拒收（实测复现）。
+/// ② 目标 mp4 且片子是 **HEVC** 时必须显式 `-tag:v hvc1`：ffmpeg 从 MKV 重封装
+///    到 mp4 时默认写 `hev1`，Premiere / QuickTime / Apple 生态只认 `hvc1`。
+///    ⚠️ H.264 **绝不能加**（ffmpeg 报 `Tag hvc1 incompatible with output codec id`）
+///    ——所以这里的判定基于**实际流的编码探测**；`编码参数` 里的 hvc1 只对直写
+///    mp4 的编码器生效，对 mkv 中间体是空操作，最终标签必须在这里补齐。
 fn 混流(
     sh: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
@@ -2078,13 +2090,37 @@ fn 混流(
     视频: &Path,
     音频: Option<&Path>,
 ) -> Result<(), String> {
+    let 目标mp4 = 参.容器().扩展名 == "mp4";
+    let 要hvc1 = 目标mp4
+        && crate::engine::decode::probe_source_video(ffmpeg, &视频.to_string_lossy())
+            .编码
+            .as_deref()
+            == Some("hevc");
+
     let Some(音) = 音频 else {
-        if 视频 != 参.输出 {
+        if 视频 == 参.输出 {
+            return Ok(());
+        }
+        if 视频.extension() == 参.输出.extension() {
+            // 容器一致：直接搬（老行为；内容与扩展名匹配，安全）
             if std::fs::rename(视频, &参.输出).is_err() {
                 std::fs::copy(视频, &参.输出).map_err(|e| format!("搬运视频失败：{e}"))?;
             }
+            return Ok(());
         }
-        return Ok(());
+        // 容器不一致（MKV 中间体 → MP4 目标）→ 真封装（单输入全复制 + 条件 hvc1）
+        let mut a: Vec<String> = vec![
+            "-i".into(),
+            视频.to_string_lossy().into_owned(),
+            "-c".into(),
+            "copy".into(),
+        ];
+        a.extend(参.容器().附加.iter().map(|s| s.to_string()));
+        if 要hvc1 {
+            a.extend(["-tag:v", "hvc1"].map(String::from));
+        }
+        a.push(参.输出.to_string_lossy().into_owned());
+        return 跑(ffmpeg, &a, sh, 1);
     };
     if let Ok(mut g) = sh.lock() {
         g.stage = crate::ui_text::阶段_导出混流.into();
@@ -2106,6 +2142,9 @@ fn 混流(
         "copy".into(),
     ];
     a.extend(参.容器().附加.iter().map(|s| s.to_string()));
+    if 要hvc1 {
+        a.extend(["-tag:v", "hvc1"].map(String::from));
+    }
     a.push(参.输出.to_string_lossy().into_owned());
     跑(ffmpeg, &a, sh, 1)
 }
