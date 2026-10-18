@@ -295,6 +295,14 @@ pub struct Cfg {
     /// 段首尾各保留几帧（宁留勿删）
     pub keep_head: usize,
     pub keep_tail: usize,
+    /// **删除无效暂停**（2026-10-18 漏删率优化，默认开）：段长 ≤ 缓冲帧×2
+    /// （keep_head+keep_tail）的暂停视为「无效暂停」—— 开 → 整段删除（不施缓冲，
+    /// 否则 ≤8 帧的段会被头尾缓冲整段救回 = 等于没删）；关 → 老行为（不剪）。
+    pub 删除无效暂停: bool,
+    /// **跳跃暂停·反向使用缓冲帧**（2026-10-18 用户定，默认开）：对「跳跃暂停」
+    /// （进出边界各一次大跳 + 暂停按钮分值位移、严格判据抓不到的那种）只保留
+    /// 缓冲帧部分（段首尾各 keep 帧），其余删除；关 → 整段保留（老行为）。
+    pub 跳跃暂停反向缓冲: bool,
     /// 是否启用 HUD 判据。关掉 → 退回「只冻结」，仅用于没有 HUD 的素材
     pub use_hud: bool,
     /// 逐帧：段内只要不是每帧都满足条件就不剪（true = 逐帧版，false = 段级版）
@@ -422,6 +430,10 @@ impl Default for Cfg {
             min_seg: 15,
             keep_head: 4,
             keep_tail: 4,
+            // ★ 2026-10-18 漏删率优化（用户定）：两开关都默认开
+            //   （无效暂停整段删 / 跳跃暂停只留缓冲帧）——「分析设置」组可随时回退。
+            删除无效暂停: true,
+            跳跃暂停反向缓冲: true,
             use_hud: true,
             per_frame: true,
             // ★ 跳帧间隔默认 **2**（2026-10-11 用户定）。
@@ -1415,7 +1427,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
 
         // ── 判定 ──
         let mut states = classify::classify(&diffs, &hud, &cfg);
-        let segments = classify::build_segments(&mut states, &diffs, &cfg);
+        let segments = classify::build_segments(&mut states, &diffs, &hud, &cfg);
         let scores: Vec<f32> = if hud.len() == frames {
             hud.iter().map(|h| h.btn_pause).collect()
         } else {

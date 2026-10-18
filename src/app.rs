@@ -152,6 +152,10 @@ pub struct App {
     min_seg_s: f32,
     /// 段首尾各保留几帧（宁留勿删）
     keep_frames: u32,
+    /// 删除无效暂停（≤缓冲帧×2 的短暂停，整段剪掉不施缓冲；2026-10-18）
+    删除无效暂停: bool,
+    /// 跳跃暂停·反向使用缓冲帧（只保留缓冲帧部分；2026-10-18，默认开）
+    跳跃暂停反向缓冲: bool,
     /// 启用 HUD 判据（关掉 → 退回"只冻结"，仅用于没有 HUD 的素材）
     use_hud: bool,
     /// true=逐帧版；false=段级最保守（暂停片段里出现操作就整段不剪）
@@ -430,6 +434,8 @@ impl App {
             hud_thresh: d.hud_thresh,
             min_seg_s: d.min_seg as f32 / 30.0,
             keep_frames: d.keep_head as u32,
+            删除无效暂停: d.删除无效暂停,
+            跳跃暂停反向缓冲: d.跳跃暂停反向缓冲,
             use_hud: d.use_hud,
             per_frame: d.per_frame,
             skip: d.skip,
@@ -791,6 +797,8 @@ impl App {
             min_seg: ((self.min_seg_s * fps).round() as usize).max(2),
             keep_head: self.keep_frames as usize,
             keep_tail: self.keep_frames as usize,
+            删除无效暂停: self.删除无效暂停,
+            跳跃暂停反向缓冲: self.跳跃暂停反向缓冲,
             use_hud: self.use_hud,
             per_frame: self.per_frame,
             skip: self.skip.min(3),
@@ -1828,6 +1836,8 @@ impl App {
                         self.hud_thresh = d.hud_thresh;
                         self.min_seg_s = d.min_seg as f32 / 30.0;
                         self.keep_frames = d.keep_head as u32;
+                        self.删除无效暂停 = d.删除无效暂停;
+                        self.跳跃暂停反向缓冲 = d.跳跃暂停反向缓冲;
                         self.use_hud = d.use_hud;
                         self.per_frame = d.per_frame;
                         ui.close();
@@ -2639,6 +2649,8 @@ impl App {
                     self.hud_thresh = d.hud_thresh;
                     self.min_seg_s = d.min_seg as f32 / 30.0;
                     self.keep_frames = d.keep_head as u32;
+                    self.删除无效暂停 = d.删除无效暂停;
+                    self.跳跃暂停反向缓冲 = d.跳跃暂停反向缓冲;
                     self.use_hud = d.use_hud;
                     self.per_frame = d.per_frame;
                     // 跳帧间隔的重置随 UI 移入性能组（2026-10-15），不在这里动
@@ -2692,6 +2704,28 @@ impl App {
                         T::参数_缓冲帧_提示,
                     ) {
                         self.keep_frames = 留帧.round() as u32;
+                    }
+                    // ── 删除无效暂停（2026-10-18）：短于「缓冲帧×2」的暂停 ──
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        "删除无效暂停",
+                        &["启用", "关闭"],
+                        if self.删除无效暂停 { 0 } else { 1 },
+                        "短于「缓冲帧×2」的短暂停视为无效暂停；启用=整段剪掉（不施缓冲帧）",
+                        false,
+                    ) {
+                        self.删除无效暂停 = i == 0;
+                    }
+                    // ── 跳跃暂停（2026-10-18）：边界大跳 + 暂停按钮位移 ──
+                    if let Some(i) = crate::theme::属性开关(
+                        ui,
+                        "跳跃暂停·只留缓冲帧",
+                        &["启用", "关闭"],
+                        if self.跳跃暂停反向缓冲 { 0 } else { 1 },
+                        "「跳跃暂停」＝进出边界各一次大跳、且暂停按钮发生位移（普通判据抓不到那种）；启用=段首尾只保留缓冲帧，其余剪掉",
+                        false,
+                    ) {
+                        self.跳跃暂停反向缓冲 = i == 0;
                     }
                     // 两个开关行 —— PR 里是"填充/适合"那种胶囊按钮组
                     if let Some(i) = crate::theme::属性开关(
