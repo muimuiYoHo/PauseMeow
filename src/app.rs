@@ -4905,6 +4905,19 @@ impl App {
         let mut 开 = true;
         let mut 创建 = false;
         let mut 取消 = false;
+        // 标题栏高度 = `TextStyle::Heading` 的行高（egui 的 window.rs 里，
+        // 标题栏按钮按 `row_height(Heading)` 分配）—— 用户要"砍半"，
+        // 就把 Heading 调小；**只影响这次绘制**，show 完立刻还原。
+        let 原标题字号 = ctx
+            .global_style()
+            .text_styles
+            .get(&egui::TextStyle::Heading)
+            .cloned();
+        ctx.global_style_mut(|st| {
+            st.text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(12.0));
+        });
+
         egui::Window::new("新建项目")
             .collapsible(false)
             .resizable(false)
@@ -4992,6 +5005,12 @@ impl App {
                     });
                 });
             });
+        // 还原标题字号（别影响后面的其它窗口/面板）
+        if let Some(f) = 原标题字号 {
+            ctx.global_style_mut(|st| {
+                st.text_styles.insert(egui::TextStyle::Heading, f);
+            });
+        }
         self.新建窗 = 开;
         self.新建名称 = 名称;
         self.新建源 = 源;
