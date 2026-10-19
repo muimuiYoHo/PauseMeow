@@ -4951,21 +4951,30 @@ impl App {
     /// **借不到 `&mut App`** —— 所以窗口与主界面只能靠 [`新建窗态`] 通信：
     /// 窗口写 `动作`，这里每帧读出来执行。
     fn 新建项目窗(&mut self, ctx: &egui::Context) {
+        // 没开就彻底不碰（否则每帧都会给一个不存在的 viewport 发 Close）
+        if !self.新建窗 {
+            return;
+        }
         let 态 = self.新建态.clone();
+        let 视口 = egui::ViewportId::from_hash_of("暂停喵_新建项目");
 
         // ── 主界面侧：先处理窗口发来的动作 ──
         {
             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
             if !g.要开 {
                 self.新建窗 = false;
+                // ⚠️ 必须**显式**让那个 viewport 关掉：只"不再 show"的话，
+                // egui 会把窗口挂在那里（白屏），用户点了取消看不到反应。
+                ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
                 return;
             }
             match g.动作 {
                 2 => {
-                    // 取消
+                    // 取消：关窗 + 复位（下次打开是干净状态）
                     g.动作 = 0;
                     g.要开 = false;
                     self.新建窗 = false;
+                    ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
                     return;
                 }
                 1 => {
@@ -4987,6 +4996,7 @@ impl App {
                     g.要开 = false;
                     self.当前项目 = Some(名);
                     self.新建窗 = false;
+                    ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
                     self.当前页 = 页面::工作;
                     self.start_real(&源);
                     return;
@@ -5001,7 +5011,7 @@ impl App {
         // ── 原生子窗口 ──
         let mut 构 = egui::ViewportBuilder::default()
             .with_title(T::新建_标题)
-            .with_inner_size([520.0, 300.0])
+            .with_inner_size([520.0, 270.0])
             .with_min_inner_size([420.0, 260.0])
             .with_resizable(false)
             // 标题栏的 X **去掉**（用户 2026-10-19：关闭控件点了没用）——
@@ -5019,7 +5029,7 @@ impl App {
         }
 
         ctx.show_viewport_deferred(
-            egui::ViewportId::from_hash_of("暂停喵_新建项目"),
+            视口,
             构,
             move |ui, _类| {
                 let ctx = ui.ctx().clone();
@@ -5057,8 +5067,7 @@ impl App {
                 } else {
                     egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                 };
-                ui.spacing_mut().interact_size.y = 44.0; // 输入框高 ×2（默认 ~22）
-                egui::Frame::NONE
+                let 内容 = egui::Frame::NONE
                     .inner_margin(egui::Margin::same(18))
                     .fill(遮罩)
                     .show(ui, |ui| {
@@ -5094,34 +5103,60 @@ impl App {
                                     .color(egui::Color32::from_rgb(0xE0, 0x6C, 0x6C)),
                             );
                         }
-                        ui.add_space(16.0);
+                        ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
+                                    // 两个按钮**同一形状**：96×36、圆角 8
+                                    // （原来「创建」是 15 圆角的胶囊、「取消」是默认方角，
+                                    //  再加上 interact_size 把高度撑到 44 → 形状很怪。
+                                    //  用户要"长 ×1.5"：宽度 64 → 96）
                                     let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
-                                    ui.spacing_mut().button_padding = egui::vec2(18.0, 7.0);
+                                    let (钮宽, 钮高) = (96.0, 36.0);
                                     if ui
-                                        .add(
+                                        .add_sized(
+                                            [钮宽, 钮高],
                                             egui::Button::new(
                                                 egui::RichText::new(T::新建_创建)
                                                     .color(egui::Color32::WHITE)
                                                     .size(13.0),
                                             )
                                             .fill(蓝)
-                                            .corner_radius(egui::CornerRadius::same(15)),
+                                            .corner_radius(egui::CornerRadius::same(8)),
                                         )
                                         .clicked()
                                     {
                                         g.动作 = 1;
                                     }
-                                    if ui.button(T::新建_取消).clicked() {
+                                    if ui
+                                        .add_sized(
+                                            [钮宽, 钮高],
+                                            egui::Button::new(
+                                                egui::RichText::new(T::新建_取消).size(13.0),
+                                            )
+                                            .corner_radius(egui::CornerRadius::same(8)),
+                                        )
+                                        .clicked()
+                                    {
                                         g.动作 = 2;
                                     }
                                 },
                             );
                         });
                     });
+
+                // ── 窗口高度**自适应内容**（用户 2026-10-19）──
+                // 画完才知道内容多高；差 4px 以上才调，免得每帧抖。
+                let 内容高 = 内容.response.rect.height();
+                if let Some(当前) = ctx.input(|i| i.viewport().inner_rect) {
+                    let 目标 = 内容高.max(120.0);
+                    if (当前.height() - 目标).abs() > 4.0 {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                            egui::vec2(当前.width(), 目标),
+                        ));
+                    }
+                }
 
                 if !g.要开 {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
