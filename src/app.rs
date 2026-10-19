@@ -5430,8 +5430,9 @@ impl App {
         // 在内容顶部画 hline，会被 panel 的 inner margin 顶下去，看着像"错位的线"）。
         // 颜色单独压到 alpha 90（用户认为原来太白）。
         let 原线 = ui.visuals().widgets.noninteractive.bg_stroke;
+        // 用户定 2026-10-19：预览 / 信息之间的分割线要**黑色**（深色"缝"，不是白线）
         ui.visuals_mut().widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xC8, 90));
+            egui::Stroke::new(1.0, egui::Color32::BLACK);
 
         // ── 右下：信息（**独立面板**，2026-10-19 用户定：不和预览合并）──
         //
