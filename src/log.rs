@@ -89,6 +89,8 @@ pub mod 码 {
     pub const 段版_失败行: &str = "Warn-Data-002";
     pub const 段版_缺段行: &str = "Warn-Data-003";
     pub const GPU混合_无mui: &str = "Warn-Data-004";
+    /// ★ 通知点：打开存档时源视频不在了（走 `notify::通知`）
+    pub const 存档_源丢失: &str = "Warn-Data-005";
 
     // ── Info-Export ──
     /// ★ 通知点：导出完成（走 `notify::通知`）
@@ -97,7 +99,8 @@ pub mod 码 {
     // ── Info-Core ──
     pub const 会话开始: &str = "Info-Core-001";
 
-    // ── Warn-Notify（通知投递自身）──
+    // ── Info/Warn-Notify（通知投递自身）──
+    pub const 通知_已抑制: &str = "Info-Notify-001";
     pub const 通知_发送失败: &str = "Warn-Notify-001";
 }
 
@@ -153,6 +156,8 @@ pub(crate) fn 文案(码: &str, 参: &[&str]) -> String {
             "已启用跳过去块滤波,像素值可能会变，约 0.6% 的帧可能会翻转，问题不大\n· 但还是尽量人工复核 （＞人＜；）",
             参,
         ),
+        存档_源丢失 => format!("存档「{}」的源视频找不到了：{}", a(0), a(1)),
+        通知_已抑制 => format!("通知被 ZT_NO_NOTIFY={} 抑制（只记了日志）", a(0)),
         段版_GPU行 => format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", a(0), a(1)),
         段版_确认行 => format!(
             "段版：段{} S={} 产出 {} 帧 · 对齐 起点={} 相位={} 首帧={} ✓",

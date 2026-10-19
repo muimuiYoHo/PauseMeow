@@ -158,19 +158,6 @@ impl 页面 {
     pub const 全部: [页面; 3] = [页面::开始, 页面::编辑, 页面::导出];
 }
 
-/// 存档索引里的一条（开始页「最近使用」用；不读存档本体，只读索引）。
-#[derive(Clone, Debug, Default)]
-pub struct 存档条 {
-    pub 名: String,
-    pub 源: String,
-    /// 最后操作时间（unix 秒）—— 排序/显示"刚刚/3小时前"
-    pub 最后操作: u64,
-    /// 工作区（空 = 主页）
-    pub 工作区: String,
-    pub 帧数: usize,
-    pub 删除: usize,
-}
-
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 当前页面（路由）
@@ -178,7 +165,19 @@ pub struct App {
     /// 当前工作区（空 = 主页）—— 开始页左栏用
     当前工作区: String,
     /// 存档索引（`存档/索引.muiidx` 的内存副本，按最后操作倒序）
-    存档列表: Vec<存档条>,
+    存档列表: Vec<crate::save::索引条>,
+    /// 当前项目名（= 存档文件名；None = 还没存过，用源文件主干兜底）
+    当前项目: Option<String>,
+    /// 刚读过存档 → 下一次「分析结果回传」不要再存一遍
+    跳过下次自动存: bool,
+    /// 「新建项目」子窗口是否打开（用户定：**不走系统文件对话框**）
+    新建窗: bool,
+    /// 子窗口里的项目名（= 存档文件名）
+    新建名称: String,
+    /// 子窗口里的源视频路径（可手输，也可把视频拖进窗口）
+    新建源: String,
+    /// 子窗口的校验提示（红字）
+    新建错误: String,
     /// 用 Arc 包住：57327 帧的分析结果约 520 KB，若每帧深拷贝会白烧几百 MB/s
     analysis: Option<Arc<Analysis>>,
     timeline: TimelineState,
@@ -475,7 +474,13 @@ impl App {
                 _ => 页面::开始,
             },
             当前工作区: String::new(),
-            存档列表: Vec::new(),
+            存档列表: crate::save::读索引(),
+            当前项目: None,
+            跳过下次自动存: false,
+            新建窗: false,
+            新建名称: String::new(),
+            新建源: String::new(),
+            新建错误: String::new(),
             analysis: None,
             timeline: TimelineState::default(),
             selftest: SelfTest::new(),
@@ -1658,6 +1663,8 @@ impl App {
             a.states[f] = next;
         }
         self.selftest.mark("右键上下文菜单", "已翻转段状态");
+        // 用户定：翻转需要更新存档（重写本体 + 刷索引时间）
+        self.更新存档();
     }
 
     /// 系统文件对话框：**必须放到独立线程**。
@@ -1731,7 +1738,11 @@ impl App {
             && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running
         {
             if let Some(p) = self.open_path.clone() {
-                self.start_real(&p);
+                if crate::save::是存档路径(&p) {
+                    self.打开存档(&文件名主干(&p));
+                } else {
+                    self.start_real(&p);
+                }
             }
         }
 
@@ -1793,6 +1804,8 @@ impl App {
             }
             if 取了 {
                 engine::push_log(&self.shared, "分析结果已回传界面（预览/时间轴就绪）".to_owned());
+                // 分析完成即存盘（用户定）；刚打开存档的那一次跳过
+                self.分析后存盘();
             }
         }
 
@@ -4143,6 +4156,15 @@ impl App {
         if let Some(p) = dropped.first() {
             engine::push_log(&self.shared, format!("{} {}", T::日志_拖入文件, p));
             let p = p.clone();
+            if self.新建窗 {
+                // 新建项目窗口开着 → 拖进来的视频当源（不直接开分析）
+                self.新建源 = p;
+                if self.新建名称.trim().is_empty() {
+                    self.新建名称 = 文件名主干(&self.新建源);
+                }
+                self.selftest.mark("文件拖放", "已填入新建项目");
+                return;
+            }
             self.start_real(&p);
             self.selftest.mark("文件拖放", "已接收拖入文件");
         }
@@ -4675,22 +4697,210 @@ impl App {
             });
     }
 
+    // ══════════════ 存档（2026-10-19）══════════════
+
+    /// 「新建项目」= **开子窗口让用户填名字与源视频**（用户定 2026-10-19：
+    /// 不走系统文件对话框）。项目名就是存档文件名。
+    fn 新建项目(&mut self) {
+        self.新建窗 = true;
+        self.新建名称.clear();
+        self.新建源.clear();
+        self.新建错误.clear();
+    }
+
+    /// 新建项目子窗口（模态居中）。拖视频进窗口 = 自动填源路径。
+    fn 新建项目窗(&mut self, ctx: &egui::Context) {
+        if !self.新建窗 {
+            return;
+        }
+        let mut 名称 = self.新建名称.clone();
+        let mut 源 = self.新建源.clone();
+        let mut 错误 = self.新建错误.clone();
+        let mut 开 = true;
+        let mut 创建 = false;
+        let mut 取消 = false;
+        egui::Window::new("新建项目")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -30.0))
+            .open(&mut 开)
+            .show(ctx, |ui| {
+                ui.set_width(440.0);
+                let 弱 = ui.visuals().weak_text_color();
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("项目名称").size(12.0).color(弱));
+                ui.add(
+                    egui::TextEdit::singleline(&mut 名称)
+                        .hint_text("例如：第三期")
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("源视频").size(12.0).color(弱));
+                ui.add(
+                    egui::TextEdit::singleline(&mut 源)
+                        .hint_text("把视频拖进窗口，或粘贴完整路径")
+                        .desired_width(f32::INFINITY),
+                );
+                if !错误.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(&错误)
+                            .size(12.0)
+                            .color(egui::Color32::from_rgb(0xE0, 0x6C, 0x6C)),
+                    );
+                }
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+                        ui.spacing_mut().button_padding = egui::vec2(18.0, 7.0);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("创建")
+                                        .color(egui::Color32::WHITE)
+                                        .size(13.0),
+                                )
+                                .fill(蓝)
+                                .corner_radius(egui::CornerRadius::same(15)),
+                            )
+                            .clicked()
+                        {
+                            创建 = true;
+                        }
+                        ui.add_space(8.0);
+                        if ui.button("取消").clicked() {
+                            取消 = true;
+                        }
+                    });
+                });
+            });
+        self.新建窗 = 开;
+        self.新建名称 = 名称;
+        self.新建源 = 源;
+        self.新建错误 = 错误;
+        if 取消 || !开 {
+            self.新建窗 = false;
+            return;
+        }
+        if !创建 {
+            return;
+        }
+        let 源 = self.新建源.trim().to_string();
+        let mut 名 = self.新建名称.trim().to_string();
+        if 源.is_empty() {
+            self.新建错误 = "请填写源视频路径（也可以把视频拖进窗口）".into();
+            return;
+        }
+        if !std::path::Path::new(&源).exists() {
+            self.新建错误 = format!("找不到这个文件：{源}");
+            return;
+        }
+        if 名.is_empty() {
+            名 = 文件名主干(&源);
+        }
+        self.当前项目 = Some(名);
+        self.新建窗 = false;
+        self.当前页 = 页面::编辑;
+        self.start_real(&源);
+    }
+
+    /// 打开一份存档（开始页列表 / `--open xxx.MuiSave`）。
+    fn 打开存档(&mut self, 名: &str) {
+        match crate::save::读(名) {
+            Ok(sv) => {
+                if !std::path::Path::new(&sv.源).exists() {
+                    // **源视频丢了要打断注意力**（用户定 2026-10-19）：走系统通知，
+                    // 同码同文案进日志。不阻断：先把结果摆上来（时间轴/段还能看），
+                    // 导出时自然会报错。
+                    crate::notify::通知(crate::log::码::存档_源丢失, &[&sv.名, &sv.源]);
+                }
+                let a = crate::save::转分析(&sv);
+                {
+                    let mut g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    g.result = Some(a);
+                    g.running = false;
+                }
+                // 置空让主循环接管（顺带校准预览帧率、切预览源）
+                self.analysis = None;
+                self.跳过下次自动存 = true;
+                self.当前项目 = Some(sv.名.clone());
+                self.当前工作区 = sv.工作区.clone();
+                self.cur = 0;
+                self.当前页 = 页面::编辑;
+                self.open_path = None;
+                engine::push_log(
+                    &self.shared,
+                    format!("已打开存档：{}（{} 帧）", sv.名, sv.帧数),
+                );
+            }
+            Err(e) => engine::push_log(&self.shared, format!("打开存档失败：{e}")),
+        }
+    }
+
+    /// 分析结果回传后**自动存盘**（用户定：分析完成即存）。
+    fn 分析后存盘(&mut self) {
+        if self.跳过下次自动存 {
+            self.跳过下次自动存 = false;
+            return;
+        }
+        let 结果 = {
+            let Some(a) = self.analysis.as_deref() else {
+                return;
+            };
+            let 名 = self
+                 .当前项目
+                .clone()
+                .unwrap_or_else(|| 文件名主干(&a.source));
+            let r = crate::save::存(&名, &self.当前工作区, a);
+            (名, r)
+        };
+        match 结果 {
+            (名, Ok(p)) => {
+                self.当前项目 = Some(名);
+                engine::push_log(&self.shared, format!("已存盘：{}", p.display()));
+                self.刷新存档索引();
+            }
+            (_, Err(e)) => engine::push_log(&self.shared, format!("存盘失败：{e}")),
+        }
+    }
+
+    /// 处置翻转后**更新存档**（用户定：翻转需要更新存档）。
+    fn 更新存档(&mut self) {
+        let 结果 = {
+            let (Some(名), Some(a)) = (self.当前项目.clone(), self.analysis.as_deref()) else {
+                return;
+            };
+            (名.clone(), crate::save::存(&名, &self.当前工作区, a))
+        };
+        match 结果 {
+            (_, Ok(_)) => self.刷新存档索引(),
+            (_, Err(e)) => engine::push_log(&self.shared, format!("更新存档失败：{e}")),
+        }
+    }
+
+    fn 刷新存档索引(&mut self) {
+        self.存档列表 = crate::save::读索引();
+    }
+
     /// 开始页（抄 PR 首页）：左栏项目导航 + 中间欢迎语 / 最近使用。
     fn 开始页(&mut self, ui: &mut egui::Ui) {
         let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
         let 弱 = ui.visuals().weak_text_color();
         let 强 = ui.visuals().strong_text_color();
+        // 左栏：项目操作 + 工作区列表 + 当前工作区的存档
         egui::Panel::left("开始_左栏")
             .exact_size(220.0)
             .resizable(false)
+            // 用户定（2026-10-19）：左栏与主区之间的分割**不用线**，改用 40px #232323 色带
+            .show_separator_line(false)
             .show(ui, |ui| {
+                let 全部 = self.存档列表.clone();
                 ui.add_space(18.0);
-                // 统一 padding：按钮高度由 字高+2×9 决定（≈34），不再用固定 30 撑成扁条
                 ui.spacing_mut().button_padding = egui::vec2(14.0, 9.0);
-                let 宽 = ui.available_width().max(80.0);
+                // 用户定：按钮宽度**由文本决定**、靠左（不撑满 —— 撑满太长）
                 if ui
-                    .add_sized(
-                        [宽, 34.0],
+                    .add(
                         egui::Button::new(
                             egui::RichText::new("新建项目")
                                 .color(egui::Color32::WHITE)
@@ -4701,12 +4911,11 @@ impl App {
                     )
                     .clicked()
                 {
-                    // TODO(存档)：新建项目 = 选视频 → 分析 → 存为 <名字>.MuiSave
+                    self.新建项目();
                 }
                 ui.add_space(6.0);
                 if ui
-                    .add_sized(
-                        [宽, 34.0],
+                    .add(
                         egui::Button::new(egui::RichText::new("打开项目").size(13.0))
                             .frame(false),
                     )
@@ -4716,45 +4925,95 @@ impl App {
                 }
                 ui.add_space(12.0);
                 crate::theme::内部分隔线(ui);
-                ui.add_space(6.0);
-                // 主页（= 未归属任何工作区的存档）
-                let 在主页 = self.当前工作区.is_empty();
-                if ui
-                    .add_sized(
-                        [ui.available_width(), 34.0],
-                        egui::Button::new(egui::RichText::new("主页").size(13.0))
-                            .frame(在主页),
-                    )
-                    .clicked()
-                {
-                    self.当前工作区.clear();
+                ui.add_space(8.0);
+
+                // ── 工作区列表 ──
+                // 主页 = 空工作区；索引里出现过的非空工作区都列出来。
+                // **没有工作区归属的存档一律算主页**（用户定）。
+                let mut 工作区们: Vec<String> = vec![String::new()];
+                for e in &全部 {
+                    if !e.工作区.is_empty() && !工作区们.iter().any(|w| w == &e.工作区) {
+                        工作区们.push(e.工作区.clone());
+                    }
                 }
-                // 存档列表（缩进一格）
-                let 清单: Vec<(String, u64)> = self
-                    .存档列表
-                    .iter()
-                    .filter(|e| e.工作区 == self.当前工作区)
-                    .map(|e| (e.名.clone(), e.最后操作))
-                    .collect();
-                for (名, 时) in 清单 {
-                    ui.horizontal(|ui| {
-                        ui.add_space(18.0);
-                        if ui
-                            .add(
-                                egui::Button::new(egui::RichText::new(&名).size(13.0))
-                                    .frame(false),
-                            )
-                            .clicked()
-                        {
-                            // TODO(存档)：打开该项目
+                ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
+                for ws in 工作区们 {
+                    let 显示 = if ws.is_empty() {
+                        "主页".to_string()
+                    } else {
+                        ws.clone()
+                    };
+                    let 选 = self.当前工作区 == ws;
+                    // 文字**靠左**、不要边框 —— add_sized/Button 都会把文字居中，
+                    // 所以这一行手绘：整行可点 + 文字左对齐 + 焦点环同「面板焦点」。
+                    let (行, 回) = ui.allocate_exact_size(
+                        egui::vec2(ui.available_width(), 28.0),
+                        egui::Sense::click(),
+                    );
+                    if 回.hovered() {
+                        ui.painter().rect_filled(
+                            行,
+                            4.0,
+                            ui.visuals().widgets.hovered.bg_fill,
+                        );
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    if 选 {
+                        // 工作区「焦点」= 当前选择的工作区，**描边样式与面板焦点相同**（青色环）
+                        ui.painter().rect_stroke(
+                            行.shrink(1.0),
+                            4.0,
+                            egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
+                            egui::StrokeKind::Inside,
+                        );
+                    }
+                    ui.painter().text(
+                        egui::pos2(行.left() + 9.0, 行.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &显示,
+                        egui::FontId::proportional(13.0),
+                        ui.visuals().text_color(),
+                    );
+                    if 回.clicked() {
+                        self.当前工作区 = ws.clone();
+                    }
+                    // 当前工作区下的存档（缩进一格；主页收留所有无归属存档）
+                    if 选 {
+                        let mut 清单: Vec<(String, u64)> = 全部
+                            .iter()
+                            .filter(|e| e.工作区 == ws)
+                            .map(|e| (e.名.clone(), e.最后操作))
+                            .collect();
+                        清单.sort_by(|a, b| b.1.cmp(&a.1));
+                        for (名, 时) in 清单 {
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(&名).size(12.0),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .clicked()
+                                {
+                                    self.打开存档(&名);
+                                }
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new(相对时间(时))
+                                                .size(10.0)
+                                                .color(弱),
+                                        );
+                                    },
+                                );
+                            });
                         }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(相对时间(时)).size(11.0).color(弱),
-                            );
-                        });
-                    });
+                    }
                 }
+
                 // 底部：新建工作区（PR 的「新建团队项目」位）
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(10.0);
@@ -4770,7 +5029,26 @@ impl App {
                     }
                 });
             });
-        egui::CentralPanel::default_margins().show(ui, |ui| {
+        // 40px 分隔带：#232323（用户 2026-10-19 定：两个面板之间直接一条色带，不要线）
+        // ⚠️ 用 `Frame` 填色而不是 `painter().rect_filled(clip_rect())` ——
+        //    panel 的 `clip_rect` 是**整块剩余屏幕**，那么画会把中央区一起糊掉。
+        egui::Panel::left("开始_分隔带")
+            .exact_size(40.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::NONE
+                    .fill(egui::Color32::from_rgb(0x23, 0x23, 0x23)),
+            )
+            .show(ui, |_ui| {});
+        // 中央区底色比面板深一档（PR_底 #1E1E1E）—— 左侧 40px #232323 色带才看得出来
+        egui::CentralPanel::default_margins()
+            .frame(
+                egui::Frame::NONE
+                    .fill(crate::theme::PR_底)
+                    .inner_margin(egui::Margin::symmetric(20, 0)),
+            )
+            .show(ui, |ui| {
             ui.add_space(56.0);
             ui.vertical_centered(|ui| {
                 ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(24.0).color(强));
@@ -4782,9 +5060,8 @@ impl App {
                     ui.label(egui::RichText::new("最后操作 ↓").size(11.0).color(弱));
                 });
             });
-            ui.add_space(4.0);
-            crate::theme::内部分隔线(ui);
-            ui.add_space(6.0);
+            // 用户定（2026-10-19）：标题下面**不放白线**
+            ui.add_space(8.0);
             // 表头
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("名称").size(11.0).color(弱));
@@ -4792,15 +5069,14 @@ impl App {
                     ui.label(egui::RichText::new("删除帧    帧数    最后操作").size(11.0).color(弱));
                 });
             });
-            ui.add_space(2.0);
-            crate::theme::内部分隔线(ui);
+            ui.add_space(6.0);
             if self.存档列表.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
                     ui.label(egui::RichText::new("还没有存档 —— 点左下「新建项目」开始").size(12.0).color(弱));
                 });
             } else {
-                let mut 行: Vec<存档条> = self
+                let mut 行: Vec<crate::save::索引条> = self
                     .存档列表
                     .iter()
                     .filter(|e| e.工作区 == self.当前工作区)
@@ -4833,8 +5109,8 @@ impl App {
                             },
                         );
                     });
-                    ui.add_space(2.0);
-                    crate::theme::内部分隔线(ui);
+                    // 用户定（2026-10-19）：最近使用项**下面不放白线** —— 靠行距分开
+                    ui.add_space(10.0);
                 }
             }
         });
@@ -5168,6 +5444,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.布局(ui);
+        // 子窗口画在所有面板之后（模态感：盖在内容上）
+        let ctx = ui.ctx().clone();
+        self.新建项目窗(&ctx);
     }
 
     /// 退出前把「待落盘」的性能设置刷掉 —— 覆盖合并窗口内的最后一次变更
@@ -5626,4 +5905,12 @@ fn 相对时间(t: u64) -> String {
         86400..=2591999 => format!("{} 天前", d / 86400),
         _ => format!("{} 个月前", d / 2592000),
     }
+}
+
+/// 路径 → 文件名主干（项目名/存档名默认值）
+fn 文件名主干(p: &str) -> String {
+    std::path::Path::new(p)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "未命名".to_string())
 }

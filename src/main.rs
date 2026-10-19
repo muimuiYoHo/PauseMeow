@@ -17,6 +17,7 @@ mod app;
 mod engine;
 mod log; // 日志系统（10-18）：统一出口 + 信息码 + 落盘
 mod notify; // 系统通知（10-18）：同套信息码，只给"值得打断"的事件
+mod save; // 存档系统（10-19）：.MuiSave + 索引
 mod selftest;
 mod theme;
 mod timeline;
