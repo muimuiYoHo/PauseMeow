@@ -148,8 +148,8 @@ pub struct App {
     freeze_diff: f32,
     /// ②③ HUD 图标匹配阈值
     hud_thresh: f32,
-    /// 最短暂停时长（秒）
-    min_seg_s: f32,
+    /// 最短段长（帧）：比这更短的候选段还原为正常帧（噪声过滤；2026-10-19 改为帧数语义）
+    最短段: u32,
     /// 段首尾各保留几帧（宁留勿删）
     keep_frames: u32,
     /// 删除无效暂停（≤缓冲帧×2 的短暂停，整段剪掉不施缓冲；2026-10-18）
@@ -432,7 +432,7 @@ impl App {
             selftest: SelfTest::new(),
             freeze_diff: d.freeze_diff,
             hud_thresh: d.hud_thresh,
-            min_seg_s: d.min_seg as f32 / 30.0,
+            最短段: d.min_seg as u32,
             keep_frames: d.keep_head as u32,
             删除无效暂停: d.删除无效暂停,
             跳跃暂停反向缓冲: d.跳跃暂停反向缓冲,
@@ -794,7 +794,8 @@ impl App {
         engine::Cfg {
             freeze_diff: self.freeze_diff,
             hud_thresh: self.hud_thresh,
-            min_seg: ((self.min_seg_s * fps).round() as usize).max(2),
+            min_seg: self.最短段 as usize,
+            // （fps 参数保留：其余口径仍要用）
             keep_head: self.keep_frames as usize,
             keep_tail: self.keep_frames as usize,
             删除无效暂停: self.删除无效暂停,
@@ -1834,7 +1835,7 @@ impl App {
                         let d = engine::Cfg::default();
                         self.freeze_diff = d.freeze_diff;
                         self.hud_thresh = d.hud_thresh;
-                        self.min_seg_s = d.min_seg as f32 / 30.0;
+                        self.最短段 = d.min_seg as u32;
                         self.keep_frames = d.keep_head as u32;
                         self.删除无效暂停 = d.删除无效暂停;
                         self.跳跃暂停反向缓冲 = d.跳跃暂停反向缓冲;
@@ -2647,7 +2648,7 @@ impl App {
                     let d = engine::Cfg::default();
                     self.freeze_diff = d.freeze_diff;
                     self.hud_thresh = d.hud_thresh;
-                    self.min_seg_s = d.min_seg as f32 / 30.0;
+                    self.最短段 = d.min_seg as u32;
                     self.keep_frames = d.keep_head as u32;
                     self.删除无效暂停 = d.删除无效暂停;
                     self.跳跃暂停反向缓冲 = d.跳跃暂停反向缓冲;
@@ -2682,16 +2683,19 @@ impl App {
                         T::参数_HUD阈值_提示,
                     );
                     let _ = b;
-                    let _ = crate::theme::属性行(
+                    let mut 最短 = self.最短段 as f32;
+                    if crate::theme::属性行(
                         ui,
-                        "最短暂停时长",
-                        &mut self.min_seg_s,
-                        0.1..=3.0,
-                        " s",
-                        1,
+                        "最短段长",
+                        &mut 最短,
+                        1.0..=60.0,
+                        " 帧",
+                        0,
                         true,
                         T::参数_最短时长_提示,
-                    );
+                    ) {
+                        self.最短段 = 最短.round().max(1.0) as u32;
+                    }
                     let mut 留帧 = self.keep_frames as f32;
                     if crate::theme::属性行(
                         ui,

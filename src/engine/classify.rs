@@ -127,8 +127,8 @@ const 状态_低: f32 = 0.4;
 const 跳跃_按钮线: f32 = 0.70;
 /// 候选：战斗态 `btn_run`（‖）上限（战斗 0.64 / 暂停屏 0.20，取 0.45 分开）
 const 跳跃_运行线: f32 = 0.45;
-/// 候选块最短帧数（防单帧噪声成段；低于此的孤立块还原 NORMAL——宁留勿删）
-const 块最短: usize = 3;
+/// 最短段长的兜底下限（UI 可调，见 `Cfg::min_seg`；1 = 连单帧也删，默认 3）
+const 最短段_下限: usize = 1;
 
 /// 段类型学标签（10-19）。用于段列表展示（帧序列标注）与统计。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -199,6 +199,48 @@ fn 对拍(签名: &[u8], s: usize, e: usize) -> Option<f32> {
         acc += (a[k] as i32 - b[k] as i32).unsigned_abs();
     }
     Some(acc as f32 / bs as f32)
+}
+
+/// 跨屏跳变的签名阈值：进/出暂停屏是**整屏级**变化（diffs 域实测 25~50，
+/// 签名域（16×9 块均值）对应 ≥5）。
+const 跨屏跳变: f32 = 5.0;
+
+/// 段边界精修：把候选 `[s, e)` 吸附到「画面真正跳变」处（**只在跳帧时用**）。
+///
+/// 语义：段起点应落在「战斗→暂停屏」那一帧（`签名相邻差(s)` 大），
+/// 终点应落在「暂停屏→战斗」那一帧（`签名相邻差(e)` 大）。
+/// 跳帧分析时 HUD/帧差的跳过帧是继承值 → 候选边界会晚 1~2 帧（实测整体 +2）。
+///
+/// **保守规则**：本帧已经有跳变就不动；回看/前探范围内找不到跳变也不动；
+/// 不回退到上一段终点之前（`下界`）。宁可不动，不要改错。
+fn 精修边界(s: usize, e: usize, 签名: &[u8], n: usize, 回看: usize, 下界: usize) -> (usize, usize) {
+    let 跳 = |k: usize| -> bool { 签名相邻差(签名, k).map_or(false, |d| d >= 跨屏跳变) };
+    let mut 新s = s;
+    if s > 0 && !跳(s) {
+        let 最远 = s.saturating_sub(回看);
+        let mut k = s;
+        while k > 最远 {
+            k -= 1;
+            if 跳(k) {
+                新s = k;
+                break;
+            }
+        }
+    }
+    新s = 新s.max(下界).min(e.saturating_sub(1).max(s));
+    let mut 新e = e;
+    if e < n && !跳(e) {
+        let 最远 = (e + 回看 + 1).min(n);
+        let mut k = e;
+        while k < 最远 {
+            k += 1;
+            if k < n && 跳(k) {
+                新e = k;
+                break;
+            }
+        }
+    }
+    (新s, 新e.max(新s + 1))
 }
 
 /// 单帧观察/操作标注：Some(true)=观察（倍速图标在）/ Some(false)=操作 / None=中间带
@@ -329,6 +371,7 @@ pub fn build_segments(
             || (跳暂停 && hud_ok && hud[i].btn_pause >= 跳跃_按钮线 && hud[i].btn_run <= 跳跃_运行线)
     };
     let mut i = 0usize;
+    let mut 上段止 = 0usize; // 上一段的终点（精修下界，防止边界回退吃到上一段）
     while i < n {
         if !候选(states, i) {
             i += 1;
@@ -355,11 +398,20 @@ pub fn build_segments(
 
         // ── 报告信号 ──
         let len = e - s;
-        if len < 块最短 {
-            // 孤立 1~2 帧噪声：不处理，自动删除还原（宁留勿删）
+        // 最短段长（UI「最短段长」，帧数；默认 3 防单帧噪声）——比它短的候选段还原
+        if len < cfg.min_seg.max(最短段_下限) {
             置留(states, s, e);
             continue;
         }
+        // 段边界精修（2026-10-19，跳帧专用）：HUD/帧差的跳过帧是继承值 → 候选边界
+        // 可能晚 1~2 帧（实测段起点整体偏 +2）。签名逐帧真值 → 把边界吸附到
+        // 「画面真正跳变」的那一帧。保守规则：本帧已有跳变就不动；找不到跳变也不动。
+        let (s, e) = if cfg.skip > 0 && 签名可用 {
+            精修边界(s, e, 签名, n, 4, 上段止)
+        } else {
+            (s, e)
+        };
+
         // 冻长/活动（2026-10-19 跳帧修正）：跳帧分析时 `diffs` 的非采样帧是继承值，
         // 拿它数会把冻结带和活动数全算错（实测默认 skip=2 时分类整体跑偏）。
         // 签名是逐帧真值 → 用「签名相邻帧差」判冻结，并**容忍单帧噪声**：
@@ -434,6 +486,7 @@ pub fn build_segments(
                     st后
                 );
             }
+            上段止 = e;
             segs.push(Segment {
                 index: segs.len(),
                 start: s,

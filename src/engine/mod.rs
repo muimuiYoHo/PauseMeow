@@ -425,7 +425,7 @@ impl Default for Cfg {
         Self {
             freeze_diff: 0.05,
             hud_thresh: 0.85,
-            min_seg: 15,
+            min_seg: 3,
             keep_head: 4,
             keep_tail: 4,
             // ★ 2026-10-18 漏删率优化（用户定）：两开关都默认开
@@ -818,11 +818,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let 真fps = 探测.as_ref().map(|(_, f)| *f).filter(|f| *f > 1.0);
         if let Some(f) = 真fps {
             if (f - fps).abs() > 0.01 {
-                // min_seg（最短暂停帧数）按「秒数不变」从传入 fps 口径重折算：
-                // app 侧按 30 折过一遍（0.5s → 15 帧），这里换到真帧率口径（23.98 → 12 帧）。
-                cfg.min_seg = ((cfg.min_seg as f64 * f as f64 / fps.max(1.0) as f64).round()
-                    as usize)
-                    .max(2);
+                // min_seg 已是**帧数**语义（2026-10-19 改），不再随 fps 折算。
             }
         }
         let fps = 真fps.unwrap_or(fps);
