@@ -136,8 +136,49 @@ struct 组件快照 {
     工具超分: bool,
 }
 
+/// 页面路由（2026-10-19 UI 大更新）：**开始 / 编辑（工作页）/ 导出**。
+///
+/// 编辑页 = 原来的 4 面板工作区（属性 / 节目 / 操作 / 时间）；
+/// 开始页 = PR 式首页（最近存档 + 工作区）；导出页 = PR 式导出（目标/设置/预览/信息）。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum 页面 {
+    开始,
+    编辑,
+    导出,
+}
+
+impl 页面 {
+    pub fn 名称(self) -> &'static str {
+        match self {
+            Self::开始 => "开始",
+            Self::编辑 => "编辑",
+            Self::导出 => "导出",
+        }
+    }
+    pub const 全部: [页面; 3] = [页面::开始, 页面::编辑, 页面::导出];
+}
+
+/// 存档索引里的一条（开始页「最近使用」用；不读存档本体，只读索引）。
+#[derive(Clone, Debug, Default)]
+pub struct 存档条 {
+    pub 名: String,
+    pub 源: String,
+    /// 最后操作时间（unix 秒）—— 排序/显示"刚刚/3小时前"
+    pub 最后操作: u64,
+    /// 工作区（空 = 主页）
+    pub 工作区: String,
+    pub 帧数: usize,
+    pub 删除: usize,
+}
+
 pub struct App {
     shared: Arc<Mutex<Shared>>,
+    /// 当前页面（路由）
+    当前页: 页面,
+    /// 当前工作区（空 = 主页）—— 开始页左栏用
+    当前工作区: String,
+    /// 存档索引（`存档/索引.muiidx` 的内存副本，按最后操作倒序）
+    存档列表: Vec<存档条>,
     /// 用 Arc 包住：57327 帧的分析结果约 520 KB，若每帧深拷贝会白烧几百 MB/s
     analysis: Option<Arc<Analysis>>,
     timeline: TimelineState,
@@ -427,6 +468,14 @@ impl App {
         engine::安装日志显示端(&共享);
         let mut app = Self {
             shared: 共享,
+            // `ZT_PAGE=start|edit|export`：启动直达指定页（自动化截图/自检用）
+            当前页: match std::env::var("ZT_PAGE").ok().as_deref() {
+                Some("edit") | Some("编辑") => 页面::编辑,
+                Some("export") | Some("导出") => 页面::导出,
+                _ => 页面::开始,
+            },
+            当前工作区: String::new(),
+            存档列表: Vec::new(),
             analysis: None,
             timeline: TimelineState::default(),
             selftest: SelfTest::new(),
@@ -1939,10 +1988,6 @@ impl App {
                             ui.close();
                         }
                     }
-                });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (d, t) = self.selftest.count();
-                    ui.label(T::自检进度(d, t));
                 });
             });
             self.selftest.mark("菜单栏 MenuBar", "5 个菜单");
@@ -4559,6 +4604,318 @@ impl App {
             });
     }
 
+    // ══════════════ 页面路由（2026-10-19 UI 大更新）══════════════
+
+    /// 顶部页面导航（菜单栏之下）：**logo + 三个无边框导航按钮**。
+    /// 开始页**只显示 logo**（PR 首页没有那条导入/编辑/导出）。
+    fn 页面导航(&mut self, ui: &mut egui::Ui) {
+        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+        // 页面导航：**固定高度不可拖**（40px 导航条，拖高度没有意义；
+        // 它就是 PR 顶部那条 logo + 导入/编辑/导出，不是可调整的面板）
+        egui::Panel::top("页面导航")
+            .exact_size(40.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.add_space(10.0);
+                    let (r, _) =
+                        ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                    ui.painter()
+                        .rect_filled(r, egui::CornerRadius::same(5), 蓝);
+                    ui.painter().text(
+                        r.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "喵",
+                        egui::FontId::proportional(15.0),
+                        egui::Color32::WHITE,
+                    );
+                    if self.当前页 == 页面::开始 {
+                        return;
+                    }
+                    ui.add_space(16.0);
+                    for p in 页面::全部 {
+                        let 选 = self.当前页 == p;
+                        let mut t = egui::RichText::new(p.名称()).size(14.0);
+                        if 选 {
+                            t = t.strong();
+                        }
+                        let 按 = ui.add(
+                            egui::Button::new(t)
+                                .frame(false)
+                                .min_size(egui::vec2(56.0, 24.0)),
+                        );
+                        if 按.clicked() {
+                            self.当前页 = p;
+                        }
+                        if 选 {
+                            let rr = 按.rect;
+                            ui.painter().line_segment(
+                                [
+                                    egui::pos2(rr.left() + 8.0, rr.bottom() + 1.0),
+                                    egui::pos2(rr.right() - 8.0, rr.bottom() + 1.0),
+                                ],
+                                egui::Stroke::new(2.0, 蓝),
+                            );
+                        }
+                    }
+                });
+            });
+    }
+
+    /// 开始页（抄 PR 首页）：左栏项目导航 + 中间欢迎语 / 最近使用。
+    fn 开始页(&mut self, ui: &mut egui::Ui) {
+        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+        let 弱 = ui.visuals().weak_text_color();
+        let 强 = ui.visuals().strong_text_color();
+        egui::Panel::left("开始_左栏")
+            .exact_size(220.0)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(18.0);
+                let 宽 = (ui.available_width() - 20.0).max(80.0);
+                if ui
+                    .add(
+                        egui::Button::new(
+                            egui::RichText::new("新建项目")
+                                .color(egui::Color32::WHITE)
+                                .size(13.0),
+                        )
+                        .fill(蓝)
+                        .corner_radius(egui::CornerRadius::same(15))
+                        .min_size(egui::vec2(宽, 30.0)),
+                    )
+                    .clicked()
+                {
+                    // TODO(存档)：新建项目 = 选视频 → 分析 → 存为 <名字>.MuiSave
+                }
+                ui.add_space(6.0);
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("打开项目").size(13.0))
+                            .frame(false)
+                            .min_size(egui::vec2(宽, 26.0)),
+                    )
+                    .clicked()
+                {
+                    // TODO(占位)：外部存档读取 —— 用户定「先不开发，仅占位」
+                }
+                ui.add_space(12.0);
+                crate::theme::内部分隔线(ui);
+                ui.add_space(6.0);
+                // 主页（= 未归属任何工作区的存档）
+                let 在主页 = self.当前工作区.is_empty();
+                if ui
+                    .add(
+                        egui::Button::new(egui::RichText::new("主页").size(13.0))
+                            .frame(在主页)
+                            .min_size(egui::vec2(ui.available_width(), 26.0)),
+                    )
+                    .clicked()
+                {
+                    self.当前工作区.clear();
+                }
+                // 存档列表（缩进一格）
+                let 清单: Vec<(String, u64)> = self
+                    .存档列表
+                    .iter()
+                    .filter(|e| e.工作区 == self.当前工作区)
+                    .map(|e| (e.名.clone(), e.最后操作))
+                    .collect();
+                for (名, 时) in 清单 {
+                    ui.horizontal(|ui| {
+                        ui.add_space(18.0);
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new(&名).size(13.0))
+                                    .frame(false),
+                            )
+                            .clicked()
+                        {
+                            // TODO(存档)：打开该项目
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                egui::RichText::new(相对时间(时)).size(11.0).color(弱),
+                            );
+                        });
+                    });
+                }
+                // 底部：新建工作区（PR 的「新建团队项目」位）
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(10.0);
+                    if ui
+                        .add(
+                            egui::Button::new(egui::RichText::new("新建工作区").size(12.0))
+                                .frame(false),
+                        )
+                        .clicked()
+                    {
+                        // TODO(工作区)：新建工作区（先占位，索引已留 `工作区` 字段）
+                    }
+                });
+            });
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            ui.add_space(56.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(24.0).color(强));
+            });
+            ui.add_space(48.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("最近使用项").size(15.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("最后操作 ↓").size(11.0).color(弱));
+                });
+            });
+            ui.add_space(4.0);
+            crate::theme::内部分隔线(ui);
+            ui.add_space(6.0);
+            // 表头
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("名称").size(11.0).color(弱));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(egui::RichText::new("删除帧    帧数    最后操作").size(11.0).color(弱));
+                });
+            });
+            ui.add_space(2.0);
+            crate::theme::内部分隔线(ui);
+            if self.存档列表.is_empty() {
+                ui.add_space(24.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("还没有存档 —— 点左下「新建项目」开始").size(12.0).color(弱));
+                });
+            } else {
+                let mut 行: Vec<存档条> = self
+                    .存档列表
+                    .iter()
+                    .filter(|e| e.工作区 == self.当前工作区)
+                    .cloned()
+                    .collect();
+                行.sort_by(|a, b| b.最后操作.cmp(&a.最后操作));
+                for e in 行 {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(&e.名).size(13.0));
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.label(
+                                    egui::RichText::new(相对时间(e.最后操作))
+                                        .size(11.0)
+                                        .color(弱),
+                                );
+                                ui.add_space(20.0);
+                                ui.label(
+                                    egui::RichText::new(format!("{} 帧", e.帧数))
+                                        .size(11.0)
+                                        .color(弱),
+                                );
+                                ui.add_space(20.0);
+                                ui.label(
+                                    egui::RichText::new(format!("删 {}", e.删除))
+                                        .size(11.0)
+                                        .color(弱),
+                                );
+                            },
+                        );
+                    });
+                    ui.add_space(2.0);
+                    crate::theme::内部分隔线(ui);
+                }
+            }
+        });
+    }
+
+    /// 导出页（抄 PR 导出）：左「目标」/ 中「设置」/ 右「预览 + 信息」/ 底部固定决定条。
+    fn 导出页(&mut self, ui: &mut egui::Ui) {
+        let 弱 = ui.visuals().weak_text_color();
+        // 导出页底部「决定面板」：**可拖拽**（56 默认，44~140 可调）——
+        // 将来会放更多东西（进度条 / 预设 / 更多按钮），高度得能调。
+        egui::Panel::bottom("导出_底条")
+            .resizable(true)
+            .default_size(56.0)
+            .min_size(44.0)
+            .max_size(140.0)
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.label(
+                        egui::RichText::new("导出设置已从「编辑」页迁来（迁移中）")
+                            .size(12.0)
+                            .color(弱),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_space(12.0);
+                        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("导出")
+                                        .color(egui::Color32::WHITE)
+                                        .size(13.0),
+                                )
+                                .fill(蓝)
+                                .corner_radius(egui::CornerRadius::same(14))
+                                .min_size(egui::vec2(88.0, 28.0)),
+                            )
+                            .clicked()
+                        {
+                            // TODO(导出)：接现有导出链
+                        }
+                        ui.add_space(8.0);
+                        if ui.button("取消").clicked() {
+                            self.当前页 = 页面::编辑;
+                        }
+                    });
+                });
+            });
+        egui::Panel::left("导出_目标")
+            .exact_size(200.0)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("目标").size(13.0).strong());
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("媒体文件").size(13.0));
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("发布").size(12.0).color(弱));
+                ui.label(egui::RichText::new("云").size(12.0).color(弱));
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new("（占位：发布 / 云正在计划）").size(11.0).color(弱));
+            });
+        egui::Panel::left("导出_设置")
+            .exact_size(380.0)
+            .resizable(false)
+            .show(ui, |ui| {
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("设置 · 媒体文件").size(13.0).strong());
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new("（导出设置组迁移中：视频 / 音频 / 多路复用器 / 字幕 / 效果 / 元数据 / 常规）").size(11.0).color(弱));
+            });
+        egui::CentralPanel::default_margins().show(ui, |ui| {
+            ui.add_space(12.0);
+            // 预览（删除后的彩色帧）
+            let 高 = (ui.available_height() * 0.55).max(160.0);
+            let (r, _) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 高),
+                egui::Sense::hover(),
+            );
+            ui.painter()
+                .rect_filled(r, egui::CornerRadius::same(4), egui::Color32::from_black_alpha(90));
+            ui.painter().text(
+                r.center(),
+                egui::Align2::CENTER_CENTER,
+                "导出预览（删除后的彩色帧）",
+                egui::FontId::proportional(13.0),
+                egui::Color32::from_gray(120),
+            );
+            ui.add_space(10.0);
+            crate::theme::内部分隔线(ui);
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new("来源 / 输出").size(12.0).color(弱));
+            ui.label(egui::RichText::new("（信息面板照抄 PR：视频 / 音频 / 输出）").size(11.0).color(弱));
+        });
+    }
+
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
@@ -4612,6 +4969,19 @@ impl App {
         self.轮询导出(&ctx);
 
         self.menu(ui);
+        self.页面导航(ui);
+        // 页面路由：开始 / 导出独占整页（不要状态栏与 4 面板），编辑页走原布局
+        match self.当前页 {
+            页面::开始 => {
+                self.开始页(ui);
+                return;
+            }
+            页面::导出 => {
+                self.导出页(ui);
+                return;
+            }
+            页面::编辑 => {}
+        }
         self.状态栏(ui);
 
         // 侧边与上下：上 → 下 → 左 → 右（顺序决定嵌套层级）
@@ -5220,5 +5590,24 @@ mod gpu混合测试 {
             gpu混合可用(true, 1, true, true).is_some(),
             "池=1（关）必须禁"
         );
+    }
+}
+
+/// 存档时间 → 「刚刚 / N 分钟前 / N 小时前 / N 天前」（开始页列表用）
+fn 相对时间(t: u64) -> String {
+    if t == 0 {
+        return "—".to_string();
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let d = now.saturating_sub(t);
+    match d {
+        0..=59 => "刚刚".to_string(),
+        60..=3599 => format!("{} 分钟前", d / 60),
+        3600..=86399 => format!("{} 小时前", d / 3600),
+        86400..=2591999 => format!("{} 天前", d / 86400),
+        _ => format!("{} 个月前", d / 2592000),
     }
 }
