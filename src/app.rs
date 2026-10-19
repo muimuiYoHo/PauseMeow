@@ -187,8 +187,9 @@ pub struct App {
     当前页: 页面,
     /// 工作页当前显示的**区**（同一时刻只有一个；切区 = 直接刷新，重数据在 App 上保活）
     当前区: 区,
-    /// 导出页三个设置组的展开状态（视频 / 音频 / 多路复用器；常规在顶部不折叠）
-    导出组展开: [bool; 3],
+    /// 导出页四个设置组的展开状态（视频 / 音频 / **性能** / 多路复用器；
+    /// 常规在顶部不折叠）
+    导出组展开: [bool; 4],
     /// 源视频探测信息（编码 / 分辨率 / 码率）—— 导出页「信息」面板用
     源信息: Option<engine::decode::源视频>,
     /// 导出范围（PR 式）：0 = 整个源，1 = 自定义（入点/出点由导出页时间轴拖出来）
@@ -197,9 +198,13 @@ pub struct App {
     /// 跟着项目走（打开项目重置为整个源），不落盘 —— 它依赖帧数，跨素材会错。
     入点: usize,
     出点: usize,
-    /// 导出页时间轴的缩放档（0 = 缩放以适合，1 = 2×，2 = 4×，3 = 8×）。
-    /// 用户定 2026-10-19：时间轴两端那**两个圆形按钮**和「缩放」下拉都控制这个。
+    /// 导出页时间轴的缩放**预设档**（0 = 缩放以适合，1 = 2×，2 = 4×，3 = 8×，
+    /// 4 = 自定义 —— 用户拖了把手之后就是它）。
     导出缩放: usize,
+    /// 时间轴**可视窗口**（帧号，左闭右开）；两个 0 = 全片。
+    /// 用户定 2026-10-19：那两个圆是**拖拽把手**，同时也是滚动条的一部分。
+    视起: usize,
+    视止: usize,
     /// 导出页时间轴正在拖谁：0 = 没拖，1 = 入点，2 = 出点，3 = 播放头。
     /// 只在 `drag_started` 判定一次 —— 否则一拖就"跳把"，入点出点互相抢。
     导出拖拽: u8,
@@ -531,11 +536,13 @@ impl App {
             },
             当前区: 区::编辑,
             导出范围: 0,
-            导出组展开: [true, false, false],
+            导出组展开: [true, false, false, false],
             源信息: None,
             入点: 0,
             出点: 0,
             导出缩放: 0,
+            视起: 0,
+            视止: 0,
             导出拖拽: 0,
             当前工作区: String::new(),
             存档列表: crate::save::读索引(),
@@ -3291,6 +3298,8 @@ impl App {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(0);
+        self.视起 = 0;
+        self.视止 = 0;
     }
 
     /// 当前生效的导出范围（左闭右开，帧号）。
@@ -3321,19 +3330,31 @@ impl App {
         if 帧数 == 0 {
             return (0, 0);
         }
-        let 倍 = [1usize, 2, 4, 8]
-            .get(self.导出缩放)
-            .copied()
-            .unwrap_or(1);
-        if 倍 <= 1 || 帧数 <= 8 {
-            return (0, 帧数);
+        let 长 = self.视止.saturating_sub(self.视起);
+        if 长 >= 4 && self.视止 <= 帧数 {
+            return (self.视起, self.视止);
         }
+        (0, 帧数)
+    }
+
+    /// 套用缩放**预设档**（下拉用）：把视窗设成"以导出范围中点为中心"的那一段。
+    fn 设缩放档(&mut self, 档: usize, 帧数: usize) {
+        if 帧数 == 0 || 档 > 3 {
+            return;
+        }
+        self.导出缩放 = 档;
+        if 档 == 0 {
+            self.视起 = 0;
+            self.视止 = 0;
+            return;
+        }
+        let 倍 = [1usize, 2, 4, 8][档];
         let 长 = (帧数 / 倍).max(8).min(帧数);
-        // 以**导出范围的中点**为中心：放大后整段范围尽量都在视野里（比跟播放头有用）
         let (起, 止) = self.生效范围(帧数);
         let 心 = ((起 + 止) / 2).min(帧数 - 1);
         let a = 心.saturating_sub(长 / 2).min(帧数 - 长);
-        (a, a + 长)
+        self.视起 = a;
+        self.视止 = a + 长;
     }
 
     fn 导出设置_常规(&mut self, ui: &mut egui::Ui) {
@@ -3341,23 +3362,26 @@ impl App {
         //   CUDA 档的一部分，见 engine::export::导出硬件）
         // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
         crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
+    }
+
+    /// 性能组（2026-10-19 用户定：放在「音频」下面）—— 现在只有 CPU 分段，
+    /// 将来导出的并行/缓存项都往这里放。
+    fn 导出设置_性能(&mut self, ui: &mut egui::Ui) {
         // ── CPU 分段（2026-10-17 用户设计）：CPU 编码并行段数 1~4 ──
-        {
-            let 名: Vec<&str> = vec!["1", "2", "3", "4"];
-            if let Some(i) = crate::theme::属性下拉(
-                ui,
-                T::参数_CPU分段行,
-                &名,
-                self.导出分段,
-                &[],
-                T::说明_CPU分段,
-                false,
-                &[],
-            ) {
-                self.导出分段 = i;
-                self.selftest.mark("CPU 分段选择", 名[i]);
-                self.存性能设置();
-            }
+        let 名: Vec<&str> = vec!["1", "2", "3", "4"];
+        if let Some(i) = crate::theme::属性下拉(
+            ui,
+            T::参数_CPU分段行,
+            &名,
+            self.导出分段,
+            &[],
+            T::说明_CPU分段,
+            false,
+            &[],
+        ) {
+            self.导出分段 = i;
+            self.selftest.mark("CPU 分段选择", 名[i]);
+            self.存性能设置();
         }
     }
 
@@ -5279,6 +5303,15 @@ impl App {
     /// 设置项本身**不在这里写**：它们是 `导出设置_视频/_音频/_复用器/_常规` 四个方法
     /// （2026-10-19 从编辑页「参数」组 3 整块搬来），这里只负责分组与摆位。
     fn 导出页(&mut self, ui: &mut egui::Ui) {
+        // 调试口：`ZT_ZOOM=1..3` 在知道帧数后套一次预设缩放（自动化截图用）
+        if std::env::var("ZT_ZOOM").is_ok() && self.视止 == 0 {
+            let 帧数 = self.analysis.as_ref().map(|a| a.frames).unwrap_or(0);
+            let 档 = std::env::var("ZT_ZOOM")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0);
+            self.设缩放档(档.min(3), 帧数);
+        }
         let 弱 = ui.visuals().weak_text_color();
         let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
 
@@ -5383,12 +5416,13 @@ impl App {
                     .show(ui, |ui| {
                         // 常规：**最上面、不是折叠组**（用户定 2026-10-19：像 PR 那样）
                         self.导出设置_常规(ui);
-                        ui.add_space(6.0);
-                        crate::theme::内部分隔线(ui);
-                        ui.add_space(4.0);
+                        // 用户定 2026-10-19：常规下面**不要白线**，留点空就够
+                        ui.add_space(8.0);
                         self.导出设置组(ui, 0, "视频");
                         self.导出设置组(ui, 1, "音频");
-                        self.导出设置组(ui, 2, "多路复用器");
+                        // 性能组在音频下面（用户定 2026-10-19）
+                        self.导出设置组(ui, 2, "性能");
+                        self.导出设置组(ui, 3, "多路复用器");
                     });
             });
 
@@ -5402,9 +5436,20 @@ impl App {
             .default_size(92.0)
             .min_size(52.0)
             .max_size(240.0)
-            .show_separator_line(true)
+            // 用户定 2026-10-19：白色分隔线存在感太强 → 自己画一条砍半透明度的
+            .show_separator_line(false)
             .show(ui, |ui| {
-                ui.add_space(6.0);
+                let 顶线 = ui.max_rect();
+                ui.painter().hline(
+                    顶线.x_range(),
+                    顶线.top(),
+                    egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_rgba_unmultiplied(0xC8, 0xC8, 0xC8, 100),
+                    ),
+                );
+                // 上下都留白（用户：信息面板里给点上下留白）
+                ui.add_space(12.0);
                 let (帧数, fps) = match self.analysis.as_ref() {
                     Some(a) => (a.frames, a.fps),
                     None => (0, 30.0),
@@ -5551,6 +5596,7 @@ impl App {
                         },
                     );
                 });
+                ui.add_space(10.0);
             });
 
         // ── 右：预览 + 时间轴 + 信息 ──
@@ -5611,10 +5657,16 @@ impl App {
             }
             let p = ui.painter_at(rect);
             let mut 图区 = egui::Rect::NOTHING;
+            // 宽高比取**实际帧**的（预览 640×360 / 抽样帧 400×225，都按帧自己算）
+            let ar = self
+                .live
+                .as_ref()
+                .map(|f| f.w as f32 / f.h.max(1) as f32)
+                .unwrap_or(16.0 / 9.0);
             if 有帧 {
                 if let Some(t) = &self.tex {
-                    let ar = 400.0 / 225.0;
-                    let w = rect.width().min(rect.height() * ar).max(1.0);
+                    // ×0.86：用户要"预览帧小一点、左右留白大一点"
+                    let w = (rect.width().min(rect.height() * ar) * 0.86).max(1.0);
                     let r = egui::Rect::from_center_size(rect.center(), egui::vec2(w, w / ar));
                     图区 = r;
                     p.image(
@@ -5647,12 +5699,14 @@ impl App {
                     ui.label(
                         egui::RichText::new(时间码(self.cur.min(帧数), fps))
                             .size(13.0)
+                            .strong()
                             .color(egui::Color32::from_rgb(0x4D, 0xA6, 0xFF)),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
                             egui::RichText::new(时间码(帧数, fps))
                                 .size(13.0)
+                                .strong()
                                 .color(egui::Color32::WHITE),
                         );
                     });
@@ -5661,64 +5715,50 @@ impl App {
 
             // ── 范围条（复刻 PR 导出页）──
             //
-            // 用户定（2026-10-19）：导出时间轴**不体现删除段**（那是工作页的事），
-            // 只表达"这一段会被导出"。**刻度 + 圆把手 + 蓝色方块**照 PR 画。
+            // 用户定（2026-10-19 二改）：
+            // · 导出时间轴**不体现删除段**（那是工作页的事）
+            // · 两个圆不是按钮，是**可拖的视窗把手**（缩放，也是滚动条的组成部分）
+            // · 入点/出点 = 蓝色括号，常态显示
             ui.add_space(12.0);
             let (条, 条回) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), 30.0),
                 egui::Sense::click_and_drag(),
             );
-            // 轨道：5px 细条，两端让位给**缩放圆按钮**（用户定：那两个圆是缩放）
             let 轨 = egui::Rect::from_min_max(
-                egui::pos2(条.left() + 26.0, 条.center().y + 2.0),
-                egui::pos2(条.right() - 26.0, 条.center().y + 7.0),
+                egui::pos2(条.left() + 12.0, 条.center().y + 2.0),
+                egui::pos2(条.right() - 12.0, 条.center().y + 7.0),
             );
             let 轨宽 = 轨.width().max(1.0);
-            // 可视窗口（缩放后只画这一段；1× 时就是整片）
             let (视起, 视止) = self.时间轴视窗(帧数);
-            let 窗长 = (视止.saturating_sub(视起)).max(1) as f32;
-            let 帧位 = |k: usize| {
-                轨.left() + 轨宽 * ((k as f32 - 视起 as f32) / 窗长).clamp(0.0, 1.0)
-            };
-            let 位帧 = |px: f32| {
-                (视起 as f32 + ((px - 轨.left()) / 轨宽).clamp(0.0, 1.0) * 窗长) as usize
-            };
+            // **整条 = 整个源**（绝对坐标）：把手、括号、播放头都在这套坐标里
+            let 全片 = 帧数.max(1) as f32;
+            let 绝对 = |k: usize| 轨.left() + 轨宽 * ((k as f32 / 全片).clamp(0.0, 1.0));
+            let 反绝 = |px: f32| ((px - 轨.left()) / 轨宽).clamp(0.0, 1.0) * 全片;
+            let 圆左 = 绝对(视起);
+            let 圆右 = 绝对(视止);
+            let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+            let 蓝亮 = egui::Color32::from_rgb(0x7C, 0xBE, 0xFF);
+            let 白 = egui::Color32::from_rgb(0xF0, 0xF0, 0xF0);
 
-            // 把手命中（hover 提亮；拖动判定也用它）
             let 指 = 条回.hover_pos().or_else(|| 条回.interact_pointer_pos());
-            let 近入 = 指.map(|p| (p.x - 帧位(范围起)).abs() <= 8.0).unwrap_or(false);
-            let 近出 = 指.map(|p| (p.x - 帧位(范围止)).abs() <= 8.0).unwrap_or(false);
-
-            // 两端圆按钮：− 缩小 / + 放大（与「缩放」下拉共用 导出缩放）
-            let 减心 = egui::pos2(条.left() + 11.0, 轨.center().y);
-            let 加心 = egui::pos2(条.right() - 11.0, 轨.center().y);
-            let 减回 = ui.interact(
-                egui::Rect::from_center_size(减心, egui::vec2(20.0, 20.0)),
-                ui.id().with("导出_缩小"),
-                egui::Sense::click(),
-            );
-            let 加回 = ui.interact(
-                egui::Rect::from_center_size(加心, egui::vec2(20.0, 20.0)),
-                ui.id().with("导出_放大"),
-                egui::Sense::click(),
-            );
-            if 减回.clicked() {
-                self.导出缩放 = self.导出缩放.saturating_sub(1);
-            }
-            if 加回.clicked() {
-                self.导出缩放 = (self.导出缩放 + 1).min(3);
-            }
+            let 近 = |x: f32, r: f32| 指.map(|p| (p.x - x).abs() <= r).unwrap_or(false);
+            let 近入 = 近(绝对(范围起), 7.0);
+            let 近出 = 近(绝对(范围止), 7.0);
+            let 近左圆 = 近(圆左, 8.0);
+            let 近右圆 = 近(圆右, 8.0);
 
             if 帧数 > 0 {
-                // 拖谁**只在拖起来那一下**判定：否则入点/出点会互相"抢把"
+                // 拖谁**只在拖起来那一下**判定（否则把手会互相抢）
                 if 条回.drag_started() {
                     if let Some(pos) = 条回.interact_pointer_pos() {
-                        let d入 = (pos.x - 帧位(范围起)).abs();
-                        let d出 = (pos.x - 帧位(范围止)).abs();
-                        self.导出拖拽 = if d入 <= 8.0 && d入 <= d出 {
+                        self.导出拖拽 = if (pos.x - 绝对(范围起)).abs() <= 7.0 {
                             1
-                        } else if d出 <= 8.0 {
+                        } else if (pos.x - 绝对(范围止)).abs() <= 7.0 {
                             2
+                        } else if (pos.x - 圆左).abs() <= 8.0 {
+                            4
+                        } else if (pos.x - 圆右).abs() <= 8.0 {
+                            5
                         } else {
                             3
                         };
@@ -5726,9 +5766,10 @@ impl App {
                 }
                 if 条回.dragged() {
                     if let Some(pos) = 条回.interact_pointer_pos() {
-                        let k = 位帧(pos.x);
+                        let k = 反绝(pos.x) as usize;
+                        let 最少 = 8.min(帧数);
                         match self.导出拖拽 {
-                            // 拖把手 = 隐式切「自定义」（PR 同款直觉）
+                            // 拖括号 = 定入点/出点（隐式切「自定义」）
                             1 => {
                                 self.入点 = k.min(范围止.saturating_sub(1));
                                 self.出点 = 范围止;
@@ -5739,6 +5780,17 @@ impl App {
                                 self.入点 = 范围起;
                                 self.导出范围 = 1;
                             }
+                            // 拖两端的圆 = 缩放/滚动视窗（PR 同款：圆就是滚动条把手）
+                            4 => {
+                                self.视起 = k.min(视止.saturating_sub(最少));
+                                self.视止 = 视止;
+                                self.导出缩放 = 4;
+                            }
+                            5 => {
+                                self.视止 = k.max(视起 + 最少).min(帧数);
+                                self.视起 = 视起;
+                                self.导出缩放 = 4;
+                            }
                             _ => self.cur = k.min(帧数 - 1),
                         }
                     }
@@ -5746,50 +5798,28 @@ impl App {
                 if 条回.drag_stopped() {
                     self.导出拖拽 = 0;
                 }
-                if 条回.clicked() && !减回.clicked() && !加回.clicked() {
+                if 条回.clicked() && !近左圆 && !近右圆 {
                     if let Some(pos) = 条回.interact_pointer_pos() {
-                        self.cur = 位帧(pos.x).min(帧数 - 1);
+                        self.cur = (反绝(pos.x) as usize).min(帧数 - 1);
                     }
                 }
-                if 近入 || 近出 {
+                if 近入 || 近出 || 近左圆 || 近右圆 {
                     ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::ResizeHorizontal);
                 }
             }
 
             let pp = ui.painter_at(条);
-            let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
-            let 蓝亮 = egui::Color32::from_rgb(0x7C, 0xBE, 0xFF);
-            // 圆按钮：深底 + 细边 + 中间 − / +
-            for (心, 加) in [(减心, false), (加心, true)] {
-                let 悬 = if 加 { 加回.hovered() } else { 减回.hovered() };
-                pp.circle_filled(心, 7.0, egui::Color32::from_rgb(0x26, 0x26, 0x26));
-                pp.circle_stroke(
-                    心,
-                    7.0,
-                    egui::Stroke::new(
-                        1.0,
-                        if 悬 {
-                            egui::Color32::from_rgb(0xC8, 0xC8, 0xC8)
-                        } else {
-                            egui::Color32::from_rgb(0x6A, 0x6A, 0x6A)
-                        },
+            // 轨道底 = 整条（按全片画；圆之间的那段才是"正在看"的窗口）
+            pp.rect_filled(轨, 2.5, egui::Color32::from_rgb(0x24, 0x24, 0x24));
+            if 帧数 > 0 && 圆右 > 圆左 + 1.0 {
+                pp.rect_filled(
+                    egui::Rect::from_min_max(
+                        egui::pos2(圆左, 轨.top()),
+                        egui::pos2(圆右, 轨.bottom()),
                     ),
+                    2.5,
+                    egui::Color32::from_rgb(0x4E, 0x4E, 0x4E),
                 );
-                let 线 = if 悬 {
-                    egui::Color32::from_rgb(0xE8, 0xE8, 0xE8)
-                } else {
-                    egui::Color32::from_rgb(0x9A, 0x9A, 0x9A)
-                };
-                pp.line_segment(
-                    [心 + egui::vec2(-3.2, 0.0), 心 + egui::vec2(3.2, 0.0)],
-                    egui::Stroke::new(1.3, 线),
-                );
-                if 加 {
-                    pp.line_segment(
-                        [心 + egui::vec2(0.0, -3.2), 心 + egui::vec2(0.0, 3.2)],
-                        egui::Stroke::new(1.3, 线),
-                    );
-                }
             }
             // 刻度（PR 同款：整条密布短线，每 5 根一根长的）
             {
@@ -5807,39 +5837,13 @@ impl App {
                     );
                 }
             }
-            // 轨道本体（浅灰圆头，跟 PR 一样"能看出这条是范围条"）
-            pp.rect_filled(轨, 2.5, egui::Color32::from_rgb(0x4E, 0x4E, 0x4E));
             if 帧数 > 0 {
-                let a = 帧位(范围起);
-                let b = 帧位(范围止).max(a + 1.0);
-                // 范围外压暗（这才是 PR 的语义：亮的才是要导出的）
-                let 暗 = egui::Color32::from_rgb(0x1E, 0x1E, 0x1E);
-                if a > 轨.left() + 0.5 {
-                    pp.rect_filled(
-                        egui::Rect::from_min_max(轨.left_top(), egui::pos2(a, 轨.bottom())),
-                        2.5,
-                        暗,
-                    );
-                }
-                if b < 轨.right() - 0.5 {
-                    pp.rect_filled(
-                        egui::Rect::from_min_max(egui::pos2(b, 轨.top()), 轨.right_bottom()),
-                        2.5,
-                        暗,
-                    );
-                }
                 // 入点 / 出点：**蓝色括号**（竖条 + 上下夹子，往范围内侧伸）
-                // —— 用户定 2026-10-19：括号比圆点更明确"这是入点/出点"。
-                // 在缩放视窗外的那个画成半透明（贴边提示"它在外头"）。
-                for (cx, 亮, 是入点, 在外) in [
-                    (帧位(范围起), 近入, true, 范围起 < 视起 || 范围起 > 视止),
-                    (帧位(范围止), 近出, false, 范围止 < 视起 || 范围止 > 视止),
+                for (cx, 亮, 是入点) in [
+                    (绝对(范围起), 近入, true),
+                    (绝对(范围止), 近出, false),
                 ] {
-                    let mut c = if 亮 { 蓝亮 } else { 蓝 };
-                    if 在外 {
-                        c = c.gamma_multiply(0.35);
-                    }
-                    // 竖条（4px 宽，上下各伸出轨道 6px —— 够醒目）
+                    let c = if 亮 { 蓝亮 } else { 蓝 };
                     pp.rect_filled(
                         egui::Rect::from_min_max(
                             egui::pos2(cx - 2.0, 轨.top() - 6.0),
@@ -5848,7 +5852,6 @@ impl App {
                         1.0,
                         c,
                     );
-                    // 上下两道小横（入点朝右、出点朝左 → `[` `]`）
                     let 向 = if 是入点 { 1.0 } else { -1.0 };
                     let x0 = if 向 > 0.0 { cx } else { cx - 8.0 };
                     for y in [轨.top() - 8.0, 轨.bottom() + 6.0] {
@@ -5862,15 +5865,14 @@ impl App {
                         );
                     }
                 }
-
-                // 播放头：细白线 + 顶部三角（蓝已经给括号了，这里不能再蓝）
-                let 头 = 帧位(self.cur.min(帧数 - 1));
+                // 播放头：白细线 + 顶部三角
+                let 头 = 绝对(self.cur.min(帧数 - 1));
                 pp.line_segment(
                     [
                         egui::pos2(头, 轨.top() - 7.0),
                         egui::pos2(头, 轨.bottom() + 6.0),
                     ],
-                    egui::Stroke::new(1.2, egui::Color32::from_rgb(0xF0, 0xF0, 0xF0)),
+                    egui::Stroke::new(1.2, 白),
                 );
                 pp.add(egui::Shape::convex_polygon(
                     vec![
@@ -5878,9 +5880,29 @@ impl App {
                         egui::pos2(头 + 3.5, 轨.top() - 13.0),
                         egui::pos2(头, 轨.top() - 8.5),
                     ],
-                    egui::Color32::from_rgb(0xF0, 0xF0, 0xF0),
+                    白,
                     egui::Stroke::NONE,
                 ));
+                // 两个圆 = 视窗把手（画在最上层；拖它们就是缩放/滚动）
+                for (cx, 亮) in [(圆左, 近左圆), (圆右, 近右圆)] {
+                    pp.circle_filled(
+                        egui::pos2(cx, 轨.center().y),
+                        5.0,
+                        egui::Color32::from_rgb(0x1E, 0x1E, 0x1E),
+                    );
+                    pp.circle_stroke(
+                        egui::pos2(cx, 轨.center().y),
+                        5.0,
+                        egui::Stroke::new(
+                            1.5,
+                            if 亮 {
+                                白
+                            } else {
+                                egui::Color32::from_rgb(0xB4, 0xB4, 0xB4)
+                            },
+                        ),
+                    );
+                }
             }
 
             // ── 工具行（照 PR：范围 ▾ · 播放控制 · 缩放 ▾）──
@@ -5943,17 +5965,18 @@ impl App {
 
                 ui.add_space(空);
                 ui.label(egui::RichText::new("缩放").size(12.0).color(弱));
-                let 档 = ["缩放以适合", "2×", "4×", "8×"];
+                let 档 = ["缩放以适合", "2×", "4×", "8×", "自定义"];
                 egui::ComboBox::from_id_salt("导出_缩放")
-                    .selected_text(档[self.导出缩放.min(3)])
+                    .selected_text(档[self.导出缩放.min(4)])
                     .width(100.0)
                     .show_ui(ui, |ui| {
-                        for (i, 名) in 档.iter().enumerate() {
+                        // 前 4 个是预设；"自定义"只由拖把手进入，不给选
+                        for (i, 名) in 档.iter().enumerate().take(4) {
                             if ui
                                 .selectable_label(self.导出缩放 == i, *名)
                                 .clicked()
                             {
-                                self.导出缩放 = i;
+                                self.设缩放档(i, 帧数);
                             }
                         }
                     });
@@ -5985,6 +6008,7 @@ impl App {
                     self.音频完整导出 = false;
                     self.音频导出格式 = 0;
                 }
+                2 => self.导出分段 = 1,
                 _ => self.container = 0,
             }
             self.存性能设置();
@@ -5995,6 +6019,7 @@ impl App {
         match i {
             0 => self.导出设置_视频(ui),
             1 => self.导出设置_音频(ui),
+            2 => self.导出设置_性能(ui),
             _ => self.导出设置_复用器(ui),
         }
         ui.add_space(6.0);

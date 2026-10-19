@@ -179,7 +179,7 @@ pub const PR_菱形: Color32 = Color32::from_rgb(0x6A, 0x6A, 0x6A);
 /// 分组头下面那条横贯分隔线 —— 比 `PR_分内线` 暗得多，PR 用的是很含蓄的灰
 pub const PR_组线: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
 /// 属性行的高度（PR 实测约 26px @100% 缩放）
-pub const 属性行高: f32 = 26.0;
+pub const 属性行高: f32 = 30.0;
 
 // ══════════════════════════════════════════════════════════
 // 浅色主题专用色
@@ -1080,10 +1080,10 @@ pub fn 属性下拉(
         if 禁用 { 禁用文字色(ui) } else { 弱文字色(ui) },
     );
 
-    let 钮宽 = 132.0;
+    let 钮宽 = 144.0;
     let 框 = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 8.0 - 钮宽, rect.center().y - 9.0),
-        egui::vec2(钮宽, 18.0),
+        egui::pos2(rect.right() - 8.0 - 钮宽, rect.center().y - 11.0),
+        egui::vec2(钮宽, 22.0),
     );
     let id = ui.id().with(("下拉", 标签));
     // 禁用的行只留 hover 感知（tooltip 用），点击根本递不到这里
@@ -1109,7 +1109,7 @@ pub fn 属性下拉(
         egui::pos2(框.left() + 8.0, 框.center().y),
         egui::Align2::LEFT_CENTER,
         选项.get(cur).copied().unwrap_or("—"),
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(12.5),
         if 禁用 { 禁用文字色(ui) } else { 文字色(ui) },
     );
     // 下拉三角

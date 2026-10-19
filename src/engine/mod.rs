@@ -48,6 +48,10 @@ pub fn state_name(s: u8) -> &'static str {
 // ── 处理尺度（帧差用）──────────────────────────────────────
 pub const PROC_W: usize = 400;
 pub const PROC_H: usize = 225;
+/// **预览取帧**尺寸（和 `PROC_W/H` 分开：那两个是分析抽样帧的口径）。
+/// 2026-10-19 用户要求"预览帧不要压缩分辨率"—— 400×225 放大后糊，提到 640×360。
+pub const PREV_W: usize = 640;
+pub const PREV_H: usize = 360;
 pub const PX: usize = PROC_W * PROC_H;
 
 // ── 暂停段 ────────────────────────────────────────────────
