@@ -404,17 +404,35 @@ pub fn show(
     if 渲染帧段 {
         let 首 = 原点;
         let 末 = (原点 + (width / ppf).ceil() as usize + 1).min(n);
+        // 杂鱼段的帧也标用户色（10-19）：段按 start 有序 → 双指针推进，O(n+m)。
+        // 只在「自动删」的帧上生效：手动处置（保留/删除）的可视反馈不能被盖掉。
+        let 杂鱼色 = Color32::from_rgb(0xFC, 0xDD, 0xA5);
+        let mut 段指针 = 0usize;
+        while 段指针 < a.segments.len() && a.segments[段指针].end <= 首 {
+            段指针 += 1;
+        }
         for f in 首..末 {
             let s = a.states.get(f).copied().unwrap_or(FRAME_NORMAL);
             let x0 = fx(f as f32) + 0.5;
             let x1 = (fx((f + 1) as f32) - 0.5).max(x0 + 1.0);
+            while 段指针 < a.segments.len() && a.segments[段指针].end <= f {
+                段指针 += 1;
+            }
+            let 杂鱼 = s == FRAME_AUTO_DEL
+                && a.segments
+                    .get(段指针)
+                    .map_or(false, |sg| f >= sg.start && sg.类型 == crate::engine::classify::段类型::杂鱼);
             // 正常帧不画（帧格线已归标尺区：与时间刻度画一起）
             if s != FRAME_NORMAL {
-                let color = match s {
-                    FRAME_AUTO_DEL => pal.auto_del,
-                    FRAME_MANUAL_DEL => pal.manual_del,
-                    FRAME_MANUAL_KEEP => pal.manual_keep,
-                    _ => pal.normal,
+                let color = if 杂鱼 {
+                    杂鱼色
+                } else {
+                    match s {
+                        FRAME_AUTO_DEL => pal.auto_del,
+                        FRAME_MANUAL_DEL => pal.manual_del,
+                        FRAME_MANUAL_KEEP => pal.manual_keep,
+                        _ => pal.normal,
+                    }
                 };
                 p.rect_filled(
                     Rect::from_min_max(egui::pos2(x0, 态顶 + 1.0), egui::pos2(x1, 帧底 - 1.0)),
@@ -477,6 +495,8 @@ pub fn show(
     // ── 分段条（PR 式剪辑块，2026-10-17 用户设计）──────────────────────
     // 帧序列顶部 20px 子道：每个「段」画成一个块（对应自己的帧范围/时间段），
     // 颜色 = 当前处置（自动删/手动删/保留/未处置）；宽度够就标「段n 起–止」。
+    // 段类型色（10-19）：杂鱼玩家暂停 → #FCDDA5（用户指定色；手动处置仍优先显示）
+    let 杂鱼色 = Color32::from_rgb(0xFC, 0xDD, 0xA5);
     let 段色 = |stt: u8| -> Color32 {
         match stt {
             FRAME_AUTO_DEL => pal.auto_del,
@@ -498,7 +518,13 @@ pub fn show(
         if b.width() < 1.5 {
             continue;
         }
-        let 色 = 段色(crate::engine::segment_state(a, i));
+        let stt = crate::engine::segment_state(a, i);
+        // 杂鱼玩家暂停 → #FCDDA5（手动处置优先）；其余按处置色
+        let 色 = if s.类型 == crate::engine::classify::段类型::杂鱼 && stt == FRAME_AUTO_DEL {
+            杂鱼色
+        } else {
+            段色(stt)
+        };
         p.rect_filled(b, 2.0, 色.gamma_multiply(0.88));
         p.rect_stroke(
             b,
@@ -682,6 +708,7 @@ pub fn show(
                         a.segments[i].end,
                         fps,
                         crate::engine::state_name(crate::engine::segment_state(a, i)),
+                        a.segments[i].类型.名(),
                     ),
                     None => crate::ui_text::悬停_帧信息(
                         f,
@@ -723,7 +750,7 @@ pub fn show(
                 match idx {
                     Some(i) => {
                         let s = &a.segments[i];
-                        ui.label(T::右键_段信息(i, s.start, s.end, s.len()));
+                        ui.label(T::右键_段信息(i, s.start, s.end, s.len(), s.类型.名()));
                         ui.separator();
                         let stt = segment_state(a, i);
                         if ui.button(T::右键_翻转).clicked() {

@@ -63,6 +63,8 @@ pub struct Segment {
     pub gradient: bool,
     pub keep_head: usize,
     pub keep_tail: usize,
+    /// 段类型学判定结果（10-19）：无效/跳跃/行为/杂鱼/无效外壳/行为核心/跳跃核心
+    pub 类型: classify::段类型,
 }
 
 impl Segment {
@@ -142,16 +144,9 @@ impl Analysis {
             0.0
         }
     }
-    /// 误删风险评估：画面明显在动（帧差 ≥ 0.5）却被判删 → 一定是错的
+    /// 误删风险评估：**结构性**误删（口径见 `classify::结构性误删`，GUI / bench 共用）。
     pub fn certain_misdelete(&self) -> usize {
-        (0..self.frames)
-            .filter(|&i| {
-                matches!(
-                    self.states.get(i).copied().unwrap_or(FRAME_NORMAL),
-                    FRAME_AUTO_DEL | FRAME_MANUAL_DEL
-                ) && self.diffs.get(i).copied().unwrap_or(0.0) >= 0.5
-            })
-            .count()
+        crate::engine::classify::结构性误删(&self.diffs, &self.states, &self.segments)
     }
 }
 
@@ -512,6 +507,7 @@ fn 跑段版(
     diffs: &mut Vec<f32>,
     已分析: &mut Vec<bool>,
     hud: &mut Vec<HudState>,
+    签名: &mut Vec<u8>,
 ) -> bool {
     let 周期 = 跳帧.窗口 + 1;
     let 继承 = 跳帧.继承未分析();
@@ -739,6 +735,7 @@ fn 跑段版(
     let mut 差2: Vec<f32> = Vec::new();
     let mut 掩2: Vec<bool> = Vec::new();
     let mut hud2: Vec<HudState> = Vec::new();
+    let mut 签名2: Vec<u8> = Vec::new();
     let mut 读帧和 = 0.0f64;
     let mut 本地和 = 0.0f64;
     let mut 收尾和 = 0.0f64;
@@ -750,6 +747,7 @@ fn 跑段版(
             差2.extend(产.差);
             掩2.extend(产.掩码);
             hud2.extend(产.hud);
+            签名2.extend(产.签名);
         }
     }
     let 总产出 = 差2.len();
@@ -757,6 +755,7 @@ fn 跑段版(
     *diffs = 差2;
     *已分析 = 掩2;
     *hud = hud2;
+    *签名 = 签名2;
     crate::log::记(
         crate::log::码::段版_拼接行,
         &[
@@ -968,6 +967,8 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         // 哪些帧真正分析过 —— 串行时第 2 遍必须照它走，否则两遍帧号对不上
         let mut 已分析: Vec<bool> = Vec::new();
         let mut hud: Vec<HudState> = Vec::new();
+        // 微型签名（10-19）：跨帧对拍信号（合并链/段版采集；两遍路径为空 = 降级）
+        let mut 签名: Vec<u8> = Vec::new();
 
         // ══════════════ 合并链（单解码双输出）单管道 ══════════════
         //
@@ -1066,6 +1067,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         &mut diffs,
                         &mut 已分析,
                         &mut hud,
+                        &mut 签名,
                     );
                     if !段版成 {
                         push_log(&sh, crate::ui_text::日志_段版回退单片);
@@ -1122,6 +1124,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 diffs = 产物.diff;
                 已分析 = 产物.掩码;
                 hud = 产物.hud;
+                签名 = 产物.签名;
                 push_log(
                     &sh,
                     crate::ui_text::日志_单遍耗时("合并链", t.elapsed().as_secs_f32()),
@@ -1426,8 +1429,24 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         }
 
         // ── 判定 ──
+        if !diffs.is_empty() && 签名.len() != diffs.len() * decode::签名字节 {
+            push_log(&sh, "微型签名不可用（该分析路径未采集）——类型判定降级为缓冲处理");
+        }
         let mut states = classify::classify(&diffs, &hud, &cfg);
-        let segments = classify::build_segments(&mut states, &diffs, &hud, &cfg);
+        let segments = classify::build_segments(&mut states, &diffs, &hud, &签名, &cfg);
+        // 段类型统计（10-19）：一次跑完按类型一目了然（调试/验证用，生产也留痕）
+        if !segments.is_empty() {
+            let mut cnt = std::collections::BTreeMap::new();
+            for s in &segments {
+                *cnt.entry(s.类型.名()).or_insert(0usize) += 1;
+            }
+            let 汇 = cnt
+                .iter()
+                .map(|(k, v)| format!("{k}×{v}"))
+                .collect::<Vec<_>>()
+                .join(" ");
+            push_log(&sh, format!("段类型统计：{汇}"));
+        }
         let scores: Vec<f32> = if hud.len() == frames {
             hud.iter().map(|h| h.btn_pause).collect()
         } else {

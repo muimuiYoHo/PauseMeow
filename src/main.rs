@@ -36,10 +36,33 @@ fn 启动以来() -> f64 {
         .unwrap_or(0.0)
 }
 
+/// 命令行参数（**含 Git-Bash 路径防御**，2026-10-19）
+///
+/// Git-Bash 启动 Windows 程序时会把 `/d/x` 形式的参数自动转成 `D:\x`，但**含
+/// `[` `]` 等字符的参数会被它判成"非路径"而跳过转换**——实测把
+/// `测试集/[Sakurato] …！[01]….mkv` 原样传进来，ffmpeg 收到字面 `/d/work/…`
+/// 直接 `No such file or directory`（表现是分析 0 帧、什么都不报）。CLI 侧统一补救。
+fn 命令行参数() -> Vec<String> {
+    std::env::args().map(|a| 规范化路径(&a)).collect()
+}
+
+/// `/d/work/x` → `D:/work/x`（只认「斜杠 + 单字母 + 斜杠」开头的形态，别的一律原样）。
+fn 规范化路径(a: &str) -> String {
+    let b = a.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b'/' {
+        let mut s = String::with_capacity(a.len());
+        s.push((b[1] as char).to_ascii_uppercase());
+        s.push(':');
+        s.push_str(&a[2..]);
+        return s;
+    }
+    a.to_owned()
+}
+
 fn main() -> eframe::Result<()> {
     安装崩溃钩子();
     let _ = 启动时刻.set(std::time::Instant::now());
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = 命令行参数();
     // `--notify-test`：系统通知自检（真弹一条，走完整的"共用信息码"链路）
     if args.iter().any(|a| a == "--notify-test") {
         notify::通知(
@@ -445,7 +468,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
             std::process::exit(1);
         }
     };
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = 命令行参数();
     let n: usize = args
         .iter()
         .position(|a| a == "--帧数")
@@ -628,7 +651,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
 ///  根因即 `--export` 以前不解析这些参数、只能纯 CPU 分析。抽出后导出同样
 ///  可 `--gpu-seg 1 --seg 4 --cthreads 32` 吃上 GPU 混合（实测全片 15.2s→8.9s）。）
 fn 应用分析参数(cfg: &mut engine::Cfg) {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = 命令行参数();
     if let Some(i) = args.iter().position(|a| a == "--skip") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
             cfg.skip = v.min(3);

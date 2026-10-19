@@ -538,14 +538,15 @@ pub fn 悬停_帧信息(帧: usize, 分: usize, 秒: usize, 毫秒: usize, 匹�
     )
 }
 /// 时间轴：分段条上的悬停（段号 + 帧范围 + 时间段 + 状态）
-pub fn 悬停_段条(序号: usize, 起: usize, 止: usize, fps: f32, 状态: &str) -> String {
+pub fn 悬停_段条(序号: usize, 起: usize, 止: usize, fps: f32, 状态: &str, 类型: &str) -> String {
     let f = fps.max(1.0);
     format!(
-        "段 #{}　帧 {}–{}（{} 帧）\n{:.2}s – {:.2}s · {}\n（右键可翻转处置）",
+        "段 #{}　帧 {}–{}（{} 帧 · {}）\n{:.2}s – {:.2}s · {}\n（右键可翻转处置）",
         序号 + 1,
         起,
         止,
         止.saturating_sub(起),
+        类型,
         起 as f32 / f,
         止 as f32 / f,
         状态
@@ -579,8 +580,8 @@ pub const 右键_翻转: &str = "↔ 翻转保留 / 删除";
 pub const 右键_非段: &str = "此处不是暂停段";
 pub const 右键_定位: &str = "定位到此处";
 
-pub fn 右键_段信息(序号: usize, 起: usize, 止: usize, 帧数: usize) -> String {
-    format!("段 #{}　帧 {}–{}（{} 帧）", 序号, 起, 止, 帧数)
+pub fn 右键_段信息(序号: usize, 起: usize, 止: usize, 帧数: usize, 类型: &str) -> String {
+    format!("段 #{}　帧 {}–{}（{} 帧 · {}）", 序号, 起, 止, 帧数, 类型)
 }
 pub fn 右键_当前状态(状态: &str) -> String {
     format!("当前：{}", 状态)

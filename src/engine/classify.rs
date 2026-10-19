@@ -81,149 +81,378 @@ pub fn classify(diffs: &[f32], hud: &[HudState], cfg: &Cfg) -> Vec<u8> {
     out
 }
 
-// ── 跳跃暂停（2026-10-18，按「漏删率」样本校准：测试集/漏删率/无效-*.mp4）──
+// ── 暂停类型学（2026-10-19 用户定稿；样本：测试集/漏删率/按类型命名）──
 //
-// 样本实测（1080p60 战斗录制，「PAUSE—暂停中--」闪现块）：
-//   · 战斗态：btn_pause ≈ 0.53、btn_run ≈ 0.64（两模板互为镜像）
-//   · 暂停屏：btn_pause ≈ 0.80~0.83（**暗化叠层压低匹配分，过不了 0.85 绝对线**）、
-//             btn_run ≈ 0.20、倍速图标 ≈ 0（该素材根本没有倍速图标）
-//   · 边界：进/出暂停屏各一次 diff ≈ 33 的大跳；段内 diff ≤ 0.3
-// ⇒ 跳跃暂停判据 = **按钮分值相对位移**（不靠绝对阈值、不要求倍速）
-//   + **进出双边界大跳**（「暂停段前后 1 帧帧差大」）。效果（反向缓冲开关，默认开）：
-//   段内只保留缓冲帧部分（头尾各 keep 帧），其余删除。
-/// 跳跃暂停：暂停屏态 `btn_pause` 下限（战斗 0.53 / 暂停屏 0.80+，取 0.70 分开）
+// 状态与类型（用户领域规则）：
+//   · 游戏 3 状态：观察 / 操作 / 暂停；观察↔操作 = **有无倍速图标**（hud.spd1/spd2），
+//     暂停可与两者共存。
+//   · 理想三型：**无效**（前后冻结→全删）/ **跳跃**（前后观察·操作状态改变→缓冲）/
+//     **行为**（暂停中有操作、帧差不绝对大→缓冲）。
+//   · 混合四型：**无效外壳**（两边无效→全删）/ **行为核心** / **跳跃核心**（单边无效
+//     →剔除无效侧 + 核心保留缓冲帧）/ **杂鱼**（无冻边→按理想处理）。
+// 判定信号：段内活动（diff）、头尾冻结构造（diff）、跨帧对拍（微型签名，见
+// `decode::采样签名`）、观察/操作状态（spd，块外最近 ≥3 帧稳定段——单帧读会被
+// 转场污染、滑窗读会被更早段落污染，2026-10-19 实测三种读法结论可不同）。
+/// 段内「冻结」阈值（相邻帧差 < 此值 = 静止；样本实测：冻结 ≤0.5 / 活动 ≥1.8）
+const 冻结差: f32 = 0.6;
+/// 边冻结「无效」门槛下限：某边连续冻结 ≥ 此帧数才算「无效暂停」（否则视为没有）。
+/// 实际门槛 = max(缓冲合计, 此值)——keep 默认 4+4=8，S2 头 7 帧因此不算边（与标注吻合）。
+const 边门槛_最小: usize = 4;
+/// 跨帧对拍三档（签名域；160×90 灰度金标 2.3/8.2/2.9/3.4 → 冻结 ≤5 / 大 ≥20，待实跑校准）
+const 交叉_冻结: f32 = 5.0;
+const 交叉_大: f32 = 20.0;
+/// 观察/操作状态判读阈值：spd = max(spd1,spd2)（观察 ≈0.99 / 操作 ≈0.24）
+const 状态_高: f32 = 0.6;
+const 状态_低: f32 = 0.4;
+/// 候选：暂停屏态 `btn_pause` 下限（战斗 0.53 / 暂停屏 0.80+，取 0.70 分开）
 const 跳跃_按钮线: f32 = 0.70;
-/// 跳跃暂停：战斗态 `btn_run`（‖）上限（战斗 0.64 / 暂停屏 0.20，取 0.45 分开）
+/// 候选：战斗态 `btn_run`（‖）上限（战斗 0.64 / 暂停屏 0.20，取 0.45 分开）
 const 跳跃_运行线: f32 = 0.45;
-/// 跳跃暂停：边界帧帧差门槛（样本进出各 ≈33；战斗内部 ≤2.6）
-const 跳跃_边界差: f32 = 10.0;
-/// 跳跃暂停：候选块最短帧数（防单帧噪声成段）
-const 跳跃_最短: usize = 3;
+/// 候选块最短帧数（防单帧噪声成段；低于此的孤立块还原 NORMAL——宁留勿删）
+const 块最短: usize = 3;
 
-/// 扫描「跳跃暂停」块（只认当前**全部 NORMAL** 的块——严格判据已抓到的跳过，
-/// 不重复处理）。返回 `[开始, 结束)` 列表。
-fn 找跳跃暂停(states: &[u8], diffs: &[f32], hud: &[HudState]) -> Vec<(usize, usize)> {
-    let n = states.len();
-    if hud.len() != n {
-        return Vec::new();
-    }
-    let 候选 = |i: usize| hud[i].btn_pause >= 跳跃_按钮线 && hud[i].btn_run <= 跳跃_运行线;
-    let mut 出 = Vec::new();
-    let mut i = 0;
-    while i < n {
-        if !候选(i) {
-            i += 1;
-            continue;
-        }
-        let s = i;
-        while i < n && 候选(i) {
-            i += 1;
-        }
-        let e = i;
-        if e - s < 跳跃_最短 {
-            continue;
-        }
-        if (s..e).any(|k| states[k] != FRAME_NORMAL) {
-            continue;
-        }
-        // 进出双边界大跳：入场 = 段第 1 帧自身的帧差；出场 = 段后第 1 帧的帧差
-        let 入场 = diffs.get(s).copied().unwrap_or(0.0);
-        let 出场 = diffs.get(e).copied().unwrap_or(0.0);
-        if 入场 >= 跳跃_边界差 && 出场 >= 跳跃_边界差 {
-            出.push((s, e));
-        }
-    }
-    出
+/// 段类型学标签（10-19）。用于段列表展示（帧序列标注）与统计。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum 段类型 {
+    无效,
+    跳跃,
+    行为,
+    杂鱼,
+    无效外壳,
+    行为核心,
+    跳跃核心,
 }
 
-/// 把连续 AUTO_DEL 切成暂停段，并施加「宁留勿删」（段首尾各留几帧）。
+impl 段类型 {
+    pub fn 名(self) -> &'static str {
+        match self {
+            Self::无效 => "无效",
+            Self::跳跃 => "跳跃",
+            Self::行为 => "行为",
+            Self::杂鱼 => "杂鱼",
+            Self::无效外壳 => "无效外壳",
+            Self::行为核心 => "行为核心",
+            Self::跳跃核心 => "跳跃核心",
+        }
+    }
+}
+
+/// 置删（手动标记不动）
+fn 置删(states: &mut [u8], s: usize, e: usize) {
+    let e = e.min(states.len());
+    if s >= e {
+        return;
+    }
+    for st in &mut states[s..e] {
+        if *st == FRAME_NORMAL || *st == FRAME_AUTO_DEL {
+            *st = FRAME_AUTO_DEL;
+        }
+    }
+}
+
+/// 置留（只还原自动删除；手动标记不动）
+fn 置留(states: &mut [u8], s: usize, e: usize) {
+    let e = e.min(states.len());
+    if s >= e {
+        return;
+    }
+    for st in &mut states[s..e] {
+        if *st == FRAME_AUTO_DEL {
+            *st = FRAME_NORMAL;
+        }
+    }
+}
+
+/// 跨帧对拍：段前帧 s−1 vs 恢复帧 e 的**签名域 MAD**（越小越冻结）。
+/// 签名缺失/越界 → None（判定降级为保守缓冲处理）。
+fn 对拍(签名: &[u8], s: usize, e: usize) -> Option<f32> {
+    if s == 0 {
+        return None;
+    }
+    let bs = crate::engine::decode::签名字节;
+    if 签名.len() < (e + 1) * bs {
+        return None;
+    }
+    let a = &签名[(s - 1) * bs..s * bs];
+    let b = &签名[e * bs..(e + 1) * bs];
+    let mut acc = 0u32;
+    for k in 0..bs {
+        acc += (a[k] as i32 - b[k] as i32).unsigned_abs();
+    }
+    Some(acc as f32 / bs as f32)
+}
+
+/// 单帧观察/操作标注：Some(true)=观察（倍速图标在）/ Some(false)=操作 / None=中间带
+fn 状态标(h: &HudState) -> Option<bool> {
+    let v = h.spd1.max(h.spd2);
+    if v >= 状态_高 {
+        Some(true)
+    } else if v <= 状态_低 {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// 段前状态：块外往回找**最近 ≥3 帧的稳定段**（10-19 口径）。搜索半径 25 帧。
+fn 状态_前(hud: &[HudState], s: usize) -> Option<bool> {
+    let mut run: Option<bool> = None;
+    let mut len = 0usize;
+    let mut i = s;
+    let 底 = s.saturating_sub(25);
+    while i > 底 {
+        i -= 1;
+        match 状态标(&hud[i]) {
+            Some(l) => {
+                if run == Some(l) {
+                    len += 1;
+                } else {
+                    run = Some(l);
+                    len = 1;
+                }
+                if len >= 3 {
+                    return Some(l);
+                }
+            }
+            None => {
+                run = None;
+                len = 0;
+            }
+        }
+    }
+    None
+}
+
+/// 段后状态（同 [`状态_前`]，向前搜索）
+fn 状态_后(hud: &[HudState], e: usize) -> Option<bool> {
+    let n = hud.len();
+    let mut run: Option<bool> = None;
+    let mut len = 0usize;
+    let mut i = e;
+    let 顶 = (e + 25).min(n);
+    while i < 顶 {
+        match 状态标(&hud[i]) {
+            Some(l) => {
+                if run == Some(l) {
+                    len += 1;
+                } else {
+                    run = Some(l);
+                    len = 1;
+                }
+                if len >= 3 {
+                    return Some(l);
+                }
+            }
+            None => {
+                run = None;
+                len = 0;
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// 把候选暂停块切成段，按类型学处置（2026-10-19 重写，替换旧「无效 ≤2×缓冲 /
+/// 跳跃双边界大跳」两规则）。
 ///
-/// 2026-10-18 漏删率优化（两个「分析设置」开关，见 [`Cfg`]）：
-/// * `cfg.删除无效暂停`：段长 ≤ 缓冲帧×2 → **整段删除**（不施缓冲）；
-/// * `cfg.跳跃暂停反向缓冲`：严格判据漏掉的「跳跃暂停」（按钮位移 + 双边界大跳）
-///   → **只保留缓冲帧部分**（其余删除）。
+/// 1. **候选** = 严格判据 AUTO_DEL ∪ 按钮位移块（btn_pause≥0.70 且 btn_run≤0.45）；
+/// 2. **碎片桥接**：候选之间的非暂停空洞 < 缓冲帧 时并入同一段（段内碎散帧不管）；
+/// 3. **逐段判定**（信号：头/尾冻长 A/B、段内活动数、跨帧对拍 cross、前后状态）：
+///    · A、B 双双 ≥ 边门槛 → **无效外壳 / 无效** → 全删（不施缓冲）；
+///    · cross 冻结且段内无活动 → **无效** → 全删；
+///    · 单边 ≥ 门槛 → **行为核心 / 跳跃核心** → 无效侧全删 + 核心头尾留缓冲；
+///    · 其余 → 状态变 = **跳跃** / cross 大 = **杂鱼** / 否则 = **行为** → 缓冲删。
+///
+/// 开关语义（两个「分析设置」开关）：
+/// * `删除无效暂停`：控制全部「全删」行为（无效/无效外壳/核心剔除）；关 = 一律缓冲。
+/// * `跳跃暂停反向缓冲`：控制按钮候选接入与缓冲处置；关 = 仅严格块、一律缓冲。
 pub fn build_segments(
     states: &mut [u8],
     diffs: &[f32],
     hud: &[HudState],
+    签名: &[u8],
     cfg: &Cfg,
 ) -> Vec<Segment> {
-    // 校准口（2026-10-18）：`ZT_NO_INVALID=1` / `ZT_NO_JUMP=1` 分别关掉两条新规则，
-    // 跑对照用（同机 A/B 量新旧删除差异；生产不受影响）。
+    // 校准口（2026-10-18，保留）：`ZT_NO_INVALID=1` / `ZT_NO_JUMP=1`
     let 删无效 = cfg.删除无效暂停 && std::env::var_os("ZT_NO_INVALID").is_none();
     let 跳暂停 = cfg.跳跃暂停反向缓冲 && std::env::var_os("ZT_NO_JUMP").is_none();
-    let mut segs = Vec::new();
     let n = states.len();
-    let 缓冲合计 = cfg.keep_head + cfg.keep_tail;
-    let mut i = 0;
+    let mut segs = Vec::new();
+    if n == 0 {
+        return segs;
+    }
+    let keep_h = cfg.keep_head;
+    let keep_t = cfg.keep_tail;
+    let 边门槛 = (keep_h + keep_t).max(边门槛_最小);
+    let 碎片上限 = keep_h.max(keep_t).max(1); // 「<缓冲帧」的碎散空洞桥接
+    let hud_ok = hud.len() == n;
+
+    // ① 候选 + ② 连通/桥接 + ③ 逐段判定
+    let 候选 = |states: &[u8], i: usize| -> bool {
+        states[i] == FRAME_AUTO_DEL
+            || (跳暂停 && hud_ok && hud[i].btn_pause >= 跳跃_按钮线 && hud[i].btn_run <= 跳跃_运行线)
+    };
+    let mut i = 0usize;
     while i < n {
-        if states[i] != FRAME_AUTO_DEL {
+        if !候选(states, i) {
             i += 1;
             continue;
         }
         let s = i;
-        while i < n && states[i] == FRAME_AUTO_DEL {
-            i += 1;
+        let mut e = i + 1;
+        loop {
+            while e < n && 候选(states, e) {
+                e += 1;
+            }
+            let g0 = e;
+            let mut g = e;
+            while g < n && !候选(states, g) {
+                g += 1;
+            }
+            if g < n && g - g0 < 碎片上限 {
+                e = g; // 空洞 < 缓冲帧 → 桥接并入
+            } else {
+                break;
+            }
         }
-        let e = i;
-        let bd = diffs.get(e).copied().unwrap_or(0.0);
-        if e - s < cfg.min_seg {
-            if 删无效 && e - s <= 缓冲合计 {
-                // 「无效暂停」：整段删除、不施缓冲（留 Segment 记录，keep=0）。
-                // 这类段天然短于 min_seg；开关开时放行，关时走下面的老行为。
-                segs.push(Segment {
-                    index: segs.len(),
-                    start: s,
-                    end: e,
-                    boundary_diff: bd,
-                    gradient: false,
-                    keep_head: 0,
-                    keep_tail: 0,
-                });
-                continue;
-            }
-            // 太短，不算暂停段（老行为）
-            for k in s..e {
-                states[k] = FRAME_NORMAL;
-            }
+        i = e;
+
+        // ── 报告信号 ──
+        let len = e - s;
+        if len < 块最短 {
+            // 孤立 1~2 帧噪声：不处理，自动删除还原（宁留勿删）
+            置留(states, s, e);
             continue;
         }
-        for f in s..(s + cfg.keep_head).min(e) {
-            states[f] = FRAME_NORMAL;
+        let mut a = 0usize;
+        let mut k = s + 1;
+        while k < e && diffs.get(k).copied().unwrap_or(0.0) < 冻结差 {
+            a += 1;
+            k += 1;
         }
-        for f in e.saturating_sub(cfg.keep_tail).max(s)..e {
-            states[f] = FRAME_NORMAL;
+        let mut b = 0usize;
+        let mut k = e;
+        while k > s + 1 {
+            k -= 1;
+            if diffs.get(k).copied().unwrap_or(0.0) < 冻结差 {
+                b += 1;
+            } else {
+                break;
+            }
         }
-        segs.push(Segment {
-            index: segs.len(),
-            start: s,
-            end: e,
-            boundary_diff: bd,
-            gradient: bd < cfg.freeze_diff * 5.0,
-            keep_head: cfg.keep_head,
-            keep_tail: cfg.keep_tail,
-        });
-    }
-    // ── 跳跃暂停（对严格判据漏掉的块）——「反向使用缓冲帧」= 只保留缓冲帧部分 ──
-    if 跳暂停 {
-        for (s, e) in 找跳跃暂停(states, diffs, hud) {
-            let 中起 = (s + cfg.keep_head).min(e);
-            let 中终 = e.saturating_sub(cfg.keep_tail).max(中起);
-            for k in 中起..中终 {
-                states[k] = FRAME_AUTO_DEL;
+        let act = (s + 1..e)
+            .filter(|&k| diffs.get(k).copied().unwrap_or(0.0) >= 冻结差)
+            .count();
+        let cross = 对拍(签名, s, e);
+        let (st前, st后) = if hud_ok {
+            (状态_前(hud, s), 状态_后(hud, e))
+        } else {
+            (None, None)
+        };
+        let 状态变 = matches!((st前, st后), (Some(x), Some(y)) if x != y);
+        let bd = diffs.get(e).copied().unwrap_or(0.0);
+        let mut 缓推 = |segs: &mut Vec<Segment>, 类型: 段类型, 头: usize, 尾: usize| {
+            // 调试口（ZT_SEG_DEBUG=1）：逐段信号+判定（stderr，阈值校准用）
+            if std::env::var_os("ZT_SEG_DEBUG").is_some() {
+                eprintln!(
+                    "[SEGDBG] [{}..{}) 类型={} A={} B={} act={} cross={:?} 状态前={:?} 后={:?}",
+                    s,
+                    e,
+                    类型.名(),
+                    a,
+                    b,
+                    act,
+                    cross,
+                    st前,
+                    st后
+                );
             }
             segs.push(Segment {
                 index: segs.len(),
                 start: s,
                 end: e,
-                boundary_diff: diffs.get(e).copied().unwrap_or(0.0),
-                gradient: false,
-                keep_head: cfg.keep_head,
-                keep_tail: cfg.keep_tail,
+                boundary_diff: bd,
+                gradient: bd < cfg.freeze_diff * 5.0,
+                keep_head: 头,
+                keep_tail: 尾,
+                类型,
             });
+        };
+
+        // ── 判定树 ──
+        // 「两边都冻结」还要**跨块对拍也冻结**才算无效外壳：A/B 只是段内相邻帧的
+        // 静止度，若中间真发生了跳跃（cross 大），它就不是「两边都没做事」，
+        // 而是混乱块 → 按杂鱼（缓冲删）处理。实测 3032（A=8 B=12 cross=41.5）、
+        // 1875（A=21 B=8 cross=30.6）正是这类——旧逻辑会把它们整段删掉。
+        let 双边冻 = a >= 边门槛 && b >= 边门槛;
+        if 删无效 && 双边冻 && cross.map_or(true, |c| c <= 交叉_冻结) {
+            // 无效外壳：两边都是没做事的冻结——不考虑中间，直接全删
+            置删(states, s, e);
+            缓推(&mut segs, if act == 0 { 段类型::无效 } else { 段类型::无效外壳 }, 0, 0);
+            continue;
         }
+        if 删无效 && act == 0 && cross.map_or(false, |c| c <= 交叉_冻结) {
+            // 前后冻结且段内无活动 → 无效（全删）
+            置删(states, s, e);
+            缓推(&mut segs, 段类型::无效, 0, 0);
+            continue;
+        }
+        if 删无效 && !双边冻 && (a >= 边门槛 || b >= 边门槛) {
+            // 混合核心：单边无效 → 剔除无效侧（全删）+ 核心头尾保留缓冲帧
+            let 头无效 = a >= 边门槛;
+            let (核心s, 核心e) = if 头无效 { (s + a, e) } else { (s, e - b) };
+            置删(states, s, e);
+            置留(states, 核心s, (核心s + keep_h).min(核心e));
+            置留(states, 核心e.saturating_sub(keep_t).max(核心s), 核心e);
+            let 类型 = if 状态变 || cross.map_or(false, |c| c >= 交叉_大) {
+                段类型::跳跃核心
+            } else {
+                段类型::行为核心
+            };
+            缓推(&mut segs, 类型, keep_h, keep_t);
+            continue;
+        }
+        // 其余（无冻边 / 双边冻但 cross 大 / 开关降级）→ 理想三型 + 杂鱼，一律缓冲删
+        let 类型 = if 状态变 {
+            段类型::跳跃
+        } else if 双边冻 || cross.map_or(false, |c| c >= 交叉_大) {
+            段类型::杂鱼
+        } else {
+            段类型::行为
+        };
+        置删(states, s, e);
+        置留(states, s, (s + keep_h).min(e));
+        置留(states, e.saturating_sub(keep_t).max(s), e);
+        缓推(&mut segs, 类型, keep_h, keep_t);
     }
     segs
+}
+
+/// 结构性误删计数（唯一口径，GUI 统计与 --bench 共用）。
+///
+/// 2026-10-19 按类型学重定（旧口径「删除帧里帧差 ≥ 0.5」会把设计意图全报成误删）：
+/// * **段外**被删（帧差 ≥ 0.5）→ 一定错；
+/// * **无效类**段内出现明显活动（帧差 ≥ 3.0，远超冻结差 0.6）→ 判据错；
+/// * 其余类型的删除皆属设计意图（段首入口跳变 / 中段内容 / 核心无效侧）。
+pub fn 结构性误删(diffs: &[f32], states: &[u8], segments: &[Segment]) -> usize {
+    let n = diffs.len().min(states.len());
+    (0..n)
+        .filter(|&i| {
+            if !matches!(states[i], FRAME_AUTO_DEL | crate::engine::FRAME_MANUAL_DEL) {
+                return false;
+            }
+            let d = diffs[i];
+            match segments.iter().find(|s| i >= s.start && i < s.end) {
+                None => d >= 0.5,
+                Some(s) => match s.类型 {
+                    // 段首帧 = 「进入暂停屏」的跳变帧（实测 25~33），删它是设计意图
+                    段类型::无效 => i > s.start && d >= 3.0,
+                    _ => false,
+                },
+            }
+        })
+        .count()
 }
 
 /// 统计摘要（--bench 用）
@@ -244,9 +473,7 @@ pub fn stats(diffs: &[f32], hud: &[HudState], states: &[u8], segments: &[Segment
     let n = diffs.len();
     let is_del = |s: u8| s == FRAME_AUTO_DEL || s == crate::engine::FRAME_MANUAL_DEL;
     let deleted = states.iter().filter(|s| is_del(**s)).count();
-    let misdelete = (0..n)
-        .filter(|&i| is_del(states[i]) && diffs[i] >= 0.5)
-        .count();
+    let misdelete = 结构性误删(diffs, states, segments);
     let frozen = diffs.iter().filter(|d| **d < cfg.freeze_diff).count();
     let mut paused = 0;
     let mut paused_free = 0;
@@ -280,6 +507,7 @@ pub fn stats(diffs: &[f32], hud: &[HudState], states: &[u8], segments: &[Segment
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::decode::签名字节;
 
     fn h(bp: f32, br: f32) -> HudState {
         HudState {
@@ -289,87 +517,259 @@ mod tests {
             spd2: 0.0,
         }
     }
+    fn hs(bp: f32, br: f32, spd: f32) -> HudState {
+        HudState {
+            btn_pause: bp,
+            btn_run: br,
+            spd1: spd,
+            spd2: 0.0,
+        }
+    }
+    /// 造签名：第 i 帧全部填 v[i]（对拍 MAD = 两帧 v 之差的绝对值）
+    fn sig(v: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(v.len() * 签名字节);
+        for &x in v {
+            out.extend(std::iter::repeat(x).take(签名字节));
+        }
+        out
+    }
 
-    /// 无效暂停（段长 ≤ 缓冲帧×2）：开关开 → 整段删除（不施缓冲）；关 → 老行为恢复
+    /// 无效·纯冻结块（理想-无效，样本 1/3 形态）：全删、keep=0、类型=无效
     #[test]
-    fn 无效暂停_开则删_关则留() {
-        let mut cfg = Cfg::default();
-        cfg.min_seg = 15;
-        cfg.keep_head = 4;
-        cfg.keep_tail = 4;
-        let diffs = vec![0.01f32; 40];
-        let hud: Vec<HudState> = (0..40).map(|_| h(0.2, 0.9)).collect();
-        let 造 = || {
-            let mut st = vec![FRAME_NORMAL; 40];
-            for k in 10..16 {
-                st[k] = FRAME_AUTO_DEL; // 6 帧 ≤ 8
-            }
-            st
-        };
-
-        cfg.删除无效暂停 = true;
-        let mut a = 造();
-        let segs = build_segments(&mut a, &diffs, &hud, &cfg);
-        assert_eq!(segs.len(), 1, "无效暂停应成段");
+    fn 无效_纯冻结块_全删() {
+        let cfg = Cfg::default();
+        let n = 60;
+        let mut diffs = vec![3.0f32; n];
+        for k in 21..40 {
+            diffs[k] = 0.08; // 段内全冻（入口帧 20 是大跳变）
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        let sg = sig(&vec![0u8; n]);
+        let mut st = vec![FRAME_NORMAL; n];
+        for k in 20..40 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1);
+        assert_eq!((segs[0].start, segs[0].end), (20, 40));
+        assert_eq!(segs[0].类型, 段类型::无效);
+        assert_eq!((segs[0].keep_head, segs[0].keep_tail), (0, 0));
         assert!(
-            a[10..16].iter().all(|s| *s == FRAME_AUTO_DEL),
-            "开关开：整段保持删除（不施缓冲）"
-        );
-
-        cfg.删除无效暂停 = false;
-        let mut b = 造();
-        let segs2 = build_segments(&mut b, &diffs, &hud, &cfg);
-        assert!(segs2.is_empty(), "开关关：不成段");
-        assert!(
-            b[10..16].iter().all(|s| *s == FRAME_NORMAL),
-            "开关关：老行为（恢复 NORMAL）"
+            st[20..40].iter().all(|s| *s == FRAME_AUTO_DEL),
+            "整段保持删除（不施缓冲）"
         );
     }
 
-    /// 跳跃暂停：按钮位移 + 进出双边界大跳 → 只保留缓冲帧部分；缺一不成段
+    /// 无效外壳：两边冻结 ≥ 门槛、中间有行为 → 不考虑中间直接全删
     #[test]
-    fn 跳跃暂停_双大跳才成段_只留缓冲帧() {
-        let mut cfg = Cfg::default(); // keep 4+4、两开关默认开
-        cfg.min_seg = 30;
-        let n = 60;
-        let mut diffs = vec![1.0f32; n];
-        let mut hud: Vec<HudState> = (0..n).map(|_| h(0.53, 0.64)).collect();
-        for k in 20..44 {
-            hud[k] = h(0.82, 0.20); // 暂停屏态
+    fn 无效外壳_双边冻结_全删() {
+        let cfg = Cfg::default();
+        let n = 80;
+        let mut diffs = vec![3.0f32; n];
+        for k in 21..35 {
+            diffs[k] = 0.1; // 头冻 14
         }
-        diffs[20] = 33.0; // 入场大跳
-        diffs[44] = 33.0; // 出场大跳
-
+        for k in 35..43 {
+            diffs[k] = 2.5; // 中间行为
+        }
+        for k in 43..62 {
+            diffs[k] = 0.1; // 尾冻 19
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        let sg = sig(&vec![0u8; n]);
         let mut st = vec![FRAME_NORMAL; n];
-        let segs = build_segments(&mut st, &diffs, &hud, &cfg);
+        for k in 20..62 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
         assert_eq!(segs.len(), 1);
-        assert_eq!((segs[0].start, segs[0].end), (20, 44));
+        assert_eq!(segs[0].类型, 段类型::无效外壳);
+        assert_eq!((segs[0].keep_head, segs[0].keep_tail), (0, 0));
+        assert!(
+            st[20..62].iter().all(|s| *s == FRAME_AUTO_DEL),
+            "全删（含中间行为，不考虑）"
+        );
+    }
+
+    /// 双边冻但 cross 大（混乱块——实测 3032 A=8/B=12/cross=41.5、1875 A=21/B=8/cross=30.6）
+    /// → 不得判「无效外壳」全删，按杂鱼缓冲删（只保留头尾缓冲帧）
+    #[test]
+    fn 双边冻结但跨块大跳_归杂鱼缓冲删() {
+        let cfg = Cfg::default(); // keep 4+4 → 边门槛 8
+        let n = 90;
+        let mut diffs = vec![3.0f32; n];
+        for k in 21..35 {
+            diffs[k] = 0.1; // 头冻 14
+        }
+        for k in 35..43 {
+            diffs[k] = 2.5; // 中间行为
+        }
+        for k in 43..62 {
+            diffs[k] = 0.1; // 尾冻 19
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        let mut v = vec![0u8; n];
+        v[62] = 41; // 块后帧 → cross = |0−41| = 41（跨块大跳）
+        let sg = sig(&v);
+        let mut st = vec![FRAME_NORMAL; n];
+        for k in 20..62 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].类型, 段类型::杂鱼, "双边冻 + cross 大 → 杂鱼");
+        assert_eq!((segs[0].keep_head, segs[0].keep_tail), (4, 4));
         assert!(
             st[20..24].iter().all(|s| *s == FRAME_NORMAL),
             "头缓冲保留"
         );
         assert!(
-            st[40..44].iter().all(|s| *s == FRAME_NORMAL),
+            st[58..62].iter().all(|s| *s == FRAME_NORMAL),
             "尾缓冲保留"
         );
         assert!(
-            st[24..40].iter().all(|s| *s == FRAME_AUTO_DEL),
-            "中段删除（只留缓冲帧部分）"
+            st[24..58].iter().all(|s| *s == FRAME_AUTO_DEL),
+            "中段删除（不是全删）"
         );
+    }
 
-        // 只有单侧大跳 → 不成段
-        let mut diffs2 = diffs.clone();
-        diffs2[44] = 2.0;
-        let mut st2 = vec![FRAME_NORMAL; n];
+    /// 行为核心（样本 2 形态）：尾侧无效 → 尾无效区全删 + 核心头尾留缓冲
+    #[test]
+    fn 行为核心_尾无效_核心留缓冲() {
+        let cfg = Cfg::default();
+        let n = 100;
+        let mut diffs = vec![3.0f32; n];
+        for k in 21..26 {
+            diffs[k] = 0.1; // 头冻 5（< 门槛 8，不算边）
+        }
+        for k in 27..34 {
+            diffs[k] = 2.0; // 中间行为
+        }
+        for k in 34..80 {
+            diffs[k] = 0.1; // 尾冻 46（≥ 门槛 → 尾侧无效）
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        let sg = sig(&vec![0u8; n]);
+        let mut st = vec![FRAME_NORMAL; n];
+        for k in 20..80 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].类型, 段类型::行为核心);
+        // 核心 = [20, 80−46) = [20, 34)：头缓冲 [20,24)、尾缓冲 [30,34)
+        assert!(st[20..24].iter().all(|s| *s == FRAME_NORMAL), "核心头缓冲");
+        assert!(st[30..34].iter().all(|s| *s == FRAME_NORMAL), "核心尾缓冲");
+        assert!(st[24..30].iter().all(|s| *s == FRAME_AUTO_DEL), "核心中段删除");
         assert!(
-            build_segments(&mut st2, &diffs2, &hud, &cfg).is_empty(),
-            "单侧大跳不算跳跃暂停"
+            st[34..80].iter().all(|s| *s == FRAME_AUTO_DEL),
+            "尾无效区全删（不施缓冲）"
         );
+    }
 
-        // 开关关 → 不处理（整段保留）
-        cfg.跳跃暂停反向缓冲 = false;
-        let mut st3 = vec![FRAME_NORMAL; n];
-        assert!(build_segments(&mut st3, &diffs, &hud, &cfg).is_empty());
-        assert!(st3.iter().all(|s| *s == FRAME_NORMAL), "关：不动 states");
+    /// 杂鱼：无冻边、状态不变、cross 大 → 缓冲删（保留头尾缓冲帧）
+    #[test]
+    fn 杂鱼_cross大_缓冲删() {
+        let cfg = Cfg::default();
+        let n = 80;
+        let mut diffs = vec![3.0f32; n];
+        for k in 30..50 {
+            diffs[k] = 2.0; // 段内首尾都活动（无冻边）
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| hs(0.5, 0.6, 0.2)).collect(); // 前后都"操作"态
+        let mut v = vec![0u8; n];
+        v[50] = 200; // cross = 200 → 大
+        let sg = sig(&v);
+        let mut st = vec![FRAME_NORMAL; n];
+        for k in 30..50 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1);
+        assert_eq!(segs[0].类型, 段类型::杂鱼);
+        assert!(st[30..34].iter().all(|s| *s == FRAME_NORMAL), "头缓冲");
+        assert!(st[46..50].iter().all(|s| *s == FRAME_NORMAL), "尾缓冲");
+        assert!(st[34..46].iter().all(|s| *s == FRAME_AUTO_DEL), "中段删除");
+    }
+
+    /// 碎片桥接：两块之间 <缓冲帧 的非暂停空洞 → 并入同一段（10-19 用户规则）
+    #[test]
+    fn 碎片桥接_短空洞并入() {
+        let cfg = Cfg::default();
+        let n = 60;
+        let mut diffs = vec![3.0f32; n];
+        for k in 21..39 {
+            diffs[k] = 0.1;
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        let sg = sig(&vec![0u8; n]);
+        let mut st = vec![FRAME_NORMAL; n];
+        for k in 20..30 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        for k in 33..40 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        // 30..33 = 3 帧空洞（< 缓冲帧 4）
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1, "3 帧空洞应桥接成一段");
+        assert_eq!((segs[0].start, segs[0].end), (20, 40));
+        assert!(
+            st[30..33].iter().all(|s| *s == FRAME_AUTO_DEL),
+            "空洞帧随段删除（碎散帧不管）"
+        );
+    }
+
+    /// 按钮候选：hud 位移块（states 全 NORMAL，严格判据没抓到）→ 照样成段缓冲删
+    #[test]
+    fn 按钮候选_成段缓冲删() {
+        let cfg = Cfg::default();
+        let n = 60;
+        let mut diffs = vec![3.0f32; n];
+        for k in 20..27 {
+            diffs[k] = 0.1;
+        }
+        for k in 27..35 {
+            diffs[k] = 2.0;
+        }
+        for k in 35..40 {
+            diffs[k] = 0.1;
+        }
+        let mut hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        for k in 20..40 {
+            hud[k] = h(0.82, 0.20); // 暂停屏态
+        }
+        let sg = sig(&vec![0u8; n]);
+        let mut st = vec![FRAME_NORMAL; n]; // 严格判据没抓到（低保真素材）
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1);
+        assert_eq!((segs[0].start, segs[0].end), (20, 40));
+        assert!(st[20..24].iter().all(|s| *s == FRAME_NORMAL), "头缓冲");
+        assert!(st[36..40].iter().all(|s| *s == FRAME_NORMAL), "尾缓冲");
+        assert!(st[24..36].iter().all(|s| *s == FRAME_AUTO_DEL), "中段删除");
+    }
+
+    /// 开关：删除无效暂停=off → 无效块也不全删（回缓冲行为）
+    #[test]
+    fn 删除无效开关_关则缓冲() {
+        let mut cfg = Cfg::default();
+        cfg.删除无效暂停 = false;
+        let n = 60;
+        let mut diffs = vec![3.0f32; n];
+        for k in 21..40 {
+            diffs[k] = 0.08;
+        }
+        let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
+        let sg = sig(&vec![0u8; n]);
+        let mut st = vec![FRAME_NORMAL; n];
+        for k in 20..40 {
+            st[k] = FRAME_AUTO_DEL;
+        }
+        let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
+        assert_eq!(segs.len(), 1);
+        assert_eq!((segs[0].keep_head, segs[0].keep_tail), (4, 4));
+        assert!(st[20..24].iter().all(|s| *s == FRAME_NORMAL), "头缓冲保留");
+        assert!(st[36..40].iter().all(|s| *s == FRAME_NORMAL), "尾缓冲保留");
+        assert!(st[24..36].iter().all(|s| *s == FRAME_AUTO_DEL));
     }
 }
