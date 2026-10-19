@@ -4,7 +4,7 @@
 //! 这时需要「任意帧 → 画面」的能力。做法是**按需 seek**：
 //!
 //! ```text
-//!   UI 拖动 → request(帧号) → 工作线程 ffmpeg -ss <t> → 400×225 灰度 → 回传
+//!   UI 拖动 → request(帧号) → 工作线程 ffmpeg -ss <t> → 400×225 彩色 → 回传
 //! ```
 //!
 //! 关键设计：
@@ -156,17 +156,18 @@ pub fn decode_one(ffmpeg: &str, video: &str, frame: usize, fps: f32) -> Option<P
         .args(["-v", "error", "-nostdin"])
         .args(["-ss", &format!("{:.6}", t)])
         .args(["-i", video, "-frames:v", "1"])
-        .args(["-vf", "scale=400:225:flags=area,format=gray"])
-        .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
+        // 彩色（2026-10-19）：导出预览要"正常视频"的观感，灰度太像调试画面
+        .args(["-vf", "scale=400:225:flags=area,format=rgb24"])
+        .args(["-f", "rawvideo", "-pix_fmt", "rgb24", "-"])
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .output()
         .ok()?;
-    let need = PROC_W * PROC_H;
+    let need = PROC_W * PROC_H * 3;
     if out.stdout.len() < need {
         return None;
     }
-    let mut gray = vec![0u8; need];
-    gray.copy_from_slice(&out.stdout[..need]);
-    Some(PreviewFrame { w: PROC_W, h: PROC_H, gray, seq: 0, frame })
+    let mut rgb = vec![0u8; need];
+    rgb.copy_from_slice(&out.stdout[..need]);
+    Some(PreviewFrame { w: PROC_W, h: PROC_H, rgb, seq: 0, frame })
 }

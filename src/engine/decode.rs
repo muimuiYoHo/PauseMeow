@@ -1329,7 +1329,8 @@ pub fn scan_small(
                 g.preview = Some(PreviewFrame {
                     w: PROC_W,
                     h: PROC_H,
-                    gray: buf.clone(),
+                    // 抽样帧缓冲是灰度 → 复制三通道成 RGB（保持 PreviewFrame 只有一种格式）
+                    rgb: buf.iter().flat_map(|g| [*g, *g, *g]).collect(),
                     seq: g.tick,
                     frame: n.saturating_sub(1),
                 });
@@ -1688,7 +1689,7 @@ pub fn scan_合并(
                     g.preview = Some(PreviewFrame {
                         w: PROC_W,
                         h: PROC_H,
-                        gray: buf[..PX].to_vec(),
+                        rgb: buf[..PX].iter().flat_map(|g| [*g, *g, *g]).collect(),
                         seq: g.tick,
                         frame: n.saturating_sub(1),
                     });

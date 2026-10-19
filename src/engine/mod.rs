@@ -158,9 +158,11 @@ impl Analysis {
 pub struct PreviewFrame {
     pub w: usize,
     pub h: usize,
-    pub gray: Vec<u8>,
+    /// **彩色**（RGB24，w×h×3）—— 2026-10-19 从灰度改过来：导出预览要用彩色帧，
+    /// 暗示"导出的是正常视频"。节目面板要灰度就自己折算（90K 像素，忽略不计）。
+    pub rgb: Vec<u8>,
     /// 递增序号 —— UI 靠它判断要不要重新上传纹理。
-    /// ⚠️ 不能用 `gray.len()`：每帧长度恒为 90000，预览会永远停在第一帧。
+    /// ⚠️ 不能用 `rgb.len()`：每帧长度恒定，预览会永远停在第一帧。
     pub seq: u64,
     /// 该帧对应的视频帧号（按需预览填真实值；分析阶段的抽样帧填 0）
     pub frame: usize,

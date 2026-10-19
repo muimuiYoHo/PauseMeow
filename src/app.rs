@@ -136,32 +136,61 @@ struct 组件快照 {
     工具超分: bool,
 }
 
-/// 页面路由（2026-10-19 UI 大更新）：**开始 / 编辑（工作页）/ 导出**。
+/// 页面路由（2026-10-19 UI 大更新）：**开始 / 工作 / 导出**。
 ///
-/// 编辑页 = 原来的 4 面板工作区（属性 / 节目 / 操作 / 时间）；
-/// 开始页 = PR 式首页（最近存档 + 工作区）；导出页 = PR 式导出（目标/设置/预览/信息）。
+/// * 工作页 = 干活的地方，**里面装「区」**（[`区`]）；同一时刻只显示一个区。
+///   现在只有一个「编辑」区（= 原来的 4 面板工作区）。
+/// * 开始页 = PR 式首页（最近存档 + 工作区）；导出页 = PR 式导出（目标/设置/预览/信息）。
+///
+/// ⚠️ 命名（2026-10-19 用户纠正）：**「编辑」是区的名字，不是页面的名字**。
+/// 页面叫「工作页」——「一个页面至少有一个区」，将来可以有别的区。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum 页面 {
     开始,
-    编辑,
+    工作,
     导出,
+}
+
+/// 工作页里的「区」（Area）——**同一时刻只显示一个**。
+///
+/// 切区 = **直接刷新**（区自己不保留 UI 状态），但**重数据必须复用/保活**：
+/// 分析结果（`analysis`）、预览器（`previewer`）、预览帧（`live`）、纹理、存档
+/// 全部挂在 [`App`] 上 —— 切区不丢、也不重算。将来加区时按这个约定接。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum 区 {
+    编辑,
+}
+
+impl 区 {
+    pub fn 名称(self) -> &'static str {
+        match self {
+            Self::编辑 => "编辑",
+        }
+    }
+    pub const 全部: [区; 1] = [区::编辑];
 }
 
 impl 页面 {
     pub fn 名称(self) -> &'static str {
         match self {
             Self::开始 => "开始",
-            Self::编辑 => "编辑",
+            Self::工作 => "工作",
             Self::导出 => "导出",
         }
     }
-    pub const 全部: [页面; 3] = [页面::开始, 页面::编辑, 页面::导出];
+    pub const 全部: [页面; 3] = [页面::开始, 页面::工作, 页面::导出];
 }
 
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 当前页面（路由）
     当前页: 页面,
+    /// 工作页当前显示的**区**（同一时刻只有一个；切区 = 直接刷新，重数据在 App 上保活）
+    当前区: 区,
+    /// 导出页三个设置组的展开状态（视频 / 音频 / 多路复用器；常规在顶部不折叠）
+    导出组展开: [bool; 3],
+    /// 源视频探测信息（编码 / 分辨率 / 码率）—— 导出页「信息」面板用
+    源信息: Option<engine::decode::源视频>,
     /// 当前工作区（空 = 主页）—— 开始页左栏用
     当前工作区: String,
     /// 存档索引（`存档/索引.muiidx` 的内存副本，按最后操作倒序）
@@ -469,10 +498,13 @@ impl App {
             shared: 共享,
             // `ZT_PAGE=start|edit|export`：启动直达指定页（自动化截图/自检用）
             当前页: match std::env::var("ZT_PAGE").ok().as_deref() {
-                Some("edit") | Some("编辑") => 页面::编辑,
+                Some("edit") | Some("编辑") | Some("work") | Some("工作") => 页面::工作,
                 Some("export") | Some("导出") => 页面::导出,
                 _ => 页面::开始,
             },
+            当前区: 区::编辑,
+            导出组展开: [true, false, false],
+            源信息: None,
             当前工作区: String::new(),
             存档列表: crate::save::读索引(),
             当前项目: None,
@@ -934,6 +966,8 @@ impl App {
                 if cfg.per_frame { T::模式_逐帧 } else { T::模式_段级 },
             ),
         );
+        // 源视频探测（编码/分辨率/码率）—— 导出页「信息」面板用；一次性，很便宜
+        self.源信息 = Some(engine::decode::probe_source_video(&ff, path));
         // 按需取帧预览器：让预览跟着时间轴指针走（Drop 会自动结束旧线程）
         self.previewer = Some(engine::preview::Previewer::new(ff.clone(), path.to_string(), fps));
         self.video = Some(path.to_string());
@@ -2830,424 +2864,387 @@ impl App {
                     self.selftest.mark("属性面板参数行", "判据组（判据/k 已定稿隐藏）");
                 }
 
-                // ── 组 3：导出 ──
-                ui.add_space(4.0);
-                let (切导, 重导) = crate::theme::属性组头(
-                    ui,
-                    T::参数_导出分组,
-                    self.参数组展开[3],
-                );
-                if 切导 {
-                    self.参数组展开[3] = !self.参数组展开[3];
-                }
-                if 重导 {
-                    self.导出硬件 = 1; // GPU（历史最优默认；2026-10-17）
-                    self.编码格式 = 0;
-                    self.container = 0;
-                    self.编码效率 = 0;
-                    self.超分倍数 = 0;
-                    self.插帧帧率 = 0;
-                    self.导出分段 = 1;
-                    self.keep_audio = true;
-                    self.音频完整导出 = false;
-                    self.音频导出格式 = 0;
-                    self.out_name = T::参数_输出名默认.to_string();
-                    self.存性能设置();
-                }
-                if self.参数组展开[3] {
-                    // ── 编码格式 / 编码器 / 容器：三个**独立**的下拉 ──
-                    //
-                    // 「格式」与「硬件」是正交的两件事（用户原话：
-                    // "导出中独立一个编码选择，编码器不管格式"）：
-                    //   编码格式 = 压成 H.264 还是 H.265（默认跟随源视频）
-                    //   编码器   = 用 CPU 还是 GPU 压，文案带本机型号
-                    // 真正的 `-c:v` 由两者交叉得出，见 `export::编码器名`。
-                    //
-                    // ⚠️ 这里原来还有「预设」和「质量（CRF）」两个下拉 —— 已删除。
-                    //    本工具只负责剪掉暂停段，**不做转码决策**：
-                    //    视频一律无损（「编码效率选择」两档都零损失），想调画质请用别的转码器。
-                    {
-                        let 名: Vec<&str> = engine::export::编码格式表
-                            .iter()
-                            .map(|f| f.名称())
-                            .collect();
-                        let 说: Vec<&str> = engine::export::编码格式表
-                            .iter()
-                            .map(|f| f.说明())
-                            .collect();
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_编码格式行,
-                            &名,
-                            self.编码格式,
-                            &说,
-                            T::说明_编码格式,
-                            false,
-                            &[],
-                        ) {
-                            self.编码格式 = i;
-                            self.selftest
-                                .mark("编码格式下拉", engine::export::编码格式表[i].名称());
-                            self.存性能设置();
-                        }
-                    }
-                    {
-                        // 显示名是**运行时**拼的（带本机 CPU/GPU 型号）
-                        let 名: Vec<String> = engine::export::导出硬件表
-                            .iter()
-                            .map(|h| h.显示名())
-                            .collect();
-                        let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
-                        let 说: Vec<&str> =
-                            engine::export::导出硬件表.iter().map(|h| h.说明()).collect();
-                        // DLSS 需要系统里有超分引擎（NVIDIA App）或已复制到收纳目录 ——
-                        // 缺引擎就置灰（看得见、点不着、有说明）。
-                        let 禁项: Vec<usize> = engine::export::导出硬件表
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, h)| !h.可用())
-                            .map(|(i, _)| i)
-                            .collect();
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            "导出硬件",
-                            &名,
-                            self.导出硬件,
-                            &说,
-                            T::说明_导出硬件,
-                            false,
-                            &禁项,
-                        ) {
-                            self.导出硬件 = i;
-                            self.selftest
-                                .mark("导出硬件下拉", engine::export::导出硬件表[i].短名());
-                            self.存性能设置();
-                            // ★ 首次启用 DLSS：后台把 AI 超分引擎从 NVIDIA App 复制到
-                            //   收纳目录（仅日志提示；导出时还会兜底检查一次）。
-                            //   借用户自己的系统组件 —— 不随应用分发（用户定案）。
-                            if engine::export::导出硬件表[i] == engine::export::导出硬件::DLSS
-                                && !engine::dlss::本地引擎().is_file()
-                            {
-                                let sh = self.shared.clone();
-                                std::thread::spawn(move || match engine::dlss::确保引擎() {
-                                    Ok(true) => engine::push_log(&sh, T::日志_超分引擎已复制),
-                                    Ok(false) => {}
-                                    Err(e) => {
-                                        engine::push_log(&sh, format!("AI 超分引擎复制失败：{e}"))
-                                    }
-                                });
-                            }
-                        }
-                    }
-                    {
-                        let 名: Vec<&str> =
-                            engine::export::容器表.iter().map(|c| c.名称).collect();
-                        let 说: Vec<&str> =
-                            engine::export::容器表.iter().map(|c| c.说明).collect();
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            "容器格式",
-                            &名,
-                            self.container,
-                            &说,
-                            T::说明_容器,
-                            false,
-                            &[],
-                        ) {
-                            self.container = i;
-                            // 容器换了扩展名要跟着改，否则 mp4 里塞 mkv
-                            let 新扩展 = engine::export::容器表[i].扩展名;
-                            let p = std::path::Path::new(&self.out_name);
-                            let 干 = p.file_stem().map(|s| s.to_string_lossy().into_owned());
-                            if let Some(干) = 干 {
-                                self.out_name = format!("{干}.{新扩展}");
-                            }
-                            self.存性能设置();
-                        }
-                    }
-                    // ── 编码效率选择（2026-10-16 用户设计）：两档都零损失 ──
-                    //    取代原「保留原关键帧」「切点吸附关键帧」两个开关：
-                    //    关键帧直通（吸附内建，失败自动转视觉无损）/ 视觉无损。
-                    //
-                    //    ⚠️ DLSS 档时**置灰**（答案：不允许关键帧直通）——超分/插帧
-                    //    改动了画面，`-c copy` 物理上不可能；自动落为视觉无损语义，
-                    //    显示值亦切成「视觉无损」。
-                    {
-                        let dlss = engine::export::导出硬件表.get(self.导出硬件)
-                            == Some(&engine::export::导出硬件::DLSS);
-                        let 名: Vec<&str> = engine::export::编码效率表
-                            .iter()
-                            .map(|m| m.名称())
-                            .collect();
-                        let 说: Vec<&str> = engine::export::编码效率表
-                            .iter()
-                            .map(|m| m.说明())
-                            .collect();
-                        let 浮层 = if dlss {
-                            format!(
-                                "{}\n\n【当前不可用】DLSS 超分/插帧必须重新编码（无法关键帧直通）——已自动使用「视觉无损」",
-                                T::说明_编码效率
-                            )
-                        } else {
-                            T::说明_编码效率.to_owned()
-                        };
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_编码效率行,
-                            &名,
-                            if dlss { 1 } else { self.编码效率 },
-                            &说,
-                            &浮层,
-                            dlss,
-                            &[],
-                        ) {
-                            self.编码效率 = i;
-                            self.selftest.mark(
-                                "编码效率选择",
-                                engine::export::编码效率表[i].名称(),
-                            );
-                            self.存性能设置();
-                        }
-                    }
-                    // ── CPU 分段（2026-10-17 用户设计）：CPU 编码并行段数 1~4 ──
-                    {
-                        let 名: Vec<&str> = vec!["1", "2", "3", "4"];
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_CPU分段行,
-                            &名,
-                            self.导出分段,
-                            &[],
-                            T::说明_CPU分段,
-                            false,
-                            &[],
-                        ) {
-                            self.导出分段 = i;
-                            self.selftest.mark("CPU 分段选择", 名[i]);
-                            self.存性能设置();
-                        }
-                    }
-                    // ── DLSS 链专属：超分分辨率 / 插帧帧率（2026-10-16）──
-                    //    仅「导出硬件 = DLSS」时可用；其余档位置灰 + 浮层解释。
-                    {
-                        let dlss = engine::export::导出硬件表.get(self.导出硬件)
-                            == Some(&engine::export::导出硬件::DLSS);
-                        let 名: Vec<&str> = engine::export::超分倍数表
-                            .iter()
-                            .map(|m| m.名称())
-                            .collect();
-                        let 说: Vec<&str> = engine::export::超分倍数表
-                            .iter()
-                            .map(|m| m.说明())
-                            .collect();
-                        let 浮层 = if dlss {
-                            T::说明_超分分辨率.to_owned()
-                        } else {
-                            format!("【当前不可用】{}", T::超分插帧_禁用于)
-                        };
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_超分分辨率行,
-                            &名,
-                            self.超分倍数,
-                            &说,
-                            &浮层,
-                            !dlss,
-                            &[],
-                        ) {
-                            self.超分倍数 = i;
-                            self.selftest
-                                .mark("超分分辨率", engine::export::超分倍数表[i].名称());
-                            self.存性能设置();
-                        }
-                    }
-                    {
-                        let dlss = engine::export::导出硬件表.get(self.导出硬件)
-                            == Some(&engine::export::导出硬件::DLSS);
-                        let 名: Vec<&str> = engine::export::插帧表
-                            .iter()
-                            .map(|m| m.名称())
-                            .collect();
-                        let 说: Vec<&str> = engine::export::插帧表
-                            .iter()
-                            .map(|m| m.说明())
-                            .collect();
-                        let 浮层 = if dlss {
-                            T::说明_插帧帧率.to_owned()
-                        } else {
-                            format!("【当前不可用】{}", T::超分插帧_禁用于)
-                        };
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_插帧帧率行,
-                            &名,
-                            self.插帧帧率,
-                            &说,
-                            &浮层,
-                            !dlss,
-                            &[],
-                        ) {
-                            self.插帧帧率 = i;
-                            self.selftest
-                                .mark("插帧帧率", engine::export::插帧表[i].名称());
-                            self.存性能设置();
-                        }
-                    }
-                    // ── AI 引擎状态行（帧生成/DLAA 引擎借用状态 + 缺失下载）──
-                    {
-                        let 帧生 = engine::dlss::帧生成引擎可用();
-                        let dlaa = engine::dlss::dlaa引擎可用();
-                        let 齐 = 帧生 && dlaa;
-                        let mut 触发下载 = false;
-                        ui.horizontal(|ui| {
-                            ui.add_space(26.0);
-                            ui.label(
-                                egui::RichText::new(T::参数_AI引擎行)
-                                    .color(crate::theme::弱文字色(ui))
-                                    .size(12.5),
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if let Some((_名, 已, 总)) = &self.dlss下载 {
-                                        ui.spinner();
-                                        if *总 > 0 {
-                                            crate::theme::下载进度条(ui, *已, *总);
-                                        } else {
-                                            ui.label("下载准备中…");
-                                        }
-                                    } else if !齐 {
-                                        if ui
-                                            .button(T::AI引擎_下载按钮)
-                                            .on_hover_text("从云端下载缺失的 AI 引擎")
-                                            .clicked()
-                                        {
-                                            触发下载 = true;
-                                        }
-                                    }
-                                    let 色 = if 齐 {
-                                        egui::Color32::from_rgb(80, 190, 110)
-                                    } else {
-                                        egui::Color32::from_rgb(230, 170, 70)
-                                    };
-                                    ui.colored_label(色, T::AI引擎_状态(帧生, dlaa))
-                                        .on_hover_text(T::AI引擎_提示(帧生, dlaa));
-                                },
-                            );
-                        });
-                        if 触发下载 {
-                            self.开始下载dlss缺失();
-                        }
-                    }
-                    if let Some(i) = crate::theme::属性开关(
-                        ui,
-                        "保留音频",
-                        &["开", "关"],
-                        if self.keep_audio { 0 } else { 1 },
-                        T::说明_音频,
-                        false,
-                    ) {
-                        self.keep_audio = i == 0;
-                    }
-                    self.存性能设置();
-                    // ── 音频处理方式（2026-10-15）：跟随剪切 / 完整导出 MP3 ──
-                    //    仅当「保留音频」开时可点；关则整行置灰 + 浮层解释。
-                    {
-                        let 卡因 = if self.keep_audio {
-                            None
-                        } else {
-                            Some(T::音频处理_禁用于_音频关)
-                        };
-                        // 禁用原因文本已清空（占位）——空就只显示行说明。
-                        let 浮层 = match 卡因.filter(|f| !f.is_empty()) {
-                            Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_音频处理),
-                            None => T::说明_音频处理.to_owned(),
-                        };
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_音频处理行,
-                            &T::参数_音频处理_选项,
-                            if self.音频完整导出 { 1 } else { 0 },
-                            &[],
-                            &浮层,
-                            卡因.is_some(),
-                            &[],
-                        ) {
-                            self.音频完整导出 = i == 1;
-                            self.selftest.mark(
-                                "音频处理方式",
-                                T::参数_音频处理_选项[i.min(1)],
-                            );
-                            self.存性能设置();
-                        }
-                    }
-                    // ── 导出格式（2026-10-15）：仅「完整导出」时生效 ──
-                    {
-                        let 卡因 = if !self.keep_audio {
-                            Some(T::音频处理_禁用于_音频关)
-                        } else if !self.音频完整导出 {
-                            Some(T::音频格式_禁用于_非完整导出)
-                        } else {
-                            None
-                        };
-                        let 名: Vec<&str> = engine::export::音频格式表
-                            .iter()
-                            .map(|f| f.名称)
-                            .collect();
-                        // 逐项说明字段已随文案简化移除（2026-10-17）；
-                        // 行级说明 `T::说明_音频格式` 暂为空占位——空就不接浮层。
-                        let 浮层 = match 卡因.filter(|f| !f.is_empty()) {
-                            Some(因) if !T::说明_音频格式.is_empty() => {
-                                format!("【当前不可用】{因}\n\n{}", T::说明_音频格式)
-                            }
-                            Some(因) => format!("【当前不可用】{因}"),
-                            None => T::说明_音频格式.to_owned(),
-                        };
-                        if let Some(i) = crate::theme::属性下拉(
-                            ui,
-                            T::参数_音频格式行,
-                            &名,
-                            self.音频导出格式.min(名.len().saturating_sub(1)),
-                            &[],
-                            &浮层,
-                            卡因.is_some(),
-                            &[],
-                        ) {
-                            self.音频导出格式 = i.min(名.len().saturating_sub(1));
-                            self.selftest
-                                .mark("音频导出格式", engine::export::音频格式表[self.音频导出格式].名称);
-                            self.存性能设置();
-                        }
-                    }
-                    // （原「CUDA 硬解」开关 2026-10-16 退役：硬解 = 「导出硬件」的
-                    //   CUDA 档的一部分，见 engine::export::导出硬件）
-                    // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
-                    crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
-
-                    // ── 导出按钮 ──
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        let 可用 = self.analysis.is_some() && !self.exporting;
-                        if ui
-                            .add_enabled(可用, egui::Button::new(T::参数_导出按钮))
-                            .on_hover_text(T::参数_导出按钮_提示)
-                            .clicked()
-                        {
-                            self.开始导出();
-                        }
-                        if self.exporting && ui.button(T::参数_取消导出).clicked() {
-                            self.export_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
-                        if self.exporting {
-                            ui.weak(T::阶段_导出准备);
-                        }
-                    });
-                    self.selftest.mark("属性面板导出组", "下拉 + 开关 + 导出按钮");
-                }
+                    // 注（2026-10-19）：本组（编码格式/硬件/效率/容器/音频/输出名/
+                    // CPU 分段 + 导出按钮）已整体搬到「导出」页 —— 编辑页只做剪辑。
 
     }
 
     // ── 固定的底部状态栏（不属于四个面板）───────────────
+    // ══════════════ 导出页设置（2026-10-19 从编辑页「参数」组 3 整块搬来）══════════════
+    /// 视频：编码格式 / 导出硬件 / 编码效率（DLSS 档还有超分、插帧、引擎状态）
+    fn 导出设置_视频(&mut self, ui: &mut egui::Ui) {
+        {
+            let 名: Vec<&str> = engine::export::编码格式表
+                .iter()
+                .map(|f| f.名称())
+                .collect();
+            let 说: Vec<&str> = engine::export::编码格式表
+                .iter()
+                .map(|f| f.说明())
+                .collect();
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_编码格式行,
+                &名,
+                self.编码格式,
+                &说,
+                T::说明_编码格式,
+                false,
+                &[],
+            ) {
+                self.编码格式 = i;
+                self.selftest
+                    .mark("编码格式下拉", engine::export::编码格式表[i].名称());
+                self.存性能设置();
+            }
+        }
+        {
+            // 显示名是**运行时**拼的（带本机 CPU/GPU 型号）
+            let 名: Vec<String> = engine::export::导出硬件表
+                .iter()
+                .map(|h| h.显示名())
+                .collect();
+            let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
+            let 说: Vec<&str> =
+                engine::export::导出硬件表.iter().map(|h| h.说明()).collect();
+            // DLSS 需要系统里有超分引擎（NVIDIA App）或已复制到收纳目录 ——
+            // 缺引擎就置灰（看得见、点不着、有说明）。
+            let 禁项: Vec<usize> = engine::export::导出硬件表
+                .iter()
+                .enumerate()
+                .filter(|(_, h)| !h.可用())
+                .map(|(i, _)| i)
+                .collect();
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                "导出硬件",
+                &名,
+                self.导出硬件,
+                &说,
+                T::说明_导出硬件,
+                false,
+                &禁项,
+            ) {
+                self.导出硬件 = i;
+                self.selftest
+                    .mark("导出硬件下拉", engine::export::导出硬件表[i].短名());
+                self.存性能设置();
+                // ★ 首次启用 DLSS：后台把 AI 超分引擎从 NVIDIA App 复制到
+                //   收纳目录（仅日志提示；导出时还会兜底检查一次）。
+                //   借用户自己的系统组件 —— 不随应用分发（用户定案）。
+                if engine::export::导出硬件表[i] == engine::export::导出硬件::DLSS
+                    && !engine::dlss::本地引擎().is_file()
+                {
+                    let sh = self.shared.clone();
+                    std::thread::spawn(move || match engine::dlss::确保引擎() {
+                        Ok(true) => engine::push_log(&sh, T::日志_超分引擎已复制),
+                        Ok(false) => {}
+                        Err(e) => {
+                            engine::push_log(&sh, format!("AI 超分引擎复制失败：{e}"))
+                        }
+                    });
+                }
+            }
+        }
+        // ── 编码效率选择（2026-10-16 用户设计）：两档都零损失 ──
+        //    取代原「保留原关键帧」「切点吸附关键帧」两个开关：
+        //    关键帧直通（吸附内建，失败自动转视觉无损）/ 视觉无损。
+        //
+        //    ⚠️ DLSS 档时**置灰**（答案：不允许关键帧直通）——超分/插帧
+        //    改动了画面，`-c copy` 物理上不可能；自动落为视觉无损语义，
+        //    显示值亦切成「视觉无损」。
+        {
+            let dlss = engine::export::导出硬件表.get(self.导出硬件)
+                == Some(&engine::export::导出硬件::DLSS);
+            let 名: Vec<&str> = engine::export::编码效率表
+                .iter()
+                .map(|m| m.名称())
+                .collect();
+            let 说: Vec<&str> = engine::export::编码效率表
+                .iter()
+                .map(|m| m.说明())
+                .collect();
+            let 浮层 = if dlss {
+                format!(
+                    "{}\n\n【当前不可用】DLSS 超分/插帧必须重新编码（无法关键帧直通）——已自动使用「视觉无损」",
+                    T::说明_编码效率
+                )
+            } else {
+                T::说明_编码效率.to_owned()
+            };
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_编码效率行,
+                &名,
+                if dlss { 1 } else { self.编码效率 },
+                &说,
+                &浮层,
+                dlss,
+                &[],
+            ) {
+                self.编码效率 = i;
+                self.selftest.mark(
+                    "编码效率选择",
+                    engine::export::编码效率表[i].名称(),
+                );
+                self.存性能设置();
+            }
+        }
+        // ── DLSS 链专属：超分分辨率 / 插帧帧率（2026-10-16）──
+        //    仅「导出硬件 = DLSS」时可用；其余档位置灰 + 浮层解释。
+        {
+            let dlss = engine::export::导出硬件表.get(self.导出硬件)
+                == Some(&engine::export::导出硬件::DLSS);
+            let 名: Vec<&str> = engine::export::超分倍数表
+                .iter()
+                .map(|m| m.名称())
+                .collect();
+            let 说: Vec<&str> = engine::export::超分倍数表
+                .iter()
+                .map(|m| m.说明())
+                .collect();
+            let 浮层 = if dlss {
+                T::说明_超分分辨率.to_owned()
+            } else {
+                format!("【当前不可用】{}", T::超分插帧_禁用于)
+            };
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_超分分辨率行,
+                &名,
+                self.超分倍数,
+                &说,
+                &浮层,
+                !dlss,
+                &[],
+            ) {
+                self.超分倍数 = i;
+                self.selftest
+                    .mark("超分分辨率", engine::export::超分倍数表[i].名称());
+                self.存性能设置();
+            }
+        }
+        {
+            let dlss = engine::export::导出硬件表.get(self.导出硬件)
+                == Some(&engine::export::导出硬件::DLSS);
+            let 名: Vec<&str> = engine::export::插帧表
+                .iter()
+                .map(|m| m.名称())
+                .collect();
+            let 说: Vec<&str> = engine::export::插帧表
+                .iter()
+                .map(|m| m.说明())
+                .collect();
+            let 浮层 = if dlss {
+                T::说明_插帧帧率.to_owned()
+            } else {
+                format!("【当前不可用】{}", T::超分插帧_禁用于)
+            };
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_插帧帧率行,
+                &名,
+                self.插帧帧率,
+                &说,
+                &浮层,
+                !dlss,
+                &[],
+            ) {
+                self.插帧帧率 = i;
+                self.selftest
+                    .mark("插帧帧率", engine::export::插帧表[i].名称());
+                self.存性能设置();
+            }
+        }
+        // ── AI 引擎状态行（帧生成/DLAA 引擎借用状态 + 缺失下载）──
+        {
+            let 帧生 = engine::dlss::帧生成引擎可用();
+            let dlaa = engine::dlss::dlaa引擎可用();
+            let 齐 = 帧生 && dlaa;
+            let mut 触发下载 = false;
+            ui.horizontal(|ui| {
+                ui.add_space(26.0);
+                ui.label(
+                    egui::RichText::new(T::参数_AI引擎行)
+                        .color(crate::theme::弱文字色(ui))
+                        .size(12.5),
+                );
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        if let Some((_名, 已, 总)) = &self.dlss下载 {
+                            ui.spinner();
+                            if *总 > 0 {
+                                crate::theme::下载进度条(ui, *已, *总);
+                            } else {
+                                ui.label("下载准备中…");
+                            }
+                        } else if !齐 {
+                            if ui
+                                .button(T::AI引擎_下载按钮)
+                                .on_hover_text("从云端下载缺失的 AI 引擎")
+                                .clicked()
+                            {
+                                触发下载 = true;
+                            }
+                        }
+                        let 色 = if 齐 {
+                            egui::Color32::from_rgb(80, 190, 110)
+                        } else {
+                            egui::Color32::from_rgb(230, 170, 70)
+                        };
+                        ui.colored_label(色, T::AI引擎_状态(帧生, dlaa))
+                            .on_hover_text(T::AI引擎_提示(帧生, dlaa));
+                    },
+                );
+            });
+            if 触发下载 {
+                self.开始下载dlss缺失();
+            }
+        }
+    }
+
+    /// 音频：保留音频 / 处理方式 / 导出格式
+    fn 导出设置_音频(&mut self, ui: &mut egui::Ui) {
+        if let Some(i) = crate::theme::属性开关(
+            ui,
+            "保留音频",
+            &["开", "关"],
+            if self.keep_audio { 0 } else { 1 },
+            T::说明_音频,
+            false,
+        ) {
+            self.keep_audio = i == 0;
+        }
+        self.存性能设置();
+        // ── 音频处理方式（2026-10-15）：跟随剪切 / 完整导出 MP3 ──
+        //    仅当「保留音频」开时可点；关则整行置灰 + 浮层解释。
+        {
+            let 卡因 = if self.keep_audio {
+                None
+            } else {
+                Some(T::音频处理_禁用于_音频关)
+            };
+            // 禁用原因文本已清空（占位）——空就只显示行说明。
+            let 浮层 = match 卡因.filter(|f| !f.is_empty()) {
+                Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_音频处理),
+                None => T::说明_音频处理.to_owned(),
+            };
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_音频处理行,
+                &T::参数_音频处理_选项,
+                if self.音频完整导出 { 1 } else { 0 },
+                &[],
+                &浮层,
+                卡因.is_some(),
+                &[],
+            ) {
+                self.音频完整导出 = i == 1;
+                self.selftest.mark(
+                    "音频处理方式",
+                    T::参数_音频处理_选项[i.min(1)],
+                );
+                self.存性能设置();
+            }
+        }
+        // ── 导出格式（2026-10-15）：仅「完整导出」时生效 ──
+        {
+            let 卡因 = if !self.keep_audio {
+                Some(T::音频处理_禁用于_音频关)
+            } else if !self.音频完整导出 {
+                Some(T::音频格式_禁用于_非完整导出)
+            } else {
+                None
+            };
+            let 名: Vec<&str> = engine::export::音频格式表
+                .iter()
+                .map(|f| f.名称)
+                .collect();
+            // 逐项说明字段已随文案简化移除（2026-10-17）；
+            // 行级说明 `T::说明_音频格式` 暂为空占位——空就不接浮层。
+            let 浮层 = match 卡因.filter(|f| !f.is_empty()) {
+                Some(因) if !T::说明_音频格式.is_empty() => {
+                    format!("【当前不可用】{因}\n\n{}", T::说明_音频格式)
+                }
+                Some(因) => format!("【当前不可用】{因}"),
+                None => T::说明_音频格式.to_owned(),
+            };
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_音频格式行,
+                &名,
+                self.音频导出格式.min(名.len().saturating_sub(1)),
+                &[],
+                &浮层,
+                卡因.is_some(),
+                &[],
+            ) {
+                self.音频导出格式 = i.min(名.len().saturating_sub(1));
+                self.selftest
+                    .mark("音频导出格式", engine::export::音频格式表[self.音频导出格式].名称);
+                self.存性能设置();
+            }
+        }
+    }
+
+    /// 多路复用器：容器格式
+    fn 导出设置_复用器(&mut self, ui: &mut egui::Ui) {
+        {
+            let 名: Vec<&str> =
+                engine::export::容器表.iter().map(|c| c.名称).collect();
+            let 说: Vec<&str> =
+                engine::export::容器表.iter().map(|c| c.说明).collect();
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                "容器格式",
+                &名,
+                self.container,
+                &说,
+                T::说明_容器,
+                false,
+                &[],
+            ) {
+                self.container = i;
+                // 容器换了扩展名要跟着改，否则 mp4 里塞 mkv
+                let 新扩展 = engine::export::容器表[i].扩展名;
+                let p = std::path::Path::new(&self.out_name);
+                let 干 = p.file_stem().map(|s| s.to_string_lossy().into_owned());
+                if let Some(干) = 干 {
+                    self.out_name = format!("{干}.{新扩展}");
+                }
+                self.存性能设置();
+            }
+        }
+    }
+
+    /// 常规：输出文件名 / CPU 分段
+    fn 导出设置_常规(&mut self, ui: &mut egui::Ui) {
+        // （原「CUDA 硬解」开关 2026-10-16 退役：硬解 = 「导出硬件」的
+        //   CUDA 档的一部分，见 engine::export::导出硬件）
+        // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
+        crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
+        // ── CPU 分段（2026-10-17 用户设计）：CPU 编码并行段数 1~4 ──
+        {
+            let 名: Vec<&str> = vec!["1", "2", "3", "4"];
+            if let Some(i) = crate::theme::属性下拉(
+                ui,
+                T::参数_CPU分段行,
+                &名,
+                self.导出分段,
+                &[],
+                T::说明_CPU分段,
+                false,
+                &[],
+            ) {
+                self.导出分段 = i;
+                self.selftest.mark("CPU 分段选择", 名[i]);
+                self.存性能设置();
+            }
+        }
+    }
+
+
     fn 状态栏内容(&mut self, ui: &mut egui::Ui) {
         ui.scope(|ui| {
             ui.horizontal(|ui| {
@@ -3522,7 +3519,13 @@ impl App {
                 // ⚠️ 用 seq（递增序号）判断，不能用 gray.len() —— 每帧长度都是 90000，
                 // 拿它当版本号会让纹理只在第一帧上传一次，预览永远不动。
                 if self.tex_ver != Some(f.seq) {
-                    let img = egui::ColorImage::from_gray([f.w, f.h], &f.gray);
+                    // 预览源现在是彩色（RGB24）；节目面板沿用灰度观感 → 自己折算
+                    let 灰: Vec<u8> = f
+                        .rgb
+                        .chunks_exact(3)
+                        .map(|c| ((c[0] as u16 + c[1] as u16 + c[2] as u16) / 3) as u8)
+                        .collect();
+                    let img = egui::ColorImage::from_gray([f.w, f.h], &灰);
                     self.tex =
                         Some(ui.ctx().load_texture("preview", img, egui::TextureOptions::NEAREST));
                     self.tex_ver = Some(f.seq);
@@ -4802,7 +4805,7 @@ impl App {
         }
         self.当前项目 = Some(名);
         self.新建窗 = false;
-        self.当前页 = 页面::编辑;
+        self.当前页 = 页面::工作;
         self.start_real(&源);
     }
 
@@ -4822,13 +4825,29 @@ impl App {
                     g.result = Some(a);
                     g.running = false;
                 }
+                // 源还在 → 把视频与预览器一起接上（否则导出预览取不到帧、
+                // 信息里的「来源」是空的）
+                if std::path::Path::new(&sv.源).exists() {
+                    self.video = Some(sv.源.clone());
+                    if let Some(ff) = engine::decode::resolve_ffmpeg("") {
+                        self.源信息 = Some(engine::decode::probe_source_video(&ff, &sv.源));
+                        self.previewer = Some(engine::preview::Previewer::new(
+                            ff,
+                            sv.源.clone(),
+                            if sv.帧率 > 0.0 { sv.帧率 } else { 30.0 },
+                        ));
+                    }
+                }
                 // 置空让主循环接管（顺带校准预览帧率、切预览源）
                 self.analysis = None;
                 self.跳过下次自动存 = true;
                 self.当前项目 = Some(sv.名.clone());
                 self.当前工作区 = sv.工作区.clone();
                 self.cur = 0;
-                self.当前页 = 页面::编辑;
+                // 调试：显式给了 `ZT_PAGE` 就尊重它（自动化截图要停在导出页看数据）
+                if std::env::var_os("ZT_PAGE").is_none() {
+                    self.当前页 = 页面::工作;
+                }
                 self.open_path = None;
                 engine::push_log(
                     &self.shared,
@@ -5137,11 +5156,15 @@ impl App {
         });
     }
 
-    /// 导出页（抄 PR 导出）：左「目标」/ 中「设置」/ 右「预览 + 信息」/ 底部固定决定条。
+    /// 导出页（PR 式）：左「目标」/ 中「设置」（折叠组）/ 右「预览 + 信息」/ 底部决定条。
+    ///
+    /// 设置项本身**不在这里写**：它们是 `导出设置_视频/_音频/_复用器/_常规` 四个方法
+    /// （2026-10-19 从编辑页「参数」组 3 整块搬来），这里只负责分组与摆位。
     fn 导出页(&mut self, ui: &mut egui::Ui) {
         let 弱 = ui.visuals().weak_text_color();
-        // 导出页底部「决定面板」：**可拖拽**（56 默认，44~140 可调）——
-        // 将来会放更多东西（进度条 / 预设 / 更多按钮），高度得能调。
+        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+
+        // ── 底部决定面板（可拖 44~140）：进度 + 导出/取消 ──
         egui::Panel::bottom("导出_底条")
             .resizable(true)
             .default_size(56.0)
@@ -5149,38 +5172,54 @@ impl App {
             .max_size(140.0)
             .show_separator_line(true)
             .show(ui, |ui| {
+                let (阶段, 进度) = {
+                    let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.stage.clone(), g.progress)
+                };
                 ui.horizontal_centered(|ui| {
-                    ui.label(
-                        egui::RichText::new("导出设置已从「编辑」页迁来（迁移中）")
-                            .size(12.0)
-                            .color(弱),
-                    );
+                    if self.exporting {
+                        ui.add(
+                            egui::ProgressBar::new(进度.clamp(0.0, 1.0))
+                                .desired_width(240.0)
+                                .show_percentage(),
+                        );
+                        ui.label(egui::RichText::new(阶段).size(12.0).color(弱));
+                    } else if let Some(报) = self.export_report.clone() {
+                        ui.label(egui::RichText::new(报).size(12.0).color(弱));
+                    } else {
+                        ui.label(
+                            egui::RichText::new("确认设置后点右边「导出」")
+                                .size(12.0)
+                                .color(弱),
+                        );
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
-                        // 统一 padding（用户定）：导出按钮不再固定 88×28（太长太扁）
                         ui.spacing_mut().button_padding = egui::vec2(20.0, 8.0);
-                        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+                        let 可用 = self.analysis.is_some() && !self.exporting;
+                        let 按 = egui::Button::new(
+                            egui::RichText::new("导出")
+                                .color(egui::Color32::WHITE)
+                                .size(13.0),
+                        )
+                        .fill(if 可用 { 蓝 } else { egui::Color32::from_gray(70) })
+                        .corner_radius(egui::CornerRadius::same(16));
                         if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new("导出")
-                                        .color(egui::Color32::WHITE)
-                                        .size(13.0),
-                                )
-                                .fill(蓝)
-                                .corner_radius(egui::CornerRadius::same(16)),
-                            )
+                            .add_enabled(可用, 按)
+                            .on_hover_text(T::参数_导出按钮_提示)
                             .clicked()
                         {
-                            // TODO(导出)：接现有导出链
+                            self.开始导出();
                         }
-                        ui.add_space(8.0);
-                        if ui.button("取消").clicked() {
-                            self.当前页 = 页面::编辑;
+                        if self.exporting && ui.button(T::参数_取消导出).clicked() {
+                            self.export_cancel
+                                .store(true, std::sync::atomic::Ordering::Relaxed);
                         }
                     });
                 });
             });
+
+        // ── 左：目标 ──
         egui::Panel::left("导出_目标")
             .exact_size(200.0)
             .resizable(false)
@@ -5188,46 +5227,294 @@ impl App {
                 ui.add_space(12.0);
                 ui.label(egui::RichText::new("目标").size(13.0).strong());
                 ui.add_space(8.0);
-                ui.label(egui::RichText::new("媒体文件").size(13.0));
+                // 媒体文件（当前唯一可用目标；选中用背景色）
+                let (行, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width(), 30.0),
+                    egui::Sense::hover(),
+                );
+                ui.painter()
+                    .rect_filled(行, 4.0, egui::Color32::from_rgb(0x2E, 0x2E, 0x2E));
+                ui.painter().text(
+                    egui::pos2(行.left() + 10.0, 行.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    "媒体文件",
+                    egui::FontId::proportional(13.0),
+                    ui.visuals().text_color(),
+                );
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("发布").size(12.0).color(弱));
                 ui.label(egui::RichText::new("云").size(12.0).color(弱));
                 ui.add_space(6.0);
-                ui.label(egui::RichText::new("（占位：发布 / 云正在计划）").size(11.0).color(弱));
+                ui.label(
+                    egui::RichText::new("（发布 / 云 计划中）")
+                        .size(11.0)
+                        .color(弱),
+                );
             });
+
+        // ── 中：设置（PR 式折叠组）──
         egui::Panel::left("导出_设置")
             .exact_size(380.0)
             .resizable(false)
             .show(ui, |ui| {
-                ui.add_space(12.0);
+                ui.add_space(10.0);
                 ui.label(egui::RichText::new("设置 · 媒体文件").size(13.0).strong());
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("（导出设置组迁移中：视频 / 音频 / 多路复用器 / 字幕 / 效果 / 元数据 / 常规）").size(11.0).color(弱));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // 常规：**最上面、不是折叠组**（用户定 2026-10-19：像 PR 那样）
+                        self.导出设置_常规(ui);
+                        ui.add_space(6.0);
+                        crate::theme::内部分隔线(ui);
+                        ui.add_space(4.0);
+                        self.导出设置组(ui, 0, "视频");
+                        self.导出设置组(ui, 1, "音频");
+                        self.导出设置组(ui, 2, "多路复用器");
+                    });
             });
+
+        // ── 右：预览 + 时间轴 + 信息 ──
         egui::CentralPanel::default_margins().show(ui, |ui| {
-            ui.add_space(12.0);
-            // 预览（删除后的彩色帧）
-            let 高 = (ui.available_height() * 0.55).max(160.0);
-            let (r, _) = ui.allocate_exact_size(
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("导出预览").size(13.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new("彩色帧 · 删除之后")
+                            .size(11.0)
+                            .color(弱),
+                    );
+                });
+            });
+            ui.add_space(6.0);
+
+            let (帧数, fps, 区间) = match self.analysis.as_ref() {
+                Some(a) => (
+                    a.frames,
+                    a.fps,
+                    engine::export::保留区间(&a.states, a.frames),
+                ),
+                None => (0, 30.0, Vec::new()),
+            };
+            let 保留: usize = 区间.iter().map(|(s, e)| e - s).sum();
+            let 秒 = |k: usize| k as f32 / fps.max(1.0);
+
+            // 预览画面（**彩色**：暗示导出的是正常视频）
+            let 高 = (ui.available_height() * 0.46).max(130.0);
+            let (rect, _) = ui.allocate_exact_size(
                 egui::vec2(ui.available_width(), 高),
                 egui::Sense::hover(),
             );
-            ui.painter()
-                .rect_filled(r, egui::CornerRadius::same(4), egui::Color32::from_black_alpha(90));
-            ui.painter().text(
-                r.center(),
-                egui::Align2::CENTER_CENTER,
-                "导出预览（删除后的彩色帧）",
-                egui::FontId::proportional(13.0),
-                egui::Color32::from_gray(120),
-            );
-            ui.add_space(10.0);
-            crate::theme::内部分隔线(ui);
+            let mut 有帧 = false;
+            if let Some(f) = self.live.clone() {
+                if self.tex_ver != Some(f.seq) {
+                    let img = egui::ColorImage::from_rgb([f.w, f.h], &f.rgb);
+                    self.tex = Some(ui.ctx().load_texture(
+                        "preview",
+                        img,
+                        egui::TextureOptions::NEAREST,
+                    ));
+                    self.tex_ver = Some(f.seq);
+                }
+                有帧 = true;
+            }
+            let p = ui.painter_at(rect);
+            if 有帧 {
+                if let Some(t) = &self.tex {
+                    let ar = 400.0 / 225.0;
+                    let w = rect.width().min(rect.height() * ar).max(1.0);
+                    let r = egui::Rect::from_center_size(rect.center(), egui::vec2(w, w / ar));
+                    p.image(
+                        t.id(),
+                        r,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+                }
+            } else {
+                p.rect_filled(rect, 4.0, egui::Color32::from_black_alpha(80));
+                p.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    if self.analysis.is_none() {
+                        "先打开一个项目"
+                    } else {
+                        "正在取帧…"
+                    },
+                    egui::FontId::proportional(12.0),
+                    弱,
+                );
+            }
+
+            // ── 时间轴（预览下方；拖动=跳帧，蓝条=保留区间）──
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("来源 / 输出").size(12.0).color(弱));
-            ui.label(egui::RichText::new("（信息面板照抄 PR：视频 / 音频 / 输出）").size(11.0).color(弱));
+            let (条, 条回) = ui.allocate_exact_size(
+                egui::vec2(ui.available_width(), 30.0),
+                egui::Sense::click_and_drag(),
+            );
+            if (条回.clicked() || 条回.dragged()) && 帧数 > 0 {
+                if let Some(pos) = 条回.interact_pointer_pos() {
+                    let t = ((pos.x - 条.left()) / 条.width().max(1.0)).clamp(0.0, 1.0);
+                    self.cur = ((t * 帧数 as f32) as usize).min(帧数 - 1);
+                }
+            }
+            let pp = ui.painter_at(条);
+            pp.rect_filled(条, 3.0, egui::Color32::from_rgb(0x12, 0x12, 0x12));
+            if 帧数 > 0 {
+                let x = |k: usize| 条.left() + 条.width() * (k as f32 / 帧数 as f32);
+                for (s, e) in &区间 {
+                    pp.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(x(*s), 条.top() + 4.0),
+                            egui::pos2(x(*e).max(x(*s) + 1.0), 条.bottom() - 4.0),
+                        ),
+                        1.0,
+                        蓝,
+                    );
+                }
+                let 头 = x(self.cur.min(帧数.saturating_sub(1)));
+                pp.line_segment(
+                    [
+                        egui::pos2(头, 条.top() + 1.0),
+                        egui::pos2(头, 条.bottom() - 1.0),
+                    ],
+                    egui::Stroke::new(1.5, egui::Color32::WHITE),
+                );
+            }
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("{:.2}s", 秒(self.cur)))
+                        .size(11.0)
+                        .color(弱),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{:.2}s", 秒(帧数)))
+                            .size(11.0)
+                            .color(弱),
+                    );
+                });
+            });
+
+            ui.add_space(8.0);
+            crate::theme::内部分隔线(ui);
+            ui.add_space(8.0);
+
+            // ── 信息（照 PR：来源 / 输出 两块）──
+            let 行 = |ui: &mut egui::Ui, 名: &str, 值: &str| {
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [80.0, 18.0],
+                        egui::Label::new(egui::RichText::new(名).size(12.0).color(弱)),
+                    );
+                    ui.label(egui::RichText::new(值).size(12.0));
+                });
+            };
+            let 源名 = self
+                .video
+                .as_deref()
+                .map(|v| {
+                    std::path::Path::new(v)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| v.to_string())
+                })
+                .unwrap_or_else(|| "—".to_string());
+            let 容器名 = engine::export::容器表
+                .get(self.container)
+                .map(|c| c.名称)
+                .unwrap_or("—");
+            let 格式名 = engine::export::编码格式表
+                .get(self.编码格式)
+                .map(|f| f.名称())
+                .unwrap_or("—");
+            let 硬件名 = engine::export::导出硬件表
+                .get(self.导出硬件)
+                .map(|h| h.短名())
+                .unwrap_or("—");
+
+            ui.label(egui::RichText::new("来源").size(12.0).strong());
+            ui.add_space(2.0);
+            行(ui, "文件", &源名);
+            let 视频行 = match self.源信息.as_ref() {
+                Some(v) => {
+                    let 编码 = v.编码.clone().unwrap_or_else(|| "—".into());
+                    let 尺寸 = if v.宽 > 0 && v.高 > 0 {
+                        format!("{}×{}", v.宽, v.高)
+                    } else {
+                        "—".into()
+                    };
+                    let 码率 = v
+                        .码率_kbps
+                        .map(|k| format!(" · {:.1} Mbps", k as f32 / 1000.0))
+                        .unwrap_or_default();
+                    format!("{编码} · {尺寸} · {:.2} fps{码率}", fps)
+                }
+                None => "—".to_string(),
+            };
+            行(ui, "视频", &视频行);
+            行(ui, "时长", &format!("{:.2}s（{帧数} 帧）", 秒(帧数)));
+            let 音频行 = if !self.keep_audio {
+                "不保留"
+            } else if self.音频完整导出 {
+                "完整导出 MP3"
+            } else {
+                "跟随剪切（原样复制）"
+            };
+            行(ui, "音频", 音频行);
+
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new("输出").size(12.0).strong());
+            ui.add_space(2.0);
+            行(ui, "文件", &self.out_name);
+            行(ui, "格式", &format!("{容器名} · {格式名} · {硬件名}"));
+            行(
+                ui,
+                "帧数",
+                &format!("{保留} 帧（删 {}）", 帧数.saturating_sub(保留)),
+            );
         });
     }
+
+
+    /// 导出页的一个设置组：折叠头 +（展开时）组内设置。
+    ///
+    /// 「重置」按钮只重置**本组**的项 —— 与编辑页原来的整组重置同语义。
+    fn 导出设置组(&mut self, ui: &mut egui::Ui, i: usize, 名: &str) {
+        let (切, 重) = crate::theme::属性组头(ui, 名, self.导出组展开[i]);
+        if 切 {
+            self.导出组展开[i] = !self.导出组展开[i];
+        }
+        if 重 {
+            match i {
+                0 => {
+                    self.编码格式 = 0;
+                    self.导出硬件 = 1;
+                    self.编码效率 = 0;
+                    self.超分倍数 = 0;
+                    self.插帧帧率 = 0;
+                }
+                1 => {
+                    self.keep_audio = true;
+                    self.音频完整导出 = false;
+                    self.音频导出格式 = 0;
+                }
+                _ => self.container = 0,
+            }
+            self.存性能设置();
+        }
+        if !self.导出组展开[i] {
+            return;
+        }
+        match i {
+            0 => self.导出设置_视频(ui),
+            1 => self.导出设置_音频(ui),
+            _ => self.导出设置_复用器(ui),
+        }
+        ui.add_space(6.0);
+    }
+
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
@@ -5293,7 +5580,15 @@ impl App {
                 self.导出页(ui);
                 return;
             }
-            页面::编辑 => {}
+            页面::工作 => {
+                // 工作页可以挂多个「区」，但**同一时刻只显示一个**（用户定 2026-10-19）。
+                // 切区 = 直接刷新（区不自带 UI 状态）；重数据全在 App 上（analysis /
+                // previewer / live / 纹理 / 存档）→ 切区不丢、也不重算。
+                // 将来加区：在这里画区标签条 + match 分发即可，别把数据塞进区里。
+                match self.当前区 {
+                    区::编辑 => {} // 编辑区 = 下面那套 4 面板
+                }
+            }
         }
         self.状态栏(ui);
 

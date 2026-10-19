@@ -354,10 +354,10 @@ fn run_grab(path: &str, frame: usize) -> eframe::Result<()> {
     let out = format!("grab_{}.png", frame);
     let file = std::fs::File::create(&out).expect("建文件失败");
     let mut enc = png::Encoder::new(std::io::BufWriter::new(file), pf.w as u32, pf.h as u32);
-    enc.set_color(png::ColorType::Grayscale);
+    enc.set_color(png::ColorType::Rgb);
     enc.set_depth(png::BitDepth::Eight);
     let mut w = enc.write_header().expect("写 PNG 头失败");
-    w.write_image_data(&pf.gray).expect("写 PNG 数据失败");
+    w.write_image_data(&pf.rgb).expect("写 PNG 数据失败");
 
     println!("帧 {} → {}  ({}×{}, 耗时 {:.0} ms)", frame, out, pf.w, pf.h, ms);
     Ok(())
