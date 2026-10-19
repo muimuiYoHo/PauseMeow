@@ -196,6 +196,8 @@ pub struct 新建窗态 {
     pub 动作: u8,
     /// 亚克力试过了（只试一次，成不成都不再试）
     pub 亚克力试过: bool,
+    /// 应用当前是不是深色（亚克力/遮罩要跟着变）
+    pub 深色: bool,
 }
 
 impl Default for 新建窗态 {
@@ -207,6 +209,7 @@ impl Default for 新建窗态 {
             要开: false,
             动作: 0,
             亚克力试过: false,
+            深色: true,
         }
     }
 }
@@ -4933,6 +4936,7 @@ impl App {
             g.错误.clear();
             g.动作 = 0;
             g.亚克力试过 = false;
+            g.深色 = self.dark;
             g.要开 = true;
         }
         self.新建窗 = true;
@@ -5000,7 +5004,15 @@ impl App {
             .with_inner_size([520.0, 300.0])
             .with_min_inner_size([420.0, 260.0])
             .with_resizable(false)
-            // 透明：让 DWM 的亚克力透上来（内容区不铺底色）
+            // 标题栏的 X **去掉**（用户 2026-10-19：关闭控件点了没用）——
+            // 那个 viewport 被系统关掉后，主界面下一帧又 `show_viewport_deferred`
+            // 把它重建出来；而窗口关掉后回调不再执行，`close_requested` 也读不到。
+            // 干脆不给 X：关窗走「取消」按钮（`动作 = 2`，这条路一定通）。
+            .with_close_button(false)
+            .with_minimize_button(true)
+            // 任务栏**留一个图标**（用户 2026-10-19）：独立窗口最小化后要靠它找回
+            .with_taskbar(true)
+            // 透明：让 DWM 的亚克力透上来（内容区用半透明遮罩）
             .with_transparent(true);
         if let Some(ic) = crate::load_icon() {
             构 = 构.with_icon(std::sync::Arc::new(ic));
@@ -5017,7 +5029,7 @@ impl App {
                 if !g.亚克力试过 {
                     g.亚克力试过 = true;
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
-                        match crate::acrylic::设亚克力(T::新建_标题) {
+                        match crate::acrylic::设亚克力(T::新建_标题, g.深色) {
                             Ok(()) => eprintln!("[亚克力] 已开启（Win11 backdrop=Acrylic）"),
                             Err(e) => eprintln!("[亚克力] 没开成：{e}"),
                         }
@@ -5038,9 +5050,17 @@ impl App {
                     }
                 }
 
-                // ⚠️ 不铺底色（Frame::NONE 没有 fill）—— 亚克力才透得上来
+                // 半透明遮罩：亚克力透上来（alpha < 255），但文字仍然读得清。
+                // 深色模式 → 深色玻璃；浅色模式 → 浅色玻璃（用户：亚克力要跟颜色模式）
+                let 遮罩 = if g.深色 {
+                    egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+                };
+                ui.spacing_mut().interact_size.y = 44.0; // 输入框高 ×2（默认 ~22）
                 egui::Frame::NONE
                     .inner_margin(egui::Margin::same(18))
+                    .fill(遮罩)
                     .show(ui, |ui| {
                         let 弱 = ui.visuals().weak_text_color();
                         ui.label(
@@ -5048,10 +5068,11 @@ impl App {
                                 .size(12.0)
                                 .color(弱),
                         );
-                        ui.add(
+                        ui.add_sized(
+                            [ui.available_width(), 44.0],
                             egui::TextEdit::singleline(&mut g.名称)
                                 .hint_text(T::新建_项目名提示)
-                                .desired_width(f32::INFINITY),
+                                .vertical_align(egui::Align::Center),
                         );
                         ui.add_space(12.0);
                         ui.label(
@@ -5059,10 +5080,11 @@ impl App {
                                 .size(12.0)
                                 .color(弱),
                         );
-                        ui.add(
+                        ui.add_sized(
+                            [ui.available_width(), 44.0],
                             egui::TextEdit::singleline(&mut g.源)
                                 .hint_text(T::新建_源提示)
-                                .desired_width(f32::INFINITY),
+                                .vertical_align(egui::Align::Center),
                         );
                         if !g.错误.is_empty() {
                             ui.add_space(8.0);

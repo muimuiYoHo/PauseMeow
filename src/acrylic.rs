@@ -24,7 +24,7 @@
 ///
 /// 失败不致命：调用方保留纯色背景即可。
 #[cfg(windows)]
-pub fn 设亚克力(标题: &str) -> Result<(), String> {
+pub fn 设亚克力(标题: &str, 深色: bool) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
@@ -77,6 +77,8 @@ pub fn 设亚克力(标题: &str) -> Result<(), String> {
     // DWMWA_WINDOW_CORNER_PREFERENCE = 33；DWMWCP_ROUND = 2
     const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
     const DWMWCP_ROUND: i32 = 2;
+    // DWMWA_USE_IMMERSIVE_DARK_MODE = 20（标题栏跟随应用的深浅色）
+    const DWMWA_USE_IMMERSIVE_DARK_MODE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(20);
 
     let 值 = DWMSBT_TRANSIENTWINDOW;
     unsafe {
@@ -88,6 +90,17 @@ pub fn 设亚克力(标题: &str) -> Result<(), String> {
         )
     }
     .map_err(|e| format!("DwmSetWindowAttribute(backdrop) 失败：{e}"))?;
+
+    // 标题栏深浅色跟随应用主题（用户 2026-10-19：亚克力要跟颜色模式走）
+    let 深: i32 = if 深色 { 1 } else { 0 };
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            &深 as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
 
     // 圆角（Win11 默认就有，这里显式要一下；老系统失败也不管）
     let 圆 = DWMWCP_ROUND;
@@ -107,6 +120,6 @@ pub fn 设亚克力(标题: &str) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-pub fn 设亚克力(_标题: &str) -> Result<(), String> {
+pub fn 设亚克力(_标题: &str, _深色: bool) -> Result<(), String> {
     Err("只有 Windows 有亚克力".into())
 }
