@@ -4908,7 +4908,16 @@ impl App {
         egui::Window::new("新建项目")
             .collapsible(false)
             .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -30.0))
+            // ⚠️ **不用 `anchor`**：它会把窗口钉死在锚点上、拖不动（用户要能拖）。
+            //    改成 `default_pos` —— 只在第一次显示时用（居中偏上），之后
+            //    记住用户拖到哪儿。
+                        .default_pos({
+                // egui 0.36 没有 `screen_rect()`，用 viewport 的内框（跟"首帧居中"同源）
+                let 区 = ctx.input(|i| i.viewport().inner_rect);
+                区.map(|r| r.center())
+                    .unwrap_or(egui::pos2(620.0, 380.0))
+                    - egui::vec2(240.0, 150.0)
+            })
             // 用户定 2026-10-19：窗口底色 **#1A1A1A**（比面板深一档，浮起来）。
             // ⚠️ egui 的子窗口画在**同一张画布**上，没有 `backdrop-filter` 那种
             //    "背景模糊"：半透明会**直接透出下面的 UI**（清晰、不模糊），很脏。
@@ -4923,11 +4932,12 @@ impl App {
                         egui::Color32::from_rgb(0x33, 0x33, 0x33),
                     ))
                     .corner_radius(egui::CornerRadius::same(6))
+                    // 阴影轻一点（用户 2026-10-19：太重了）—— 小偏移、低透明
                     .shadow(egui::epaint::Shadow {
-                        offset: [0, 10],
-                        blur: 28,
+                        offset: [0, 4],
+                        blur: 12,
                         spread: 0,
-                        color: egui::Color32::from_black_alpha(170),
+                        color: egui::Color32::from_black_alpha(80),
                     }),
             )
             .open(&mut 开)
