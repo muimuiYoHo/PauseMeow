@@ -205,6 +205,10 @@ pub struct App {
     /// 用户定 2026-10-19：那两个圆是**拖拽把手**，同时也是滚动条的一部分。
     视起: usize,
     视止: usize,
+    /// 应用图标纹理（导航栏 logo 用，懒加载一次）
+    应用图标: Option<egui::TextureHandle>,
+    /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
+    图标已试: bool,
     /// 信息面板高度（用户拖过就按用户的；`Panel` 的 resizable 自己记不住）
     信息面板高: f32,
     /// 导出页时间轴正在拖谁：0 = 没拖，1 = 入点，2 = 出点，3 = 播放头。
@@ -545,6 +549,8 @@ impl App {
             导出缩放: 0,
             视起: 0,
             视止: 0,
+            应用图标: None,
+            图标已试: false,
             信息面板高: 96.0,
             导出拖拽: 0,
             当前工作区: String::new(),
@@ -4803,15 +4809,47 @@ impl App {
                     ui.add_space(10.0);
                     let (r, _) =
                         ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
-                    ui.painter()
-                        .rect_filled(r, egui::CornerRadius::same(5), 蓝);
-                    ui.painter().text(
-                        r.center(),
-                        egui::Align2::CENTER_CENTER,
-                        "喵",
-                        egui::FontId::proportional(15.0),
-                        egui::Color32::WHITE,
-                    );
+                    // logo = **应用图标**（用户定 2026-10-19）；纹理只解一次
+                    // （⚠️ 不能每帧 decode：512×512 PNG + 重新上传纹理非常贵）
+                    if self.应用图标.is_none() && !self.图标已试 {
+                        self.图标已试 = true;
+                        if let Some(ic) = crate::load_icon() {
+                        let img = egui::ColorImage::from_rgba_unmultiplied(
+                            [ic.width as usize, ic.height as usize],
+                            &ic.rgba,
+                        );
+                            self.应用图标 = Some(ui.ctx().load_texture(
+                                "应用图标",
+                                img,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                        }
+                    }
+                    match &self.应用图标 {
+                        Some(t) => {
+                            ui.painter().image(
+                                t.id(),
+                                r,
+                                egui::Rect::from_min_max(
+                                    egui::pos2(0.0, 0.0),
+                                    egui::pos2(1.0, 1.0),
+                                ),
+                                egui::Color32::WHITE,
+                            );
+                        }
+                        None => {
+                            // 兜底：图标解不出来就还是蓝方块
+                            ui.painter()
+                                .rect_filled(r, egui::CornerRadius::same(5), 蓝);
+                            ui.painter().text(
+                                r.center(),
+                                egui::Align2::CENTER_CENTER,
+                                "喵",
+                                egui::FontId::proportional(15.0),
+                                egui::Color32::WHITE,
+                            );
+                        }
+                    }
                     if self.当前页 == 页面::开始 {
                         return;
                     }
@@ -5673,8 +5711,8 @@ impl App {
                 .unwrap_or(16.0 / 9.0);
             if 有帧 {
                 if let Some(t) = &self.tex {
-                    // ×0.86：用户要"预览帧小一点、左右留白大一点"
-                    let w = (rect.width().min(rect.height() * ar) * 0.86).max(1.0);
+                    // ×0.93：左右留白**减少一半**（用户 2026-10-19 二次调）
+                    let w = (rect.width().min(rect.height() * ar) * 0.93).max(1.0);
                     let r = egui::Rect::from_center_size(rect.center(), egui::vec2(w, w / ar));
                     图区 = r;
                     p.image(
@@ -6058,11 +6096,14 @@ impl App {
                     },
                 );
 
-                // 中栏：播放控制（在栏内居中 —— 这才是真居中）
+                // 中栏：播放控制 —— 栏内**水平+垂直都居中**
+                // （用 left_to_right(Align::Center) 保证和左右两栏同一条垂直基线）
                 ui.allocate_ui_with_layout(
                     egui::vec2(栏, 30.0),
-                    egui::Layout::top_down(egui::Align::Center),
+                    egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
+                        // 5 个按钮 × 26 + 4 个缝 × 2 = 138
+                        ui.add_space(((栏 - 138.0) * 0.5).max(2.0));
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             if 钮(ui, "[", "当前帧设为入点") {

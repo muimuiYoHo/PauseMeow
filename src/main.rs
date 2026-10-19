@@ -243,6 +243,10 @@ fn main() -> eframe::Result<()> {
         "zanting-miao",
         opts,
         Box::new(move |cc| {
+            // 通知户口 + 应用图标 PNG 落到「依赖/图标/」——**应用初始化就做**
+            // （用户定 2026-10-19：别等第一次通知才释放；通知图标已确认必须走
+            //   图片文件路径，指 exe 是不认的）
+            crate::notify::确保注册();
             // 字体：系统字体优先，内嵌子集兜底（见 theme.rs）
             theme::安装字体(&cc.egui_ctx);
             // 默认深色（Premiere Pro 配色）；`ZT_THEME=light` 起浅色
@@ -1289,7 +1293,7 @@ fn run_ffget_mui() -> eframe::Result<()> {
 ///
 /// 这里是**窗口/任务栏图标**（运行时生效）。`.exe` 文件本身的图标要等 P3 打包时
 /// 用 `assets/icon.ico`（6 个尺寸）走资源编译。
-fn load_icon() -> Option<egui::IconData> {
+pub(crate) fn load_icon() -> Option<egui::IconData> {
     use png::ColorType;
     let bytes: &[u8] = include_bytes!("../assets/icon.png");
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
