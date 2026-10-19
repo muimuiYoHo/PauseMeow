@@ -5064,13 +5064,13 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(20, 0)),
             )
             .show(ui, |ui| {
-            ui.add_space(72.0);
+            ui.add_space(108.0);
             ui.vertical_centered(|ui| {
-                // 用户定（2026-10-19 晚）：欢迎语**面积大一点** —— 字号 24 → 34，
-                // 上下留白同步拉开（整块更压得住场）
-                ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(34.0).color(强));
+                // 用户定（2026-10-19 晚）：**欢迎语这一带上下要高一点**（不是字号变大）
+                // —— 字号保持 24，靠上下留白把这一块撑高
+                ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(24.0).color(强));
             });
-            ui.add_space(64.0);
+            ui.add_space(96.0);
             ui.horizontal(|ui| {
                 // 用户定：最近使用项**文本大一点** 15 → 19
                 ui.label(egui::RichText::new("最近使用项").size(19.0).strong());
