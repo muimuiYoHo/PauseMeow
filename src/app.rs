@@ -4610,13 +4610,25 @@ impl App {
     /// 开始页**只显示 logo**（PR 首页没有那条导入/编辑/导出）。
     fn 页面导航(&mut self, ui: &mut egui::Ui) {
         let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+        // 开始页：导航条整条铺 #323232（用户 2026-10-19 定），**并且用背景色隐掉分割线**
+        //（开始页要和下面的内容区区分开，但不能靠一条线）
+        let 开始页 = self.当前页 == 页面::开始;
         // 页面导航：**固定高度不可拖**（40px 导航条，拖高度没有意义；
         // 它就是 PR 顶部那条 logo + 导入/编辑/导出，不是可调整的面板）
         egui::Panel::top("页面导航")
             .exact_size(40.0)
             .resizable(false)
-            .show_separator_line(false)
+            .show_separator_line(!开始页)
             .show(ui, |ui| {
+                if 开始页 {
+                    ui.painter().rect_filled(
+                        ui.max_rect(),
+                        0.0,
+                        egui::Color32::from_rgb(0x32, 0x32, 0x32),
+                    );
+                }
+                // 导航按钮：统一 padding（2026-10-19 用户定：别用固定尺寸，太长太扁）
+                ui.spacing_mut().button_padding = egui::vec2(12.0, 7.0);
                 ui.horizontal_centered(|ui| {
                     ui.add_space(10.0);
                     let (r, _) =
@@ -4643,7 +4655,7 @@ impl App {
                         let 按 = ui.add(
                             egui::Button::new(t)
                                 .frame(false)
-                                .min_size(egui::vec2(56.0, 24.0)),
+                                .min_size(egui::vec2(56.0, 0.0)),
                         );
                         if 按.clicked() {
                             self.当前页 = p;
@@ -4673,17 +4685,19 @@ impl App {
             .resizable(false)
             .show(ui, |ui| {
                 ui.add_space(18.0);
-                let 宽 = (ui.available_width() - 20.0).max(80.0);
+                // 统一 padding：按钮高度由 字高+2×9 决定（≈34），不再用固定 30 撑成扁条
+                ui.spacing_mut().button_padding = egui::vec2(14.0, 9.0);
+                let 宽 = ui.available_width().max(80.0);
                 if ui
-                    .add(
+                    .add_sized(
+                        [宽, 34.0],
                         egui::Button::new(
                             egui::RichText::new("新建项目")
                                 .color(egui::Color32::WHITE)
                                 .size(13.0),
                         )
                         .fill(蓝)
-                        .corner_radius(egui::CornerRadius::same(15))
-                        .min_size(egui::vec2(宽, 30.0)),
+                        .corner_radius(egui::CornerRadius::same(17)),
                     )
                     .clicked()
                 {
@@ -4691,10 +4705,10 @@ impl App {
                 }
                 ui.add_space(6.0);
                 if ui
-                    .add(
+                    .add_sized(
+                        [宽, 34.0],
                         egui::Button::new(egui::RichText::new("打开项目").size(13.0))
-                            .frame(false)
-                            .min_size(egui::vec2(宽, 26.0)),
+                            .frame(false),
                     )
                     .clicked()
                 {
@@ -4706,10 +4720,10 @@ impl App {
                 // 主页（= 未归属任何工作区的存档）
                 let 在主页 = self.当前工作区.is_empty();
                 if ui
-                    .add(
+                    .add_sized(
+                        [ui.available_width(), 34.0],
                         egui::Button::new(egui::RichText::new("主页").size(13.0))
-                            .frame(在主页)
-                            .min_size(egui::vec2(ui.available_width(), 26.0)),
+                            .frame(在主页),
                     )
                     .clicked()
                 {
@@ -4745,7 +4759,8 @@ impl App {
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
                     ui.add_space(10.0);
                     if ui
-                        .add(
+                        .add_sized(
+                            [ui.available_width(), 30.0],
                             egui::Button::new(egui::RichText::new("新建工作区").size(12.0))
                                 .frame(false),
                         )
@@ -4845,6 +4860,8 @@ impl App {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(12.0);
+                        // 统一 padding（用户定）：导出按钮不再固定 88×28（太长太扁）
+                        ui.spacing_mut().button_padding = egui::vec2(20.0, 8.0);
                         let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
                         if ui
                             .add(
@@ -4854,8 +4871,7 @@ impl App {
                                         .size(13.0),
                                 )
                                 .fill(蓝)
-                                .corner_radius(egui::CornerRadius::same(14))
-                                .min_size(egui::vec2(88.0, 28.0)),
+                                .corner_radius(egui::CornerRadius::same(16)),
                             )
                             .clicked()
                         {
