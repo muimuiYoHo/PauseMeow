@@ -21,7 +21,16 @@ wide = { version = "0.7", default-features = false, features = ["std"] }
 rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
 # 系统通知（Windows toast，见 src/notify.rs）：windows-rs 本就在树里（rodio→cpal），
 # 只增量开通知相关特征 —— 实测体积 ≈ 0（2026-10-18 评估：14,854,656→14,845,440）。
-windows = { version = "0.62.2", features = ["UI_Notifications", "Data_Xml_Dom", "Foundation", "Win32_UI_Shell", "Win32_System_Registry"] }
+windows = { version = "0.62.2", features = [
+    "UI_Notifications",
+    "Data_Xml_Dom",
+    "Foundation",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+    # 新建项目窗的原生亚克力（2026-10-19）：DWM 背景材质 + 找本进程窗口
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.release]
 opt-level = 3

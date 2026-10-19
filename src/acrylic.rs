@@ -1,0 +1,112 @@
+//! 原生窗口效果（2026-10-19）：给「新建项目」子窗口开**系统亚克力**。
+//!
+//! # 为什么必须开独立窗口
+//!
+//! egui 的 `Window` 只是画在主画布上的一块区域（没有 HWND），而亚克力是
+//! DWM 对**窗口**做的合成效果 —— 所以只能走 `show_viewport_deferred`
+//! （真·第二个系统窗口），再对它调 DWM。
+//!
+//! # 支持的版本
+//!
+//! * **Win11 22H2+**：`DWMWA_SYSTEMBACKDROP_TYPE = 38`，值 `3` = Acrylic
+//!   （`DWMSBT_TRANSIENTWINDOW`）。
+//! * 更老的系统：这里直接返回 Err，调用方回退成纯色背景（不闪不黑）。
+//!
+//! # 怎么找到那个窗口
+//!
+//! egui 不把 HWND 交出来，所以用 `EnumWindows` 扫一遍：**同进程 + 标题相等**
+//! 的那个顶层窗口就是它。标题来自 `ui_text`（窗口标题必须唯一）。
+//!
+//! ⚠️ 亚克力模糊的是**该窗口 z 序之下的内容** —— 也就是主窗口画面。
+//! 所以下面的 UI 要留透明（不铺底色），否则糊不糊都看不见。
+
+/// 给标题为 `标题` 的本进程顶层窗口开亚克力。
+///
+/// 失败不致命：调用方保留纯色背景即可。
+#[cfg(windows)]
+pub fn 设亚克力(标题: &str) -> Result<(), String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{HWND, LPARAM};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindowTextW, GetWindowThreadProcessId,
+    };
+
+    struct 找窗 {
+        pid: u32,
+        标题: Vec<u16>,
+        /// 回调里置位；用静态是因为 `EnumWindows` 只给 `LPARAM`
+        找到: Option<HWND>,
+    }
+
+    unsafe extern "system" fn 回调(hwnd: HWND, l: LPARAM) -> BOOL {
+        // SAFETY: 调用方保证 l 指向一个活着的 `找窗`
+        let s = unsafe { &mut *(l.0 as *mut 找窗) };
+        let mut 进程 = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut 进程));
+        }
+        if 进程 != s.pid {
+            return BOOL(1); // 继续找
+        }
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if n > 0 && buf[..n as usize] == s.标题[..] {
+            s.找到 = Some(hwnd);
+            return BOOL(0); // 找到就停
+        }
+        BOOL(1)
+    }
+
+    let mut 状 = 找窗 {
+        pid: std::process::id(),
+        标题: 标题.encode_utf16().collect(),
+        找到: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(回调), LPARAM(&mut 状 as *mut _ as isize));
+    }
+    let hwnd = 状
+        .找到
+        .ok_or_else(|| format!("没找到标题为「{标题}」的本进程窗口（窗口还没建出来？）"))?;
+
+    // DWMWA_SYSTEMBACKDROP_TYPE = 38；DWMSBT_TRANSIENTWINDOW = 3（Acrylic）
+    const DWMWA_SYSTEMBACKDROP_TYPE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(38);
+    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+    // DWMWA_WINDOW_CORNER_PREFERENCE = 33；DWMWCP_ROUND = 2
+    const DWMWA_WINDOW_CORNER_PREFERENCE: DWMWINDOWATTRIBUTE = DWMWINDOWATTRIBUTE(33);
+    const DWMWCP_ROUND: i32 = 2;
+
+    let 值 = DWMSBT_TRANSIENTWINDOW;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            &值 as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        )
+    }
+    .map_err(|e| format!("DwmSetWindowAttribute(backdrop) 失败：{e}"))?;
+
+    // 圆角（Win11 默认就有，这里显式要一下；老系统失败也不管）
+    let 圆 = DWMWCP_ROUND;
+    let _ = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            &圆 as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        )
+    };
+
+    // 记一笔"成过" —— 之后不再重试（窗口重建才重来）
+    static 已设: AtomicBool = AtomicBool::new(false);
+    已设.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn 设亚克力(_标题: &str) -> Result<(), String> {
+    Err("只有 Windows 有亚克力".into())
+}

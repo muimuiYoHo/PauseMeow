@@ -181,6 +181,36 @@ impl 页面 {
     pub const 全部: [页面; 3] = [页面::开始, 页面::工作, 页面::导出];
 }
 
+/// 「新建项目」**原生窗口**的共享状态（2026-10-19）。
+///
+/// ⚠️ `show_viewport_deferred` 的回调是 `Fn + Send + Sync + 'static`，
+/// **借不到 `&mut App`** —— 窗口和主界面之间只能靠这块内存通信：
+/// 窗口写 `动作`，主界面每帧读并执行。
+pub struct 新建窗态 {
+    pub 名称: String,
+    pub 源: String,
+    pub 错误: String,
+    /// 窗口该不该存在（false → 主界面不再 show，窗口自动关）
+    pub 要开: bool,
+    /// 窗口发起的动作：0 无 / 1 创建 / 2 取消
+    pub 动作: u8,
+    /// 亚克力试过了（只试一次，成不成都不再试）
+    pub 亚克力试过: bool,
+}
+
+impl Default for 新建窗态 {
+    fn default() -> Self {
+        Self {
+            名称: String::new(),
+            源: String::new(),
+            错误: String::new(),
+            要开: false,
+            动作: 0,
+            亚克力试过: false,
+        }
+    }
+}
+
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 当前页面（路由）
@@ -225,11 +255,12 @@ pub struct App {
     /// 「新建项目」子窗口是否打开（用户定：**不走系统文件对话框**）
     新建窗: bool,
     /// 子窗口里的项目名（= 存档文件名）
-    新建名称: String,
+    新建态: std::sync::Arc<std::sync::Mutex<新建窗态>>,
+
     /// 子窗口里的源视频路径（可手输，也可把视频拖进窗口）
-    新建源: String,
+
     /// 子窗口的校验提示（红字）
-    新建错误: String,
+
     /// 用 Arc 包住：57327 帧的分析结果约 520 KB，若每帧深拷贝会白烧几百 MB/s
     analysis: Option<Arc<Analysis>>,
     timeline: TimelineState,
@@ -557,11 +588,9 @@ impl App {
             存档列表: crate::save::读索引(),
             当前项目: None,
             跳过下次自动存: false,
-            // `ZT_NEW=1`：启动即弹出「新建项目」子窗口（自动化截图/自检用）
-            新建窗: std::env::var_os("ZT_NEW").is_some(),
-            新建名称: String::new(),
-            新建源: String::new(),
-            新建错误: String::new(),
+            // `ZT_NEW=1` 的启动即弹窗在 `App::new` 末尾处理（走 `新建项目()`）
+            新建窗: false,
+            新建态: std::sync::Arc::new(std::sync::Mutex::new(新建窗态::default())),
             analysis: None,
             timeline: TimelineState::default(),
             selftest: SelfTest::new(),
@@ -689,6 +718,10 @@ impl App {
         // ── 恢复持久化的性能设置（2026-10-15）──
         // 顺序在最后：清缓存/迁移旧位文件等启动动作都在各字段就绪之后。
         app.恢复性能设置();
+        // `ZT_NEW=1`：启动即开「新建项目」原生窗口（自动化截图/自检用）
+        if std::env::var_os("ZT_NEW").is_some() {
+            app.新建项目();
+        }
         app
     }
 
@@ -4312,9 +4345,12 @@ impl App {
             let p = p.clone();
             if self.新建窗 {
                 // 新建项目窗口开着 → 拖进来的视频当源（不直接开分析）
-                self.新建源 = p;
-                if self.新建名称.trim().is_empty() {
-                    self.新建名称 = 文件名主干(&self.新建源);
+                {
+                    let mut g = self.新建态.lock().unwrap_or_else(|e| e.into_inner());
+                    g.源 = p;
+                    if g.名称.trim().is_empty() {
+                        g.名称 = 文件名主干(&g.源);
+                    }
                 }
                 self.selftest.mark("文件拖放", "已填入新建项目");
                 return;
@@ -4885,160 +4921,191 @@ impl App {
 
     // ══════════════ 存档（2026-10-19）══════════════
 
-    /// 「新建项目」= **开子窗口让用户填名字与源视频**（用户定 2026-10-19：
-    /// 不走系统文件对话框）。项目名就是存档文件名。
+    /// 「新建项目」= 开一个**原生窗口**让用户填名字与源视频（2026-10-19：
+    /// 用户定不走系统文件对话框；又改成原生窗口以便上系统亚克力）。
+    ///
+    /// 项目名就是存档文件名。
     fn 新建项目(&mut self) {
+        {
+            let mut g = self.新建态.lock().unwrap_or_else(|e| e.into_inner());
+            g.名称.clear();
+            g.源.clear();
+            g.错误.clear();
+            g.动作 = 0;
+            g.亚克力试过 = false;
+            g.要开 = true;
+        }
         self.新建窗 = true;
-        self.新建名称.clear();
-        self.新建源.clear();
-        self.新建错误.clear();
     }
 
-    /// 新建项目子窗口（模态居中）。拖视频进窗口 = 自动填源路径。
+    /// 新建项目窗（**原生系统窗口** + Win11 亚克力）。
+    ///
+    /// 为什么要原生窗口：亚克力是 DWM 对**窗口**做的合成，egui 的应用内
+    /// `Window` 只是主画布上的一块区域（没有 HWND），够不着。
+    ///
+    /// ⚠️ `show_viewport_deferred` 的回调是 `Fn + Send + Sync + 'static`，
+    /// **借不到 `&mut App`** —— 所以窗口与主界面只能靠 [`新建窗态`] 通信：
+    /// 窗口写 `动作`，这里每帧读出来执行。
     fn 新建项目窗(&mut self, ctx: &egui::Context) {
+        let 态 = self.新建态.clone();
+
+        // ── 主界面侧：先处理窗口发来的动作 ──
+        {
+            let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+            if !g.要开 {
+                self.新建窗 = false;
+                return;
+            }
+            match g.动作 {
+                2 => {
+                    // 取消
+                    g.动作 = 0;
+                    g.要开 = false;
+                    self.新建窗 = false;
+                    return;
+                }
+                1 => {
+                    // 创建
+                    g.动作 = 0;
+                    let 源 = g.源.trim().to_string();
+                    let mut 名 = g.名称.trim().to_string();
+                    if 源.is_empty() {
+                        g.错误 = T::新建_错_无源.into();
+                        return;
+                    }
+                    if !std::path::Path::new(&源).exists() {
+                        g.错误 = T::新建_错_找不到(&源);
+                        return;
+                    }
+                    if 名.is_empty() {
+                        名 = 文件名主干(&源);
+                    }
+                    g.要开 = false;
+                    self.当前项目 = Some(名);
+                    self.新建窗 = false;
+                    self.当前页 = 页面::工作;
+                    self.start_real(&源);
+                    return;
+                }
+                _ => {}
+            }
+        }
         if !self.新建窗 {
             return;
         }
-        let mut 名称 = self.新建名称.clone();
-        let mut 源 = self.新建源.clone();
-        let mut 错误 = self.新建错误.clone();
-        let mut 开 = true;
-        let mut 创建 = false;
-        let mut 取消 = false;
-        // 标题栏高度 = `TextStyle::Heading` 的行高（egui 的 window.rs 里，
-        // 标题栏按钮按 `row_height(Heading)` 分配）—— 用户要"砍半"，
-        // 就把 Heading 调小；**只影响这次绘制**，show 完立刻还原。
-        let 原标题字号 = ctx
-            .global_style()
-            .text_styles
-            .get(&egui::TextStyle::Heading)
-            .cloned();
-        ctx.global_style_mut(|st| {
-            st.text_styles
-                .insert(egui::TextStyle::Heading, egui::FontId::proportional(12.0));
-        });
 
-        egui::Window::new(T::新建_标题)
-            .collapsible(false)
-            .resizable(false)
-            // ⚠️ **不用 `anchor`**：它会把窗口钉死在锚点上、拖不动（用户要能拖）。
-            //    改成 `default_pos` —— 只在第一次显示时用（居中偏上），之后
-            //    记住用户拖到哪儿。
-                        .default_pos({
-                // egui 0.36 没有 `screen_rect()`，用 viewport 的内框（跟"首帧居中"同源）
-                let 区 = ctx.input(|i| i.viewport().inner_rect);
-                区.map(|r| r.center())
-                    .unwrap_or(egui::pos2(620.0, 380.0))
-                    - egui::vec2(240.0, 150.0)
-            })
-            // 用户定 2026-10-19：窗口底色 **#1A1A1A**（比面板深一档，浮起来）。
-            // ⚠️ egui 的子窗口画在**同一张画布**上，没有 `backdrop-filter` 那种
-            //    "背景模糊"：半透明会**直接透出下面的 UI**（清晰、不模糊），很脏。
-            //    所以用实色，靠阴影把层次拉出来。
-            .frame(
-                // ⚠️ egui 0.36 的 `Context` 没有 `style()`，这里直接手搓 Frame
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(14))
-                    .fill(egui::Color32::from_rgb(0x1A, 0x1A, 0x1A))
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        egui::Color32::from_rgb(0x33, 0x33, 0x33),
-                    ))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    // 阴影轻一点（用户 2026-10-19：太重了）—— 小偏移、低透明
-                    .shadow(egui::epaint::Shadow {
-                        offset: [0, 4],
-                        blur: 12,
-                        spread: 0,
-                        color: egui::Color32::from_black_alpha(80),
-                    }),
-            )
-            .open(&mut 开)
-            .show(ctx, |ui| {
-                ui.set_width(440.0);
-                let 弱 = ui.visuals().weak_text_color();
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(T::新建_项目名).size(12.0).color(弱));
-                ui.add(
-                    egui::TextEdit::singleline(&mut 名称)
-                        .hint_text(T::新建_项目名提示)
-                        .desired_width(f32::INFINITY),
-                );
-                ui.add_space(10.0);
-                ui.label(egui::RichText::new(T::新建_源视频).size(12.0).color(弱));
-                ui.add(
-                    egui::TextEdit::singleline(&mut 源)
-                        .hint_text(T::新建_源提示)
-                        .desired_width(f32::INFINITY),
-                );
-                if !错误.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(
-                        egui::RichText::new(&错误)
-                            .size(12.0)
-                            .color(egui::Color32::from_rgb(0xE0, 0x6C, 0x6C)),
-                    );
+        // ── 原生子窗口 ──
+        let mut 构 = egui::ViewportBuilder::default()
+            .with_title(T::新建_标题)
+            .with_inner_size([520.0, 300.0])
+            .with_min_inner_size([420.0, 260.0])
+            .with_resizable(false)
+            // 透明：让 DWM 的亚克力透上来（内容区不铺底色）
+            .with_transparent(true);
+        if let Some(ic) = crate::load_icon() {
+            构 = 构.with_icon(std::sync::Arc::new(ic));
+        }
+
+        ctx.show_viewport_deferred(
+            egui::ViewportId::from_hash_of("暂停喵_新建项目"),
+            构,
+            move |ui, _类| {
+                let ctx = ui.ctx().clone();
+                let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+
+                // 首帧：开系统亚克力（失败静默 —— 只是没模糊，不炸）
+                if !g.亚克力试过 {
+                    g.亚克力试过 = true;
+                    if std::env::var("ZT_NO_ACRYLIC").is_err() {
+                        match crate::acrylic::设亚克力(T::新建_标题) {
+                            Ok(()) => eprintln!("[亚克力] 已开启（Win11 backdrop=Acrylic）"),
+                            Err(e) => eprintln!("[亚克力] 没开成：{e}"),
+                        }
+                    }
                 }
-                ui.add_space(14.0);
-                ui.horizontal(|ui| {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
-                        ui.spacing_mut().button_padding = egui::vec2(18.0, 7.0);
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(T::新建_创建)
-                                        .color(egui::Color32::WHITE)
-                                        .size(13.0),
-                                )
-                                .fill(蓝)
-                                .corner_radius(egui::CornerRadius::same(15)),
-                            )
-                            .clicked()
-                        {
-                            创建 = true;
+                // 系统标题栏的 X
+                if ctx.input(|i| i.viewport().close_requested()) {
+                    g.要开 = false;
+                }
+                // 拖进来的视频 = 源（这个 viewport 自己收拖放）
+                let 拖入 = ctx.input(|i| i.raw.dropped_files.clone());
+                if let Some(f) = 拖入.first() {
+                    // ⚠️ egui 0.36 的 dropped_files 是 `Arc<dyn DroppedFile>`，
+                    // `path` 是**方法**不是字段
+                    g.源 = f.path().to_string_lossy().to_string();
+                    if g.名称.is_empty() {
+                        g.名称 = 文件名主干(&g.源);
+                    }
+                }
+
+                // ⚠️ 不铺底色（Frame::NONE 没有 fill）—— 亚克力才透得上来
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(18))
+                    .show(ui, |ui| {
+                        let 弱 = ui.visuals().weak_text_color();
+                        ui.label(
+                            egui::RichText::new(T::新建_项目名)
+                                .size(12.0)
+                                .color(弱),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut g.名称)
+                                .hint_text(T::新建_项目名提示)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(12.0);
+                        ui.label(
+                            egui::RichText::new(T::新建_源视频)
+                                .size(12.0)
+                                .color(弱),
+                        );
+                        ui.add(
+                            egui::TextEdit::singleline(&mut g.源)
+                                .hint_text(T::新建_源提示)
+                                .desired_width(f32::INFINITY),
+                        );
+                        if !g.错误.is_empty() {
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new(&g.错误)
+                                    .size(12.0)
+                                    .color(egui::Color32::from_rgb(0xE0, 0x6C, 0x6C)),
+                            );
                         }
-                        ui.add_space(8.0);
-                        if ui.button(T::新建_取消).clicked() {
-                            取消 = true;
-                        }
+                        ui.add_space(16.0);
+                        ui.horizontal(|ui| {
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
+                                    ui.spacing_mut().button_padding = egui::vec2(18.0, 7.0);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(T::新建_创建)
+                                                    .color(egui::Color32::WHITE)
+                                                    .size(13.0),
+                                            )
+                                            .fill(蓝)
+                                            .corner_radius(egui::CornerRadius::same(15)),
+                                        )
+                                        .clicked()
+                                    {
+                                        g.动作 = 1;
+                                    }
+                                    if ui.button(T::新建_取消).clicked() {
+                                        g.动作 = 2;
+                                    }
+                                },
+                            );
+                        });
                     });
-                });
-            });
-        // 还原标题字号（别影响后面的其它窗口/面板）
-        if let Some(f) = 原标题字号 {
-            ctx.global_style_mut(|st| {
-                st.text_styles.insert(egui::TextStyle::Heading, f);
-            });
-        }
-        self.新建窗 = 开;
-        self.新建名称 = 名称;
-        self.新建源 = 源;
-        self.新建错误 = 错误;
-        if 取消 || !开 {
-            self.新建窗 = false;
-            return;
-        }
-        if !创建 {
-            return;
-        }
-        let 源 = self.新建源.trim().to_string();
-        let mut 名 = self.新建名称.trim().to_string();
-        if 源.is_empty() {
-            self.新建错误 = T::新建_错_无源.into();
-            return;
-        }
-        if !std::path::Path::new(&源).exists() {
-            self.新建错误 = T::新建_错_找不到(&源);
-            return;
-        }
-        if 名.is_empty() {
-            名 = 文件名主干(&源);
-        }
-        self.当前项目 = Some(名);
-        self.新建窗 = false;
-        self.当前页 = 页面::工作;
-        self.start_real(&源);
+
+                if !g.要开 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            },
+        );
     }
 
     /// 打开一份存档（开始页列表 / `--open xxx.MuiSave`）。
@@ -6282,6 +6349,14 @@ impl App {
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
+        // 不透明兜底底色（2026-10-19）：`clear_color` 已改成全透明
+        // （给新建项目窗的原生亚克力让路），主窗口必须自己铺一层 ——
+        // 否则窗口边缘那 1~2px 会露出桌面（老 bug：底边一条灰白横线）。
+        ui.painter().rect_filled(
+            ui.max_rect(),
+            0.0,
+            egui::Color32::from_rgb(0x1E, 0x1E, 0x1E),
+        );
         let ctx = ui.ctx().clone();
         // 调试入口：ZT_FOCUS=1 时每帧打印指针的点击/位置（只读，不改行为）
         if std::env::var("ZT_FOCUS").is_ok() {
@@ -6562,10 +6637,13 @@ impl eframe::App for App {
     /// ## 修法
     ///
     /// 返回**不透明**的窗口底色。这样即使露出来，也跟面板/黑缝同色，肉眼不可见。
-    fn clear_color(&self, visuals: &egui::Visuals) -> [f32; 4] {
-        // 用当前主题的面板色（深色时 = PR_面板 #232323，浅色时是浅底），
-        // 不透明 —— 绝不再跟桌面混合。
-        visuals.panel_fill.to_normalized_gamma_f32()
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        // **全透明**（2026-10-19）—— 新建项目窗是原生窗口 + Win11 亚克力，
+        // 它要靠"清屏透明 + 内容不铺底色"才能把 DWM 的模糊透上来。
+        //
+        // 主窗口不会因此露桌面：`布局()` 开头自己铺了一层不透明底色
+        // （原来"底边灰白横线"那个坑也一并被它盖掉）。
+        [0.0, 0.0, 0.0, 0.0]
     }
 }
 
