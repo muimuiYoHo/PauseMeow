@@ -205,6 +205,8 @@ pub struct App {
     /// 用户定 2026-10-19：那两个圆是**拖拽把手**，同时也是滚动条的一部分。
     视起: usize,
     视止: usize,
+    /// 信息面板高度（用户拖过就按用户的；`Panel` 的 resizable 自己记不住）
+    信息面板高: f32,
     /// 导出页时间轴正在拖谁：0 = 没拖，1 = 入点，2 = 出点，3 = 播放头。
     /// 只在 `drag_started` 判定一次 —— 否则一拖就"跳把"，入点出点互相抢。
     导出拖拽: u8,
@@ -543,6 +545,7 @@ impl App {
             导出缩放: 0,
             视起: 0,
             视止: 0,
+            信息面板高: 96.0,
             导出拖拽: 0,
             当前工作区: String::new(),
             存档列表: crate::save::读索引(),
@@ -5431,23 +5434,27 @@ impl App {
         // 颜色单独压到 alpha 90（用户认为原来太白）。
         let 原线 = ui.visuals().widgets.noninteractive.bg_stroke;
         // 用户定 2026-10-19：预览 / 信息之间的分割线要**黑色**（深色"缝"，不是白线）
-        ui.visuals_mut().widgets.noninteractive.bg_stroke =
-            egui::Stroke::new(1.0, egui::Color32::BLACK);
+        // 又反馈"比别的分割线细" —— 直接对齐工作页的面板缝口径
+        // （`theme::分割条粗细`），这样"是不是同一个面板"的观感就一致了。
+        ui.visuals_mut().widgets.noninteractive.bg_stroke = egui::Stroke::new(
+            crate::theme::分割条粗细,
+            crate::theme::PR_分割条,
+        );
 
         // ── 右下：信息（**独立面板**，2026-10-19 用户定：不和预览合并）──
         //
         // 用户指出「信息面板太高、有空间浪费，为什么和预览合并了」——
         // PR 里「信息」是预览下方**自己的一条**，高度由内容定，不跟预览抢空间。
         // 这里做成可拖的底部面板（默认只够两行），预览那侧因此能吃满剩余高度。
-        egui::Panel::bottom("导出_信息")
+        let 信息 = egui::Panel::bottom("导出_信息")
             .resizable(true)
-            .default_size(92.0)
-            .min_size(52.0)
-            .max_size(240.0)
+            .default_size(self.信息面板高)
+            .min_size(56.0)
+            .max_size(420.0)
             .show_separator_line(true)
             .show(ui, |ui| {
-                // 上下都留白（用户：信息面板里给点上下留白）
-                ui.add_space(12.0);
+                // 上下都留白（用户：信息面板内上下大一点）
+                ui.add_space(16.0);
                 let (帧数, fps) = match self.analysis.as_ref() {
                     Some(a) => (a.frames, a.fps),
                     None => (0, 30.0),
@@ -5520,10 +5527,10 @@ impl App {
                         |ui| {
                             ui.set_width(栏宽);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("来源").size(12.0).strong());
+                                ui.label(egui::RichText::new("来源").size(13.5).strong());
                                 ui.label(egui::RichText::new(&源名).size(12.0));
                             });
-                            ui.add_space(3.0);
+                            ui.add_space(5.0);
                             let 视频行 = match self.源信息.as_ref() {
                                 Some(v) => {
                                     let 编码 = v.编码.clone().unwrap_or_else(|| "—".into());
@@ -5558,8 +5565,8 @@ impl App {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(栏宽);
-                            ui.label(egui::RichText::new("输出").size(12.0).strong());
-                            ui.add_space(3.0);
+                            ui.label(egui::RichText::new("输出").size(13.5).strong());
+                            ui.add_space(5.0);
                             // 只留"编码 · 尺寸 · 容器 · 硬件"——范围/fps 上面都有了，
                             // 堆太多会撑成两行（用户嫌信息面板高）
                             let 输出视频 = format!(
@@ -5594,8 +5601,10 @@ impl App {
                         },
                     );
                 });
-                ui.add_space(10.0);
+                ui.add_space(16.0);
             });
+        // 把拖出来的高度**记回来** —— 不读回的话下一帧又按默认起算 = 拖不动
+        self.信息面板高 = 信息.response.rect.height().clamp(56.0, 420.0);
         ui.visuals_mut().widgets.noninteractive.bg_stroke = 原线;
 
         // ── 右：预览 + 时间轴 + 信息 ──
@@ -5896,8 +5905,11 @@ impl App {
                         );
                     }
                 }
-                // 播放头（同样只到轨道上沿）
+                // 播放头：**不强制画在时间轴上** —— 视窗内才画指针，视窗外跟括号
+                // 一样只在滚动条上留个白点（用户定 2026-10-19）
                 let 头 = 帧位(self.cur.min(帧数 - 1));
+                let 指针在窗内 = self.cur >= 视起 && self.cur <= 视止;
+                if 指针在窗内 {
                 pp.line_segment(
                     [
                         egui::pos2(头, 轨.top() - 22.0),
@@ -5914,6 +5926,7 @@ impl App {
                     白,
                     egui::Stroke::NONE,
                 ));
+                }
 
                 // ── 滚动条：轴 #303030（用户指定）/ 视窗滑块更亮 / 两端圆把手 ──
                 pp.rect_filled(滚轨, 2.0, egui::Color32::from_rgb(0x30, 0x30, 0x30));
@@ -5948,6 +5961,11 @@ impl App {
                     2.0,
                     egui::Color32::from_rgb(0x56, 0x56, 0x56),
                 );
+                // 指针在视窗外 → 滚动条上留个白点（和"括号→蓝点"同一套约定）
+                if !指针在窗内 {
+                    let x = 滚位(self.cur.min(帧数 - 1)).clamp(滚轨.left(), 滚轨.right());
+                    pp.circle_filled(egui::pos2(x, 滚轨.center().y), 2.6, 白);
+                }
                 // 入点/出点：在滚动条上点两个蓝点（视窗外的也能看见在哪）
                 for k in [范围起, 范围止] {
                     let x = 滚位(k).clamp(滚轨.left(), 滚轨.right());
@@ -5980,7 +5998,9 @@ impl App {
             }
 
             // ── 工具行（照 PR：范围 ▾ · 播放控制 · 缩放 ▾）──
-            ui.add_space(4.0);
+            //
+            // 用户定 2026-10-19：**三栏等分** —— 左范围 / 中播放控制（真居中）/
+            // 右缩放；标签与选择框之间留 8px（原来贴着）。
             let 钮 = |ui: &mut egui::Ui, 文: &str, 提示: &str| -> bool {
                 ui.add_sized(
                     egui::vec2(26.0, 22.0),
@@ -5990,7 +6010,6 @@ impl App {
                 .clicked()
             };
             ui.horizontal(|ui| {
-                // 统一 ComboBox 观感（跟设置面板的属性下拉一致：暗底 #1A1A1A + 更高的行）
                 ui.spacing_mut().interact_size.y = 28.0;
                 let 暗底 = egui::Color32::from_rgb(0x1A, 0x1A, 0x1A);
                 let 悬底 = egui::Color32::from_rgb(0x2C, 0x2C, 0x2C);
@@ -6004,57 +6023,78 @@ impl App {
                     egui::TextStyle::Button,
                     egui::FontId::proportional(13.0),
                 );
-                ui.label(egui::RichText::new("范围").size(12.0).color(弱));
-                egui::ComboBox::from_id_salt("导出_范围")
-                    .selected_text(if self.导出范围 == 0 { "整个源" } else { "自定义" })
-                    .width(104.0)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(self.导出范围 == 0, "整个源").clicked() {
-                            self.导出范围 = 0;
-                            self.selftest.mark("导出范围", "整个源");
-                        }
-                        if ui
-                            .selectable_label(self.导出范围 == 1, "自定义")
-                            .clicked()
-                        {
-                            self.导出范围 = 1;
-                            self.selftest.mark("导出范围", "自定义");
-                        }
-                    });
+                let 栏 = (ui.available_width() / 3.0).max(150.0);
 
-                // 中间一组播放控制：按剩余宽度均分留白（近似居中）
-                let 空 = ((ui.available_width() - 150.0 - 150.0) * 0.5).max(2.0);
-                ui.add_space(空);
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if 钮(ui, "[", "当前帧设为入点") {
-                    self.入点 = self.cur.min(帧数.saturating_sub(1));
-                    if self.出点 == 0 || self.出点 <= self.入点 {
-                        self.出点 = 帧数;
-                    }
-                    self.导出范围 = 1;
-                }
-                if 钮(ui, "◀", "上一帧") {
-                    self.cur = self.cur.saturating_sub(1);
-                }
-                if 钮(ui, if self.playing { "⏸" } else { "▶" }, "播放 / 暂停") {
-                    let 播 = !self.playing;
-                    self.设播放(播);
-                }
-                if 钮(ui, "▶|", "下一帧") {
-                    self.cur = (self.cur + 1).min(帧数.saturating_sub(1));
-                }
-                if 钮(ui, "]", "当前帧设为出点") {
-                    self.出点 = (self.cur + 1).min(帧数);
-                    if self.出点 <= self.入点 {
-                        self.入点 = self.出点.saturating_sub(1);
-                    }
-                    self.导出范围 = 1;
-                }
+                // 左栏：范围
+                ui.allocate_ui_with_layout(
+                    egui::vec2(栏, 30.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.label(egui::RichText::new("范围").size(12.0).color(弱));
+                        ui.add_space(8.0);
+                        egui::ComboBox::from_id_salt("导出_范围")
+                            .selected_text(if self.导出范围 == 0 {
+                                "整个源"
+                            } else {
+                                "自定义"
+                            })
+                            .width(112.0)
+                            .show_ui(ui, |ui| {
+                                if ui
+                                    .selectable_label(self.导出范围 == 0, "整个源")
+                                    .clicked()
+                                {
+                                    self.导出范围 = 0;
+                                    self.selftest.mark("导出范围", "整个源");
+                                }
+                                if ui
+                                    .selectable_label(self.导出范围 == 1, "自定义")
+                                    .clicked()
+                                {
+                                    self.导出范围 = 1;
+                                    self.selftest.mark("导出范围", "自定义");
+                                }
+                            });
+                    },
+                );
 
-                ui.add_space(空);
-                ui.label(egui::RichText::new("缩放").size(12.0).color(弱));
+                // 中栏：播放控制（在栏内居中 —— 这才是真居中）
+                ui.allocate_ui_with_layout(
+                    egui::vec2(栏, 30.0),
+                    egui::Layout::top_down(egui::Align::Center),
+                    |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            if 钮(ui, "[", "当前帧设为入点") {
+                                self.入点 = self.cur.min(帧数.saturating_sub(1));
+                                if self.出点 == 0 || self.出点 <= self.入点 {
+                                    self.出点 = 帧数;
+                                }
+                                self.导出范围 = 1;
+                            }
+                            if 钮(ui, "◀", "上一帧") {
+                                self.cur = self.cur.saturating_sub(1);
+                            }
+                            if 钮(ui, if self.playing { "⏸" } else { "▶" }, "播放 / 暂停") {
+                                let 播 = !self.playing;
+                                self.设播放(播);
+                            }
+                            if 钮(ui, "▶|", "下一帧") {
+                                self.cur = (self.cur + 1).min(帧数.saturating_sub(1));
+                            }
+                            if 钮(ui, "]", "当前帧设为出点") {
+                                self.出点 = (self.cur + 1).min(帧数);
+                                if self.出点 <= self.入点 {
+                                    self.入点 = self.出点.saturating_sub(1);
+                                }
+                                self.导出范围 = 1;
+                            }
+                        });
+                    },
+                );
+
+                // 右栏：缩放（右对齐；标签在框左侧 → 用从右往左铺）
                 let 档 = ["缩放以适合", "2×", "4×", "8×", "自定义"];
-                // 显示按**实际视窗长度**反推倍率 —— 拖过把手也不会显示错档
                 let 倍 = if 视止 > 视起 {
                     帧数.max(1) as f32 / (视止 - 视起) as f32
                 } else {
@@ -6071,17 +6111,25 @@ impl App {
                 } else {
                     "自定义"
                 };
-                egui::ComboBox::from_id_salt("导出_缩放")
-                    .selected_text(当前档)
-                    .width(100.0)
-                    .show_ui(ui, |ui| {
-                        // 前 4 个是预设；"自定义"只由拖把手进入，不给选
-                        for (i, 名) in 档.iter().enumerate().take(4) {
-                            if ui.selectable_label(当前档 == *名, *名).clicked() {
-                                self.设缩放档(i, 帧数);
-                            }
-                        }
-                    });
+                ui.allocate_ui_with_layout(
+                    egui::vec2(栏, 30.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        egui::ComboBox::from_id_salt("导出_缩放")
+                            .selected_text(当前档)
+                            .width(112.0)
+                            .show_ui(ui, |ui| {
+                                // 前 4 个是预设；"自定义"只由拖把手进入，不给选
+                                for (i, 名) in 档.iter().enumerate().take(4) {
+                                    if ui.selectable_label(当前档 == *名, *名).clicked() {
+                                        self.设缩放档(i, 帧数);
+                                    }
+                                }
+                            });
+                        ui.add_space(8.0);
+                        ui.label(egui::RichText::new("缩放").size(12.0).color(弱));
+                    },
+                );
             });
 
         });
