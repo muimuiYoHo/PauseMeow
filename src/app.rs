@@ -4894,6 +4894,12 @@ impl App {
             .resizable(false)
             // 用户定（2026-10-19）：左栏与主区之间的分割**不用线**，改用 40px #232323 色带
             .show_separator_line(false)
+            // 开始页**统一底色 #1E1E1E**（用户定；默认面板色是 #232323，会跟色带撞色）
+            .frame(
+                egui::Frame::NONE
+                    .fill(crate::theme::PR_底)
+                    .inner_margin(egui::Margin::symmetric(10, 8)),
+            )
             .show(ui, |ui| {
                 let 全部 = self.存档列表.clone();
                 ui.add_space(18.0);
@@ -4914,10 +4920,17 @@ impl App {
                     self.新建项目();
                 }
                 ui.add_space(6.0);
+                // 用户定：**透明的 padding** —— 用透明填充而不是 `frame(false)`，
+                // 这样内边距与「新建项目」一致，两行文字左边缘对齐（frame(false)
+                // 会把 padding 一起丢掉，文字就贴到最左了）。
                 if ui
                     .add(
                         egui::Button::new(egui::RichText::new("打开项目").size(13.0))
-                            .frame(false),
+                            .fill(egui::Color32::TRANSPARENT)
+                            // 边框也必须去掉：`fill(透明)` 只去掉底，描边还在（会变成
+                            // 一个"空心胶囊"，用户要的是纯文字 + 同样的内边距）
+                            .stroke(egui::Stroke::NONE)
+                            .corner_radius(egui::CornerRadius::same(17)),
                     )
                     .clicked()
                 {
@@ -4959,12 +4972,12 @@ impl App {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
                     if 选 {
-                        // 工作区「焦点」= 当前选择的工作区，**描边样式与面板焦点相同**（青色环）
-                        ui.painter().rect_stroke(
-                            行.shrink(1.0),
+                        // 工作区「焦点」= 当前选择的工作区，**用背景色体现，不要边框**
+                        //（用户 2026-10-19 定；底色比 #1E1E1E 深一档，选中一眼可见）
+                        ui.painter().rect_filled(
+                            行,
                             4.0,
-                            egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
-                            egui::StrokeKind::Inside,
+                            egui::Color32::from_rgb(0x2E, 0x2E, 0x2E),
                         );
                     }
                     ui.painter().text(
@@ -5036,9 +5049,11 @@ impl App {
             .exact_size(40.0)
             .resizable(false)
             .show_separator_line(false)
+            // 用户定（2026-10-19 晚）：色带也用 **#1E1E1E** —— 开始页整页统一底色，
+            // 这 40px 就是纯留白（不再是一条"深色分隔条"）
             .frame(
                 egui::Frame::NONE
-                    .fill(egui::Color32::from_rgb(0x23, 0x23, 0x23)),
+                    .fill(crate::theme::PR_底),
             )
             .show(ui, |_ui| {});
         // 中央区底色比面板深一档（PR_底 #1E1E1E）—— 左侧 40px #232323 色带才看得出来
@@ -5084,8 +5099,10 @@ impl App {
                     .collect();
                 行.sort_by(|a, b| b.最后操作.cmp(&a.最后操作));
                 for e in 行 {
+                    // 用户定：行高太小 → 每行撑到 34px（名称也放大一号）
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(&e.名).size(13.0));
+                        ui.set_min_height(34.0);
+                        ui.label(egui::RichText::new(&e.名).size(14.0));
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
@@ -5109,8 +5126,8 @@ impl App {
                             },
                         );
                     });
-                    // 用户定（2026-10-19）：最近使用项**下面不放白线** —— 靠行距分开
-                    ui.add_space(10.0);
+                    // 用户定（2026-10-19 晚）：**每行底部分隔细线**（标题下面仍然不画）
+                    crate::theme::内部分隔线(ui);
                 }
             }
         });
