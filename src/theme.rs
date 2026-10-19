@@ -121,7 +121,7 @@ pub const PR_面板: Color32 = Color32::from_rgb(0x23, 0x23, 0x23);
 /// 面板标题栏 / 工具条
 pub const PR_标题栏: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
 /// 控件底色（按钮、输入框、下拉框）
-pub const PR_控件: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
+pub const PR_控件: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
 /// 悬停
 pub const PR_悬停: Color32 = Color32::from_rgb(0x38, 0x38, 0x38);
 /// 按下 / 激活
@@ -179,7 +179,7 @@ pub const PR_菱形: Color32 = Color32::from_rgb(0x6A, 0x6A, 0x6A);
 /// 分组头下面那条横贯分隔线 —— 比 `PR_分内线` 暗得多，PR 用的是很含蓄的灰
 pub const PR_组线: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
 /// 属性行的高度（PR 实测约 26px @100% 缩放）
-pub const 属性行高: f32 = 30.0;
+pub const 属性行高: f32 = 38.0;
 
 // ══════════════════════════════════════════════════════════
 // 浅色主题专用色
@@ -1080,10 +1080,10 @@ pub fn 属性下拉(
         if 禁用 { 禁用文字色(ui) } else { 弱文字色(ui) },
     );
 
-    let 钮宽 = 144.0;
+    let 钮宽 = 168.0;
     let 框 = egui::Rect::from_min_size(
-        egui::pos2(rect.right() - 8.0 - 钮宽, rect.center().y - 11.0),
-        egui::vec2(钮宽, 22.0),
+        egui::pos2(rect.right() - 8.0 - 钮宽, rect.center().y - 16.0),
+        egui::vec2(钮宽, 32.0),
     );
     let id = ui.id().with(("下拉", 标签));
     // 禁用的行只留 hover 感知（tooltip 用），点击根本递不到这里
@@ -1280,8 +1280,6 @@ pub fn 属性开关(
 pub fn 属性文本行(ui: &mut egui::Ui, 标签: &str, 值: &mut String) {
     let 宽 = ui.available_width();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(宽, 属性行高), egui::Sense::hover());
-    let 菱形区 = 8.0;
-    let 值右边 = rect.right() - 菱形区 - 6.0;
     ui.painter().text(
         egui::pos2(rect.left() + 26.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
@@ -1290,89 +1288,52 @@ pub fn 属性文本行(ui: &mut egui::Ui, 标签: &str, 值: &mut String) {
         弱文字色(ui),
     );
 
-    // ⚠️ 「点一下看不见反应」的老坑有**两个**原因，缺一不可：
-    //    ① 交互用一个 id、`TextEdit` 自己又生成一个 id —— `request_focus` 焦点加在
-    //       交互 id 上，输入框根本没拿到键盘，敲字没反应；
-    //    ② 输入框铺满整列，一个短文件名点开变成一整条大方块（用户反馈「大小不对」）。
-    //    现在：交互 id / 编辑 id 分开且显式绑定，框体跟文本走。
-    let 交互id = ui.id().with(("属性文本", 标签));
-    let 编辑id = ui.id().with(("属性文本编辑", 标签));
-    let 值框 = egui::Rect::from_min_size(
-        egui::pos2(rect.left() + 26.0, rect.top()),
-        egui::vec2(值右边 - rect.left() - 26.0, rect.height()),
+    // 值 = **常态可编辑**的输入框（2026-10-19 用户定：背景黑色、常态显示）。
+    //
+    // ⚠️ 旧版是"点一下才把它换成 TextEdit"，用户反馈「文件名无法修改」——
+    // 那套靠 `interact` + `request_focus` 再下一帧 `put` 的做法太脆（焦点
+    // 要跨帧传递）。现在直接常驻一个 TextEdit：点进去就能打字，没有状态机。
+    // 左边界要给标签让位（"输出文件名" 5 字 ≈ 65px，26 起步 → 128 留足）
+    let 左 = (rect.left() + 128.0).min(rect.right() - 120.0);
+    let 右 = rect.right() - 8.0;
+    let 框高 = 24.0_f32.min(rect.height() - 2.0);
+    let 框 = egui::Rect::from_min_size(
+        egui::pos2(左, rect.center().y - 框高 * 0.5),
+        egui::vec2((右 - 左).max(80.0), 框高),
     );
-    let 响应 = ui.interact(值框, 交互id, egui::Sense::click());
-    // 单击即可编辑（原来是双击才进 —— 用户点一下没反应就会以为改不了）
-    if 响应.clicked() || 响应.double_clicked() {
-        // 同「数值行」：进编辑即全选，右对齐小框里才不会把后半截挤出去
-        let mut 态 = egui::text_edit::TextEditState::load(ui.ctx(), 编辑id).unwrap_or_default();
-        态.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-            egui::text::CCursor::new(0),
-            egui::text::CCursor::new(值.chars().count()),
-        )));
-        态.store(ui.ctx(), 编辑id);
-        ui.memory_mut(|m| m.request_focus(编辑id));
-    }
-    let 在输入 = ui.memory(|m| m.has_focus(编辑id));
-    if 在输入 {
-        let 字体 = egui::FontId::proportional(12.5);
-        let 文字宽 = ui.ctx().fonts_mut(|f| {
-            f.layout(值.clone(), 字体.clone(), 数值色(ui), f32::INFINITY)
-                .rect
-                .width()
-        });
-        let 左 = rect.left() + 26.0;
-        let 左内 = 5.0_f32;
-        let 右内 = 8.0_f32; // 右对齐时给闪烁光标留位，不然它压在边框上
-        let 最宽 = (值右边 + 右内 - 左).max(80.0);
-        let 框宽 = (文字宽 + 左内 + 右内 + 10.0).clamp(88.0, 最宽);
-        let 框高 = (rect.height() - 8.0).max(16.0);
-        let 输入框 = egui::Rect::from_min_size(
-            egui::pos2(值右边 + 右内 - 框宽, rect.center().y - 框高 * 0.5),
-            egui::vec2(框宽, 框高),
-        );
-        let 边距 = egui::Margin {
-            left: 左内 as i8,
-            right: 右内 as i8,
-            top: 1,
-            bottom: 1,
-        };
-        ui.put(
-            输入框,
-            egui::TextEdit::singleline(值)
-                .id(编辑id)
-                .horizontal_align(egui::Align::RIGHT)
-                .vertical_align(egui::Align::Center)
-                .font(字体)
-                .text_color(数值色(ui))
-                .margin(边距)
-                .frame(
-                    egui::Frame::NONE
-                        .inner_margin(边距)
-                        .fill(控件色(ui))
-                        .stroke(egui::Stroke::new(1.0, 焦点色(ui)))
-                        .corner_radius(3),
-                )
-                .desired_width(框宽 - 左内 - 右内),
-        );
-        let 取消 = ui.input(|i| i.key_pressed(egui::Key::Escape));
-        if 取消 || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            ui.memory_mut(|m| m.surrender_focus(编辑id));
-        }
-    } else {
-        // ⚠️ 悬停底色必须**先**画，否则会盖住刚画好的文字（同 `属性行内` 的坑）
-        if 响应.hovered() {
-            ui.painter()
-                .rect_filled(值框.expand2(egui::vec2(2.0, 0.0)), 2.0, 行悬停色(ui));
-        }
-        let 色 = if 响应.hovered() { 强调字色(ui) } else { 数值色(ui) };
-        ui.painter().text(
-            egui::pos2(值右边, rect.center().y),
-            egui::Align2::RIGHT_CENTER,
-            值.as_str(),
-            egui::FontId::proportional(12.5),
-            色,
-        );
+    let 边距 = egui::Margin {
+        left: 6,
+        right: 8,
+        top: 2,
+        bottom: 2,
+    };
+    let 编辑id = ui.id().with(("属性文本", 标签));
+    let 聚焦 = ui.memory(|m| m.has_focus(编辑id));
+    ui.put(
+        框,
+        egui::TextEdit::singleline(值)
+            .id(编辑id)
+            .horizontal_align(egui::Align::RIGHT)
+            .vertical_align(egui::Align::Center)
+            .font(egui::FontId::proportional(12.5))
+            .text_color(数值色(ui))
+            .frame(
+                egui::Frame::NONE
+                    .inner_margin(边距)
+                    // 用户定 2026-10-19：输入框底色**黑色**（不是控件的灰）
+                    .fill(egui::Color32::from_rgb(0x08, 0x08, 0x08))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if 聚焦 { 焦点色(ui) } else { 描边色(ui) },
+                    ))
+                    .corner_radius(3),
+            )
+            .desired_width((框.width() - 14.0).max(40.0)),
+    );
+    // Enter / Esc 收键盘（单击别处也会自动失焦）
+    if 聚焦 && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape))
+    {
+        ui.memory_mut(|m| m.surrender_focus(编辑id));
     }
 }
 
