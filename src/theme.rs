@@ -138,7 +138,7 @@ pub const PR_分割条: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
 ///
 /// 和面板之间的黑缝刻意拉开：黑缝是"两个面板的边界"，
 /// 浅灰白是"同一个面板里的分节"。两者一眼可分。
-pub const PR_分内线: Color32 = Color32::from_rgb(0xC8, 0xC8, 0xC8);
+pub const PR_分内线: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 /// 折叠分组卡片的底 —— 比面板底 `#232323` **亮两档**，让"这一块是一组"看得出来。
 pub const PR_分组底: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
 /// 折叠分组卡片的极淡描边 —— 深色主题下只有一丁点轮廓，用来补底色对比不足
@@ -1137,7 +1137,7 @@ pub fn 属性下拉(
             ui.ctx().fonts_mut(|f| {
                 f.layout(
                     (*s).to_owned(),
-                    egui::FontId::proportional(12.0),
+                    egui::FontId::proportional(13.0),
                     文字色(ui),
                     f32::INFINITY,
                 )
@@ -1155,6 +1155,14 @@ pub fn 属性下拉(
         .kind(egui::PopupKind::Menu)
         .show(|ui| {
             ui.set_min_width(项宽);
+            // 选项行也要跟着放大（用户：选择框大了、选项还是旧样式）
+            ui.spacing_mut().interact_size.y = 28.0;
+            ui.spacing_mut().item_spacing.y = 3.0;
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+            ui.style_mut().text_styles.insert(
+                egui::TextStyle::Button,
+                egui::FontId::proportional(13.0),
+            );
             for (i, 名) in 选项.iter().enumerate() {
                 let 项禁用 = 禁项.contains(&i);
                 let 项响应 = if 项禁用 {
@@ -1296,13 +1304,13 @@ pub fn 属性文本行(ui: &mut egui::Ui, 标签: &str, 值: &mut String) {
     // 左边界要给标签让位（"输出文件名" 5 字 ≈ 65px，26 起步 → 128 留足）
     let 左 = (rect.left() + 128.0).min(rect.right() - 120.0);
     let 右 = rect.right() - 8.0;
-    let 框高 = 24.0_f32.min(rect.height() - 2.0);
+    let 框高 = 32.0_f32.min(rect.height() - 2.0);
     let 框 = egui::Rect::from_min_size(
         egui::pos2(左, rect.center().y - 框高 * 0.5),
         egui::vec2((右 - 左).max(80.0), 框高),
     );
     let 边距 = egui::Margin {
-        left: 6,
+        left: 10,
         right: 8,
         top: 2,
         bottom: 2,
@@ -1313,7 +1321,7 @@ pub fn 属性文本行(ui: &mut egui::Ui, 标签: &str, 值: &mut String) {
         框,
         egui::TextEdit::singleline(值)
             .id(编辑id)
-            .horizontal_align(egui::Align::RIGHT)
+            // 用户定 2026-10-19：文本**靠左**（跟选择框一致，右对齐像数值列）
             .vertical_align(egui::Align::Center)
             .font(egui::FontId::proportional(12.5))
             .text_color(数值色(ui))

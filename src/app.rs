@@ -40,7 +40,7 @@ impl 面板 {
     /// 默认尺寸：侧边停靠时是宽，上下停靠时是高
     pub fn 默认尺寸(self) -> f32 {
         match self {
-            面板::参数 => 280.0,
+            面板::参数 => 320.0,
             面板::预览 => 330.0,
             面板::操作 => 300.0,
             // ⚠️ 时间面板 = 面板头 + 工具条 + 画布。画布高度的真源在
@@ -5719,7 +5719,7 @@ impl App {
             // · 括号和指针只在轨道**上方**，不穿过滚动条
             ui.add_space(12.0);
             let (条, 条回) = ui.allocate_exact_size(
-                egui::vec2(ui.available_width(), 46.0),
+                egui::vec2(ui.available_width(), 48.0),
                 egui::Sense::click_and_drag(),
             );
             // 内容轨（上半，映射视窗）
@@ -5914,33 +5914,38 @@ impl App {
                     egui::Stroke::NONE,
                 ));
 
-                // ── 深色滚动条：整片一条暗轴 + 视窗滑块 + 两端圆把手 ──
-                pp.rect_filled(滚轨, 2.0, egui::Color32::from_rgb(0x12, 0x12, 0x12));
-                // 轴的两端加一点内阴影感（更"深"）
-                pp.rect_filled(
-                    egui::Rect::from_min_max(
-                        滚轨.left_top(),
-                        egui::pos2(滑左.max(滚轨.left()), 滚轨.bottom()),
-                    ),
-                    2.0,
-                    egui::Color32::from_rgb(0x0C, 0x0C, 0x0C),
-                );
-                pp.rect_filled(
-                    egui::Rect::from_min_max(
-                        egui::pos2(滑右.min(滚轨.right()), 滚轨.top()),
-                        滚轨.right_bottom(),
-                    ),
-                    2.0,
-                    egui::Color32::from_rgb(0x0C, 0x0C, 0x0C),
-                );
-                // 滑块（视窗）
+                // ── 滚动条：轴 #303030（用户指定）/ 视窗滑块更亮 / 两端圆把手 ──
+                pp.rect_filled(滚轨, 2.0, egui::Color32::from_rgb(0x30, 0x30, 0x30));
+                // 视窗之外压暗一点（"没在看的那一段"）
+                let 外暗 = egui::Color32::from_rgb(0x1E, 0x1E, 0x1E);
+                if 滑左 > 滚轨.left() + 0.5 {
+                    pp.rect_filled(
+                        egui::Rect::from_min_max(
+                            滚轨.left_top(),
+                            egui::pos2(滑左, 滚轨.bottom()),
+                        ),
+                        2.0,
+                        外暗,
+                    );
+                }
+                if 滑右 < 滚轨.right() - 0.5 {
+                    pp.rect_filled(
+                        egui::Rect::from_min_max(
+                            egui::pos2(滑右, 滚轨.top()),
+                            滚轨.right_bottom(),
+                        ),
+                        2.0,
+                        外暗,
+                    );
+                }
+                // 滑块（= 当前视窗）
                 pp.rect_filled(
                     egui::Rect::from_min_max(
                         egui::pos2(滑左, 滚轨.top()),
                         egui::pos2(滑右.max(滑左 + 2.0), 滚轨.bottom()),
                     ),
                     2.0,
-                    egui::Color32::from_rgb(0x4E, 0x4E, 0x4E),
+                    egui::Color32::from_rgb(0x56, 0x56, 0x56),
                 );
                 // 入点/出点：在滚动条上点两个蓝点（视窗外的也能看见在哪）
                 for k in [范围起, 范围止] {
@@ -5984,6 +5989,20 @@ impl App {
                 .clicked()
             };
             ui.horizontal(|ui| {
+                // 统一 ComboBox 观感（跟设置面板的属性下拉一致：暗底 #1A1A1A + 更高的行）
+                ui.spacing_mut().interact_size.y = 28.0;
+                let 暗底 = egui::Color32::from_rgb(0x1A, 0x1A, 0x1A);
+                let 悬底 = egui::Color32::from_rgb(0x2C, 0x2C, 0x2C);
+                ui.visuals_mut().widgets.inactive.bg_fill = 暗底;
+                ui.visuals_mut().widgets.inactive.weak_bg_fill = 暗底;
+                ui.visuals_mut().widgets.hovered.bg_fill = 悬底;
+                ui.visuals_mut().widgets.hovered.weak_bg_fill = 悬底;
+                ui.visuals_mut().widgets.active.bg_fill = 悬底;
+                ui.visuals_mut().widgets.active.weak_bg_fill = 悬底;
+                ui.style_mut().text_styles.insert(
+                    egui::TextStyle::Button,
+                    egui::FontId::proportional(13.0),
+                );
                 ui.label(egui::RichText::new("范围").size(12.0).color(弱));
                 egui::ComboBox::from_id_salt("导出_范围")
                     .selected_text(if self.导出范围 == 0 { "整个源" } else { "自定义" })
