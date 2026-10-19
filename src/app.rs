@@ -5015,8 +5015,8 @@ impl App {
         // ── 原生子窗口 ──
         let mut 构 = egui::ViewportBuilder::default()
             .with_title(T::新建_标题)
-            .with_inner_size([420.0, 270.0])
-            .with_min_inner_size([420.0, 260.0])
+            .with_inner_size([520.0, 270.0])
+            .with_min_inner_size([520.0, 260.0])
             .with_resizable(false)
             // 标题栏的 X **去掉**（用户 2026-10-19：关闭控件点了没用）——
             // 那个 viewport 被系统关掉后，主界面下一帧又 `show_viewport_deferred`
@@ -5176,7 +5176,9 @@ impl App {
                     .map(|t| 量(t, 12.0))
                     .fold(0.0_f32, f32::max);
                     // 36 = 左右 inner_margin(18×2)；+150 = 输入框的舒适余量
-                    let 目标宽 = (最宽文 + 36.0 + 150.0).clamp(420.0, 720.0);
+                    // 下限 **520**（用户 2026-10-20 定：min520 好了），和
+                    // `with_min_inner_size` 保持一致
+                    let 目标宽 = (最宽文 + 36.0 + 150.0).clamp(520.0, 720.0);
                     if let Some(当前) = ctx.input(|i| i.viewport().inner_rect) {
                         ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
                             egui::vec2(目标宽, 当前.height()),
