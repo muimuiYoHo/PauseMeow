@@ -1525,3 +1525,82 @@ pub fn 日志_NCC硬件(短名: &str, 就绪: bool) -> String {
         format!("NCC 计算硬件：{短名} 我没做")
     }
 }
+
+// ══════════════════════════ 页面：开始 / 工作 / 导出（2026-10-19 UI 大更新）══════════════════════════
+
+// ── 新建项目子窗口 ──
+pub const 新建_标题: &str = "新建项目";
+pub const 新建_项目名: &str = "项目名称";
+pub const 新建_项目名提示: &str = "例如：第三期";
+pub const 新建_源视频: &str = "源视频";
+pub const 新建_源提示: &str = "把视频拖进窗口，或粘贴完整路径";
+pub const 新建_创建: &str = "创建";
+pub const 新建_取消: &str = "取消";
+pub const 新建_错_无源: &str = "请填写源视频路径（也可以把视频拖进窗口）";
+pub fn 新建_错_找不到(路径: &str) -> String {
+    format!("找不到这个文件：{路径}")
+}
+
+// ── 开始页 ──
+pub const 开始_欢迎: &str = "欢迎使用 暂停喵，主人";
+pub const 开始_最近使用: &str = "最近使用项";
+pub const 开始_列_名称: &str = "名称";
+pub const 开始_列_最后操作: &str = "最后操作";
+pub const 开始_空_没有存档: &str = "还没有存档 —— 点左下「新建项目」开始";
+pub const 开始_新建工作区: &str = "新建工作区";
+pub const 开始_主页: &str = "主页";
+
+// ── 导出页：骨架 ──
+pub const 导出_预览: &str = "导出预览";
+pub const 导出_目标: &str = "目标";
+pub const 导出_媒体文件: &str = "媒体文件";
+pub const 导出_发布: &str = "发布";
+pub const 导出_云: &str = "云";
+pub const 导出_计划中: &str = "（发布 / 云 计划中）";
+pub const 导出_设置: &str = "设置 · 媒体文件";
+pub const 导出_组_视频: &str = "视频";
+pub const 导出_组_音频: &str = "音频";
+pub const 导出_组_性能: &str = "性能";
+pub const 导出_组_复用器: &str = "多路复用器";
+pub const 导出_空_先打开: &str = "先打开一个项目";
+pub const 导出_空_取帧: &str = "正在取帧…";
+pub const 导出_底条_提示: &str = "确认设置后点右边「导出」";
+
+// ── 导出页：范围 / 缩放 ──
+pub const 导出_输出文件名: &str = "输出文件名";
+pub const 导出_范围: &str = "范围";
+pub const 导出_整个源: &str = "整个源";
+pub const 导出_自定义: &str = "自定义";
+pub const 导出_缩放: &str = "缩放";
+/// 缩放预设档（"自定义"只由拖把手进入，不在下拉里给选）
+pub const 导出_缩放档: [&str; 4] = ["缩放以适合", "2×", "4×", "8×"];
+pub const 导出_缩放_自定义: &str = "自定义";
+
+// ── 导出页：工具行的播放控制（提示一律走浮层）──
+pub const 导出_钮_设入点: &str = "[";
+pub const 导出_钮_上一帧: &str = "◀";
+pub const 导出_钮_播放: &str = "▶";
+pub const 导出_钮_暂停: &str = "⏸";
+pub const 导出_钮_下一帧: &str = "▶|";
+pub const 导出_钮_设出点: &str = "]";
+pub const 提示_设入点: &str = "当前帧设为入点";
+pub const 提示_上一帧: &str = "上一帧";
+pub const 提示_播放暂停: &str = "播放 / 暂停";
+pub const 提示_下一帧: &str = "下一帧";
+pub const 提示_设出点: &str = "当前帧设为出点";
+
+// ── 导出页：信息面板（来源 / 输出 两栏）──
+pub const 导出_信息_来源: &str = "来源";
+pub const 导出_信息_输出: &str = "输出";
+pub const 导出_信息_文件: &str = "文件";
+pub const 导出_信息_视频: &str = "视频";
+pub const 导出_信息_音频: &str = "音频";
+pub const 导出_信息_时长: &str = "时长";
+pub const 导出_信息_格式: &str = "格式";
+pub const 导出_信息_帧数: &str = "帧数";
+pub const 导出_音频_无: &str = "无音频";
+pub const 导出_音频_不保留: &str = "不保留";
+pub const 导出_音频_完整: &str = "完整导出 MP3";
+pub const 导出_音频_跟随: &str = "跟随剪切（原样复制）";
+pub const 导出_音频_不导出: &str = "无（不导出）";
+pub const 导出_音频_跟随格式: &str = "跟随原格式";

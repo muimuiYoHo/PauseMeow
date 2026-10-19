@@ -3370,7 +3370,7 @@ impl App {
         // （原「CUDA 硬解」开关 2026-10-16 退役：硬解 = 「导出硬件」的
         //   CUDA 档的一部分，见 engine::export::导出硬件）
         // 输出名：一行文本，不画框（跟 PR 的"值"同款观感）
-        crate::theme::属性文本行(ui, "输出文件名", &mut self.out_name);
+        crate::theme::属性文本行(ui, T::导出_输出文件名, &mut self.out_name);
     }
 
     /// 性能组（2026-10-19 用户定：放在「音频」下面）—— 现在只有 CPU 分段，
@@ -4918,7 +4918,7 @@ impl App {
                 .insert(egui::TextStyle::Heading, egui::FontId::proportional(12.0));
         });
 
-        egui::Window::new("新建项目")
+        egui::Window::new(T::新建_标题)
             .collapsible(false)
             .resizable(false)
             // ⚠️ **不用 `anchor`**：它会把窗口钉死在锚点上、拖不动（用户要能拖）。
@@ -4958,17 +4958,17 @@ impl App {
                 ui.set_width(440.0);
                 let 弱 = ui.visuals().weak_text_color();
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("项目名称").size(12.0).color(弱));
+                ui.label(egui::RichText::new(T::新建_项目名).size(12.0).color(弱));
                 ui.add(
                     egui::TextEdit::singleline(&mut 名称)
-                        .hint_text("例如：第三期")
+                        .hint_text(T::新建_项目名提示)
                         .desired_width(f32::INFINITY),
                 );
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("源视频").size(12.0).color(弱));
+                ui.label(egui::RichText::new(T::新建_源视频).size(12.0).color(弱));
                 ui.add(
                     egui::TextEdit::singleline(&mut 源)
-                        .hint_text("把视频拖进窗口，或粘贴完整路径")
+                        .hint_text(T::新建_源提示)
                         .desired_width(f32::INFINITY),
                 );
                 if !错误.is_empty() {
@@ -4987,7 +4987,7 @@ impl App {
                         if ui
                             .add(
                                 egui::Button::new(
-                                    egui::RichText::new("创建")
+                                    egui::RichText::new(T::新建_创建)
                                         .color(egui::Color32::WHITE)
                                         .size(13.0),
                                 )
@@ -4999,7 +4999,7 @@ impl App {
                             创建 = true;
                         }
                         ui.add_space(8.0);
-                        if ui.button("取消").clicked() {
+                        if ui.button(T::新建_取消).clicked() {
                             取消 = true;
                         }
                     });
@@ -5025,11 +5025,11 @@ impl App {
         let 源 = self.新建源.trim().to_string();
         let mut 名 = self.新建名称.trim().to_string();
         if 源.is_empty() {
-            self.新建错误 = "请填写源视频路径（也可以把视频拖进窗口）".into();
+            self.新建错误 = T::新建_错_无源.into();
             return;
         }
         if !std::path::Path::new(&源).exists() {
-            self.新建错误 = format!("找不到这个文件：{源}");
+            self.新建错误 = T::新建_错_找不到(&源);
             return;
         }
         if 名.is_empty() {
@@ -5289,7 +5289,7 @@ impl App {
                     if ui
                         .add_sized(
                             [ui.available_width(), 30.0],
-                            egui::Button::new(egui::RichText::new("新建工作区").size(12.0))
+                            egui::Button::new(egui::RichText::new(T::开始_新建工作区).size(12.0))
                                 .frame(false),
                         )
                         .clicked()
@@ -5324,12 +5324,12 @@ impl App {
             ui.vertical_centered(|ui| {
                 // 用户定（2026-10-19 晚）：**欢迎语这一带上下要高一点**（不是字号变大）
                 // —— 字号保持 24，靠上下留白把这一块撑高
-                ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(24.0).color(强));
+                ui.label(egui::RichText::new(T::开始_欢迎).size(24.0).color(强));
             });
             ui.add_space(96.0);
             ui.horizontal(|ui| {
                 // 用户定（2026-10-19 三改）：标题**小一点** 19 → 16
-                ui.label(egui::RichText::new("最近使用项").size(16.0).strong());
+                ui.label(egui::RichText::new(T::开始_最近使用).size(16.0).strong());
                 // 用户定（2026-10-19 三改）：这里原来有个「最后操作 ↓」（和表头那列
                 // 重名，两个"最后操作"看着莫名其妙）—— **先隐藏**，位置留给搜索框。
                 // 标题右侧先空着；TODO(搜索)：在这里放一个搜索框
@@ -5339,10 +5339,10 @@ impl App {
             ui.add_space(8.0);
             // 表头
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("名称").size(12.0).color(弱));
+                ui.label(egui::RichText::new(T::开始_列_名称).size(12.0).color(弱));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // 用户定（2026-10-19 三改）：**删除帧 / 帧数两列先去掉**
-                    ui.label(egui::RichText::new("最后操作").size(12.0).color(弱));
+                    ui.label(egui::RichText::new(T::开始_列_最后操作).size(12.0).color(弱));
                 });
             });
             // 用户定：**表头（类型栏）下面也给一条分隔线**
@@ -5352,7 +5352,7 @@ impl App {
             if self.存档列表.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("还没有存档 —— 点左下「新建项目」开始").size(12.0).color(弱));
+                    ui.label(egui::RichText::new(T::开始_空_没有存档).size(12.0).color(弱));
                 });
             } else {
                 let mut 行: Vec<crate::save::索引条> = self
@@ -5426,7 +5426,7 @@ impl App {
                         ui.label(egui::RichText::new(报).size(12.0).color(弱));
                     } else {
                         ui.label(
-                            egui::RichText::new("确认设置后点右边「导出」")
+                            egui::RichText::new(T::导出_底条_提示)
                                 .size(12.0)
                                 .color(弱),
                         );
@@ -5463,7 +5463,7 @@ impl App {
             .resizable(false)
             .show(ui, |ui| {
                 ui.add_space(12.0);
-                ui.label(egui::RichText::new("目标").size(13.0).strong());
+                ui.label(egui::RichText::new(T::导出_目标).size(13.0).strong());
                 ui.add_space(8.0);
                 // 媒体文件（当前唯一可用目标；选中用背景色）
                 let (行, _) = ui.allocate_exact_size(
@@ -5475,16 +5475,16 @@ impl App {
                 ui.painter().text(
                     egui::pos2(行.left() + 10.0, 行.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "媒体文件",
+                    T::导出_媒体文件,
                     egui::FontId::proportional(13.0),
                     ui.visuals().text_color(),
                 );
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("发布").size(12.0).color(弱));
-                ui.label(egui::RichText::new("云").size(12.0).color(弱));
+                ui.label(egui::RichText::new(T::导出_发布).size(12.0).color(弱));
+                ui.label(egui::RichText::new(T::导出_云).size(12.0).color(弱));
                 ui.add_space(6.0);
                 ui.label(
-                    egui::RichText::new("（发布 / 云 计划中）")
+                    egui::RichText::new(T::导出_计划中)
                         .size(11.0)
                         .color(弱),
                 );
@@ -5496,7 +5496,7 @@ impl App {
             .resizable(false)
             .show(ui, |ui| {
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("设置 · 媒体文件").size(13.0).strong());
+                ui.label(egui::RichText::new(T::导出_设置).size(13.0).strong());
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
@@ -5505,11 +5505,11 @@ impl App {
                         self.导出设置_常规(ui);
                         // 用户定 2026-10-19：常规下面**不要白线**，留点空就够
                         ui.add_space(8.0);
-                        self.导出设置组(ui, 0, "视频");
-                        self.导出设置组(ui, 1, "音频");
+                        self.导出设置组(ui, 0, T::导出_组_视频);
+                        self.导出设置组(ui, 1, T::导出_组_音频);
                         // 性能组在音频下面（用户定 2026-10-19）
-                        self.导出设置组(ui, 2, "性能");
-                        self.导出设置组(ui, 3, "多路复用器");
+                        self.导出设置组(ui, 2, T::导出_组_性能);
+                        self.导出设置组(ui, 3, T::导出_组_复用器);
                     });
             });
 
@@ -5614,7 +5614,7 @@ impl App {
                         |ui| {
                             ui.set_width(栏宽);
                             ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("来源").size(13.5).strong());
+                                ui.label(egui::RichText::new(T::导出_信息_来源).size(13.5).strong());
                                 ui.label(egui::RichText::new(&源名).size(12.0));
                             });
                             ui.add_space(5.0);
@@ -5634,15 +5634,15 @@ impl App {
                                 }
                                 None => "—".to_string(),
                             };
-                            行(ui, "视频", &视频行);
+                            行(ui, T::导出_信息_视频, &视频行);
                             let 音频行 = if !self.keep_audio {
-                                "无（不导出）".to_string()
+                                T::导出_音频_不导出.to_string()
                             } else if self.音频完整导出 {
-                                "完整导出 MP3".to_string()
+                                T::导出_音频_完整.to_string()
                             } else {
-                                "跟随剪切（原样复制）".to_string()
+                                T::导出_音频_跟随.to_string()
                             };
-                            行(ui, "音频", &音频行);
+                            行(ui, T::导出_信息_音频, &音频行);
                         },
                     );
                     ui.add_space(28.0);
@@ -5652,7 +5652,7 @@ impl App {
                         egui::Layout::top_down(egui::Align::LEFT),
                         |ui| {
                             ui.set_width(栏宽);
-                            ui.label(egui::RichText::new("输出").size(13.5).strong());
+                            ui.label(egui::RichText::new(T::导出_信息_输出).size(13.5).strong());
                             ui.add_space(5.0);
                             // 只留"编码 · 尺寸 · 容器 · 硬件"——范围/fps 上面都有了，
                             // 堆太多会撑成两行（用户嫌信息面板高）
@@ -5667,19 +5667,19 @@ impl App {
                                     })
                                     .unwrap_or_else(|| "—".to_string()),
                             );
-                            行(ui, "视频", &输出视频);
+                            行(ui, T::导出_信息_视频, &输出视频);
                             let 输出音频 = if !self.keep_audio {
-                                "无音频".to_string()
+                                T::导出_音频_无.to_string()
                             } else {
                                 engine::export::音频格式表
                                     .get(self.音频导出格式)
                                     .map(|f| f.名称.to_string())
-                                    .unwrap_or_else(|| "跟随原格式".into())
+                                    .unwrap_or_else(|| T::导出_音频_跟随格式.into())
                             };
                             行(ui, "音频", &输出音频);
                             行(
                                 ui,
-                                "帧数",
+                                T::导出_信息_帧数,
                                 &format!(
                                     "{范围保留} 帧（删 {}）",
                                     (范围止 - 范围起).saturating_sub(范围保留)
@@ -5704,12 +5704,12 @@ impl App {
 
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("导出预览").size(13.0).strong());
+                ui.label(egui::RichText::new(T::导出_预览).size(13.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(
                         egui::RichText::new(format!(
                             "{} · {} 帧 · {}",
-                            if self.导出范围 == 0 { "整个源" } else { "自定义" },
+                            if self.导出范围 == 0 { T::导出_整个源 } else { T::导出_自定义 },
                             范围止 - 范围起,
                             时间码(范围止 - 范围起, fps)
                         ))
@@ -5777,9 +5777,9 @@ impl App {
                     rect.center(),
                     egui::Align2::CENTER_CENTER,
                     if self.analysis.is_none() {
-                        "先打开一个项目"
+                        T::导出_空_先打开
                     } else {
-                        "正在取帧…"
+                        T::导出_空_取帧
                     },
                     egui::FontId::proportional(12.0),
                     弱,
@@ -6117,7 +6117,7 @@ impl App {
                     egui::vec2(栏, 30.0),
                     egui::Layout::left_to_right(egui::Align::Center),
                     |ui| {
-                        ui.label(egui::RichText::new("范围").size(12.0).color(弱));
+                        ui.label(egui::RichText::new(T::导出_范围).size(12.0).color(弱));
                         ui.add_space(8.0);
                         egui::ComboBox::from_id_salt("导出_范围")
                             .selected_text(if self.导出范围 == 0 {
@@ -6155,24 +6155,32 @@ impl App {
                         ui.add_space(((栏 - 138.0) * 0.5).max(2.0));
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
-                            if 钮(ui, "[", "当前帧设为入点") {
+                            if 钮(ui, T::导出_钮_设入点, T::提示_设入点) {
                                 self.入点 = self.cur.min(帧数.saturating_sub(1));
                                 if self.出点 == 0 || self.出点 <= self.入点 {
                                     self.出点 = 帧数;
                                 }
                                 self.导出范围 = 1;
                             }
-                            if 钮(ui, "◀", "上一帧") {
+                            if 钮(ui, T::导出_钮_上一帧, T::提示_上一帧) {
                                 self.cur = self.cur.saturating_sub(1);
                             }
-                            if 钮(ui, if self.playing { "⏸" } else { "▶" }, "播放 / 暂停") {
+                            if 钮(
+                                ui,
+                                if self.playing {
+                                    T::导出_钮_暂停
+                                } else {
+                                    T::导出_钮_播放
+                                },
+                                T::提示_播放暂停,
+                            ) {
                                 let 播 = !self.playing;
                                 self.设播放(播);
                             }
-                            if 钮(ui, "▶|", "下一帧") {
+                            if 钮(ui, T::导出_钮_下一帧, T::提示_下一帧) {
                                 self.cur = (self.cur + 1).min(帧数.saturating_sub(1));
                             }
-                            if 钮(ui, "]", "当前帧设为出点") {
+                            if 钮(ui, T::导出_钮_设出点, T::提示_设出点) {
                                 self.出点 = (self.cur + 1).min(帧数);
                                 if self.出点 <= self.入点 {
                                     self.入点 = self.出点.saturating_sub(1);
@@ -6184,7 +6192,13 @@ impl App {
                 );
 
                 // 右栏：缩放（右对齐；标签在框左侧 → 用从右往左铺）
-                let 档 = ["缩放以适合", "2×", "4×", "8×", "自定义"];
+                let 档 = [
+                    T::导出_缩放档[0],
+                    T::导出_缩放档[1],
+                    T::导出_缩放档[2],
+                    T::导出_缩放档[3],
+                    T::导出_缩放_自定义,
+                ];
                 let 倍 = if 视止 > 视起 {
                     帧数.max(1) as f32 / (视止 - 视起) as f32
                 } else {
@@ -6217,7 +6231,7 @@ impl App {
                                 }
                             });
                         ui.add_space(8.0);
-                        ui.label(egui::RichText::new("缩放").size(12.0).color(弱));
+                        ui.label(egui::RichText::new(T::导出_缩放).size(12.0).color(弱));
                     },
                 );
             });
