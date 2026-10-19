@@ -5203,6 +5203,8 @@ impl App {
                         清单.sort_by(|a, b| b.1.cmp(&a.1));
                         for (名, 时) in 清单 {
                             ui.horizontal(|ui| {
+                                // 用户定（2026-10-19 三改）：子项**间距大一点**
+                                ui.set_min_height(26.0);
                                 ui.add_space(16.0);
                                 if ui
                                     .add(
@@ -5226,6 +5228,7 @@ impl App {
                                     },
                                 );
                             });
+                            ui.add_space(6.0); // 子项之间的呼吸感
                         }
                     }
                 }
@@ -5275,11 +5278,12 @@ impl App {
             });
             ui.add_space(96.0);
             ui.horizontal(|ui| {
-                // 用户定：最近使用项**文本大一点** 15 → 19
-                ui.label(egui::RichText::new("最近使用项").size(19.0).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("最后操作 ↓").size(11.0).color(弱));
-                });
+                // 用户定（2026-10-19 三改）：标题**小一点** 19 → 16
+                ui.label(egui::RichText::new("最近使用项").size(16.0).strong());
+                // 用户定（2026-10-19 三改）：这里原来有个「最后操作 ↓」（和表头那列
+                // 重名，两个"最后操作"看着莫名其妙）—— **先隐藏**，位置留给搜索框。
+                // 标题右侧先空着；TODO(搜索)：在这里放一个搜索框
+                // （`ui.with_layout(right_to_left, |ui| ui.add(TextEdit::singleline(...)))`）
             });
             // 用户定（2026-10-19）：标题下面**不放白线**
             ui.add_space(8.0);
@@ -5287,10 +5291,14 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("名称").size(12.0).color(弱));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("删除帧    帧数    最后操作").size(12.0).color(弱));
+                    // 用户定（2026-10-19 三改）：**删除帧 / 帧数两列先去掉**
+                    ui.label(egui::RichText::new("最后操作").size(12.0).color(弱));
                 });
             });
-            ui.add_space(6.0);
+            // 用户定：**表头（类型栏）下面也给一条分隔线**
+            ui.add_space(4.0);
+            crate::theme::内部分隔线(ui);
+            ui.add_space(4.0);
             if self.存档列表.is_empty() {
                 ui.add_space(24.0);
                 ui.vertical_centered(|ui| {
@@ -5305,27 +5313,16 @@ impl App {
                     .collect();
                 行.sort_by(|a, b| b.最后操作.cmp(&a.最后操作));
                 for e in 行 {
-                    // 用户定：行高太小 → 每行撑到 34px（名称也放大一号）
+                    // 用户定（2026-10-19 三改）：行高 **×3**（34 → 102）；
+                    // 「删 N / N 帧」两列先删掉，只留名称 + 最后操作
                     ui.horizontal(|ui| {
-                        ui.set_min_height(34.0);
+                        ui.set_min_height(102.0);
                         ui.label(egui::RichText::new(&e.名).size(14.0));
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
                             |ui| {
                                 ui.label(
                                     egui::RichText::new(相对时间(e.最后操作))
-                                        .size(11.0)
-                                        .color(弱),
-                                );
-                                ui.add_space(20.0);
-                                ui.label(
-                                    egui::RichText::new(format!("{} 帧", e.帧数))
-                                        .size(11.0)
-                                        .color(弱),
-                                );
-                                ui.add_space(20.0);
-                                ui.label(
-                                    egui::RichText::new(format!("删 {}", e.删除))
                                         .size(11.0)
                                         .color(弱),
                                 );
@@ -5356,12 +5353,11 @@ impl App {
         let 弱 = ui.visuals().weak_text_color();
         let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
 
-        // ── 底部决定面板（可拖 44~140）：进度 + 导出/取消 ──
+        // ── 底部决定面板（**固定高，不可拖** —— 用户定 2026-10-19：
+        //    就是一个放进度 + 导出/取消的条，拖高度没有意义）
         egui::Panel::bottom("导出_底条")
-            .resizable(true)
-            .default_size(56.0)
-            .min_size(44.0)
-            .max_size(140.0)
+            .resizable(false)
+            .exact_size(56.0)
             .show_separator_line(true)
             .show(ui, |ui| {
                 let (阶段, 进度) = {
