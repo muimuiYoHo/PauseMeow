@@ -596,6 +596,8 @@ fn 跑段版(
 
     let 锚们: Vec<Arc<decode::锚通道>> =
         (0..段数 - 1).map(|_| Arc::new(decode::锚通道::new())).collect();
+    // 合并滤镜只算一次（GPU 段用 canvasgrab，CPU 段用它）
+    let 合并vf = decode::vf_合并();
     let 结果们 = Mutex::new(Vec::<(usize, Result<decode::段扫描产物, String>)>::new());
     let 起 = Instant::now();
     // 段版进度注册（2026-10-17）：各段槽清零——段内写全局帧位，总进度 = 各段 min。
@@ -631,7 +633,7 @@ fn 跑段版(
             let (段ffmpeg, 段vf): (&str, &str) = if 用gpu {
                 (ffmpeg_mui.unwrap_or(ffmpeg), "canvasgrab")
             } else {
-                (ffmpeg, decode::VF_合并)
+                (ffmpeg, 合并vf.as_str())
             };
             let mut 解码参数前: Vec<String> = Vec::new();
             if 用gpu {

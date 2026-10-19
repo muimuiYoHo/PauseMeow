@@ -1143,7 +1143,7 @@ fn 快进锚定_带门槛(
         .args(解码参数)
         .args(["-ss", &t0s, "-i", video])
         .args(["-frames:v", "22", "-map", "0:v:0"])
-        .args(["-vf", crate::engine::decode::VF_合并])
+        .args(["-vf", &crate::engine::decode::vf_合并()])
         .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .output()
     {
@@ -3310,7 +3310,7 @@ mod tests {
             .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
             .args(["-i", 视频.to_string_lossy().as_ref()])
             .args(["-map", "0:v:0"])
-            .args(["-vf", crate::engine::decode::VF_合并])
+            .args(["-vf", &crate::engine::decode::vf_合并()])
             .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
             .output()
             .expect("跑全解 rawvideo");

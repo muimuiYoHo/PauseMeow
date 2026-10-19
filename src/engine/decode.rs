@@ -25,8 +25,10 @@ pub const VF_SMALL: &str = "scale=400:225:flags=area+accurate_rnd,format=gray";
 /// 第 2 遍用的滤镜链：只裁右上角 HUD 区（**原生分辨率**，缩了图标就认不出）。
 /// 从 `hud::HUD_CROP` 推导，保证裁剪窗口与锚点坐标系永远一致。
 pub fn vf_hud() -> String {
-    let [x, y, w, h] = crate::engine::hud::HUD_CROP;
-    format!("crop={}:{}:{}:{},format=gray", w, h, x, y)
+    // 与 [`vf_合并`] 同一套**比例裁剪**（1080p 标定点 / 1920×1080），再缩回 360×150：
+    // 1440p 素材的按钮等比放大右移，固定像素裁不到（实测大按钮 0 帧）。
+    // 缩放回固定尺寸 → 模板/锚点/`HUD_BYTES` 全部不用改。
+    "crop=iw*0.1875:ih*0.13889:iw*0.8125:0,scale=360:150:flags=bilinear,format=gray".to_string()
 }
 
 /// 第 2 遍一帧的字节数（原生分辨率裁 360×150 灰度）。
@@ -1357,7 +1359,7 @@ pub fn scan_small(
 //    （16T：20.7s ≈ 单链 20.2s，28432 帧 / 通用-1 实测）。
 
 /// 合并帧一帧的字节数：上 400×225（帧差图）+ 下 400×150（HUD 区 + 右侧 pad）。
-/// 对应 [`VF_合并`] 的 `vstack` 输出（400×375 灰度）。
+/// 对应 [`vf_合并`] 的 `vstack` 输出（400×375 灰度）。
 pub const 合并帧字节: usize = 400 * 375;
 
 /// 合并链的滤镜链：一次解码 → `split` 两路 → `vstack` 拼成单帧单流。
@@ -1375,8 +1377,23 @@ pub const 合并帧字节: usize = 400 * 375;
 /// 格式声明）把输入拉齐到规范布局，**seek 输出与顺序输出逐字节一致**；
 /// 且它本身是**无操作声明**（顺序下与原链输出逐字节相同，语义不变）。
 /// ⚠️ `area+accurate_rnd` 与 [`VF_SMALL`] 同步（GPU 混合前提，理由见其文档）。
-pub const VF_合并: &str =
-    "split[a][b];[a]format=yuv420p,scale=400:225:flags=area+accurate_rnd,format=gray[a1];[b]format=yuv420p,crop=360:150:1560:0,format=gray[b1];[b1]pad=400:150:0:0[b2];[a1][b2]vstack";
+pub fn vf_合并() -> String {
+    // HUD 区按**素材比例**裁右上角再缩回 360×150 —— 模板/锚点是 1080p 标定的，
+    // 1440p/4K 素材的按钮会等比放大并右移下移，固定像素裁剪会**完全裁不到**
+    // （实测 1440p：大按钮命中 0 帧、0 段；1080p 是 56 帧 / 2 段）。
+    //
+    // 用 `iw/ih` 表达式而不是传分辨率进来：**滤镜自己算，不用提前探测宽高**。
+    // 比例 = 1080p 标定点 / 1920×1080：
+    //   crop w 360/1920=0.1875 · h 150/1080=0.13889 · x 1560/1920=0.8125
+    //   → 1440p 得 480×200 @ (2080,0)，scale 回 360×150 后落在同一坐标系
+    // 1080p 时 crop 正好 360×150，`scale=360:150` 是恒等变换（swscale 直通，零开销）。
+    "split[a][b];\
+     [a]format=yuv420p,scale=400:225:flags=area+accurate_rnd,format=gray[a1];\
+     [b]format=yuv420p,crop=iw*0.1875:ih*0.13889:iw*0.8125:0,scale=360:150:flags=bilinear,format=gray[b1];\
+     [b1]pad=400:150:0:0[b2];\
+     [a1][b2]vstack"
+        .to_string()
+}
 
 /// 从合并帧里拆出 HUD 区（360×150 连续灰度，共 [`HUD_BYTES`] 字节）写进 `dst`。
 ///
@@ -1477,7 +1494,8 @@ pub fn scan_合并(
     // v2（2026-10-17）：合并链顺带收集「帧哈希表」——读帧循环里对每帧算
     // 采样哈希（见 `采样哈希`；全片 ~193MB 扫描、~0.1s 量级），供导出侧
     // 快进锚定对位。不依赖 showinfo（mui 没有它）。
-    let mut child = match spawn(ffmpeg, video, VF_合并, 解码参数) {
+    let 合并vf = vf_合并();
+    let mut child = match spawn(ffmpeg, video, &合并vf, 解码参数) {
         Ok(c) => c,
         Err(e) => {
             push_log(sh, e);
