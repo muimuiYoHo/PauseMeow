@@ -4909,6 +4909,27 @@ impl App {
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, -30.0))
+            // 用户定 2026-10-19：窗口底色 **#1A1A1A**（比面板深一档，浮起来）。
+            // ⚠️ egui 的子窗口画在**同一张画布**上，没有 `backdrop-filter` 那种
+            //    "背景模糊"：半透明会**直接透出下面的 UI**（清晰、不模糊），很脏。
+            //    所以用实色，靠阴影把层次拉出来。
+            .frame(
+                // ⚠️ egui 0.36 的 `Context` 没有 `style()`，这里直接手搓 Frame
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(14))
+                    .fill(egui::Color32::from_rgb(0x1A, 0x1A, 0x1A))
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        egui::Color32::from_rgb(0x33, 0x33, 0x33),
+                    ))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .shadow(egui::epaint::Shadow {
+                        offset: [0, 10],
+                        blur: 28,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(170),
+                    }),
+            )
             .open(&mut 开)
             .show(ctx, |ui| {
                 ui.set_width(440.0);
@@ -5313,10 +5334,10 @@ impl App {
                     .collect();
                 行.sort_by(|a, b| b.最后操作.cmp(&a.最后操作));
                 for e in 行 {
-                    // 用户定（2026-10-19 三改）：行高 **×3**（34 → 102）；
+                    // 用户定（2026-10-19 四改）：行高 **×2**（34 → 68，×3 太大）；
                     // 「删 N / N 帧」两列先删掉，只留名称 + 最后操作
                     ui.horizontal(|ui| {
-                        ui.set_min_height(102.0);
+                        ui.set_min_height(68.0);
                         ui.label(egui::RichText::new(&e.名).size(14.0));
                         ui.with_layout(
                             egui::Layout::right_to_left(egui::Align::Center),
@@ -5510,6 +5531,9 @@ impl App {
                 let 栏宽 = ((ui.available_width() - 28.0) * 0.5).max(160.0);
                 let 行 = |ui: &mut egui::Ui, 名: &str, 值: &str| {
                     ui.horizontal_top(|ui| {
+                        // 明细**缩进**，和顶格的「来源 / 输出」标题明显错开
+                        // （用户定 2026-10-19）
+                        ui.add_space(22.0);
                         ui.label(
                             egui::RichText::new(format!("{名}:"))
                                 .size(12.0)
