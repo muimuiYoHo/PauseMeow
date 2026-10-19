@@ -999,13 +999,17 @@ fn run_export(
             break;
         }
     }
-    let (区间, 统计, 分析毫秒) = {
+    let (区间, 统计, 分析毫秒, 真fps) = {
         let g = sh.lock().unwrap_or_else(|e| e.into_inner());
         let r = g.result.as_ref().expect("无分析结果");
         let iv = engine::export::保留区间(&r.states, r.frames);
         let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &cfg);
-        (iv, st, r.elapsed_ms)
+        (iv, st, r.elapsed_ms, r.fps)
     };
+    // ★ 真帧率覆盖（2026-10-19 实锤）：CLI 入口的 `fps` 只是占位，
+    //   引擎分析时会 probe 素材真帧率写进 `Analysis::fps`。60fps 素材若按 30fps
+    //   去切时间轴，导出只留下**一半帧**（实测 s2：292 帧源只出 101 帧）。
+    let fps = if 真fps > 0.0 { 真fps } else { fps };
     // ── 分析结果 ──
     // 这组数字**必须打出来**：报告要拿它跟 Python 版比「判定结果一不一致 / 到底删了多少帧」，
     // 只比墙钟只能比快慢，比不出「剪得对不对」。以前这里只打一行「帧数 N / 保留 M 段」，
