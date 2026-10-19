@@ -1531,12 +1531,12 @@ pub fn 日志_NCC硬件(短名: &str, 就绪: bool) -> String {
 // ── 新建项目子窗口 ──
 pub const 新建_标题: &str = "新建项目";
 pub const 新建_项目名: &str = "项目名称";
-pub const 新建_项目名提示: &str = "例如：第三期";
+pub const 新建_项目名提示: &str = "例如：喵喵喵";
 pub const 新建_源视频: &str = "源视频";
-pub const 新建_源提示: &str = "把视频拖进窗口，或粘贴完整路径";
+pub const 新建_源提示: &str = "把视频拖进窗口 / 粘贴完整路径";
 pub const 新建_创建: &str = "创建";
 pub const 新建_取消: &str = "取消";
-pub const 新建_错_无源: &str = "请填写源视频路径（也可以把视频拖进窗口）";
+pub const 新建_错_无源: &str = "在这里写视频路径 / 直接拖入";
 pub fn 新建_错_找不到(路径: &str) -> String {
     format!("找不到这个文件：{路径}")
 }

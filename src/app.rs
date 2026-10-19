@@ -198,6 +198,8 @@ pub struct 新建窗态 {
     pub 亚克力试过: bool,
     /// 应用当前是不是深色（亚克力/遮罩要跟着变）
     pub 深色: bool,
+    /// 宽度按内容算过一次了（只在首帧算，之后交给用户拖动/记住）
+    pub 宽已算: bool,
 }
 
 impl Default for 新建窗态 {
@@ -210,6 +212,7 @@ impl Default for 新建窗态 {
             动作: 0,
             亚克力试过: false,
             深色: true,
+            宽已算: false,
         }
     }
 }
@@ -4937,6 +4940,7 @@ impl App {
             g.动作 = 0;
             g.亚克力试过 = false;
             g.深色 = self.dark;
+            g.宽已算 = false;
             g.要开 = true;
         }
         self.新建窗 = true;
@@ -5011,7 +5015,7 @@ impl App {
         // ── 原生子窗口 ──
         let mut 构 = egui::ViewportBuilder::default()
             .with_title(T::新建_标题)
-            .with_inner_size([520.0, 270.0])
+            .with_inner_size([420.0, 270.0])
             .with_min_inner_size([420.0, 260.0])
             .with_resizable(false)
             // 标题栏的 X **去掉**（用户 2026-10-19：关闭控件点了没用）——
@@ -5145,6 +5149,40 @@ impl App {
                             );
                         });
                     });
+
+                // ── 窗口**宽度**按内容算一次（用户 2026-10-19：要做，但留最小尺寸）──
+                // 宽度只能"一次算准"，之后不再改（否则用户拖过会被拽回来）。
+                if !g.宽已算 {
+                    g.宽已算 = true;
+                    let 量 = |文: &str, 号: f32| {
+                        ctx.fonts_mut(|f| {
+                            f.layout(
+                                文.to_owned(),
+                                egui::FontId::proportional(号),
+                                egui::Color32::WHITE,
+                                f32::INFINITY,
+                            )
+                            .rect
+                            .width()
+                        })
+                    };
+                    let 最宽文 = [
+                        T::新建_项目名提示,
+                        T::新建_源提示,
+                        T::新建_项目名,
+                        T::新建_源视频,
+                    ]
+                    .iter()
+                    .map(|t| 量(t, 12.0))
+                    .fold(0.0_f32, f32::max);
+                    // 36 = 左右 inner_margin(18×2)；+150 = 输入框的舒适余量
+                    let 目标宽 = (最宽文 + 36.0 + 150.0).clamp(420.0, 720.0);
+                    if let Some(当前) = ctx.input(|i| i.viewport().inner_rect) {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                            egui::vec2(目标宽, 当前.height()),
+                        ));
+                    }
+                }
 
                 // ── 窗口高度**自适应内容**（用户 2026-10-19）──
                 // 画完才知道内容多高；差 4px 以上才调，免得每帧抖。
