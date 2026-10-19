@@ -824,7 +824,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
 
     let g = sh.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return Ok(()) };
-    let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &cfg);
+    let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &r.签名, &cfg);
 
     // 两遍各自的耗时 —— 优化性能时先看是哪一遍在吃时间（别再靠猜）
     // 「细分」= 合并链的次瓶颈拆分（帧差/拆帧/NCC）；「退回」= 静默降级留痕。
@@ -865,7 +865,8 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     println!(
         "  拟删除    : {} 帧 / {:.1}s ({:.2}%)",
         st.deleted,
-        st.deleted as f32 / 30.0,
+        // 秒数按**素材真帧率**折算（60fps 素材按 30 算会翻倍，2026-10-19 修）
+        st.deleted as f32 / r.fps.max(1.0),
         st.deleted_ratio * 100.0
     );
     println!(
@@ -1003,7 +1004,7 @@ fn run_export(
         let g = sh.lock().unwrap_or_else(|e| e.into_inner());
         let r = g.result.as_ref().expect("无分析结果");
         let iv = engine::export::保留区间(&r.states, r.frames);
-        let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &cfg);
+        let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &r.签名, &cfg);
         (iv, st, r.elapsed_ms, r.fps)
     };
     // ★ 真帧率覆盖（2026-10-19 实锤）：CLI 入口的 `fps` 只是占位，

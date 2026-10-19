@@ -11,21 +11,34 @@
 //!   · `per_frame = true`（默认，用户选定）—— 只看逐帧条件，暂停片段里"纯暂停"的那部分才剪
 //!   · `per_frame = false` —— 段级最保守：整个暂停片段里只要出现过"操作中"，整段不剪
 
+use crate::engine::decode::{签名帧距, 签名相邻差};
 use crate::engine::{hud::HudState, Cfg, Segment, FRAME_AUTO_DEL, FRAME_NORMAL};
 
 /// 逐帧判定，返回四态掩码（只有 NORMAL / AUTO_DEL 两种）
-pub fn classify(diffs: &[f32], hud: &[HudState], cfg: &Cfg) -> Vec<u8> {
+pub fn classify(diffs: &[f32], hud: &[HudState], 签名: &[u8], cfg: &Cfg) -> Vec<u8> {
     let n = diffs.len();
     let mut out = vec![FRAME_NORMAL; n];
     if n == 0 {
         return out;
     }
     let hud_ok = hud.len() == n;
+    // 跳帧时 diffs 的非采样帧是继承值 → 严格判据（帧差 < freeze_diff）会漏/错，
+    // 段起点整体偏移（实测 +2 帧）。签名逐帧真值 → 用它判「这一帧是不是没动」。
+    // **全路径统一**用签名判「没动」（跳帧时 diffs 不可信；skip=0 用签名也更贴语义：
+    // 暂停屏的物理特征是「画面与参考帧一致」，不是「相邻两帧差值小」）
+    let 签名可用 = 签名.len() >= n * crate::engine::decode::签名字节;
+    let 冻 = |i: usize| -> bool {
+        if 签名可用 {
+            签名相邻差(签名, i).map_or(diffs[i] < cfg.freeze_diff, |d| d < 冻差_相邻)
+        } else {
+            diffs[i] < cfg.freeze_diff
+        }
+    };
 
     // 逐帧三条件
     let cond: Vec<bool> = (0..n)
         .map(|i| {
-            if diffs[i] >= cfg.freeze_diff {
+            if !冻(i) {
                 return false;
             }
             if !cfg.use_hud {
@@ -51,7 +64,7 @@ pub fn classify(diffs: &[f32], hud: &[HudState], cfg: &Cfg) -> Vec<u8> {
     // 段级最保守：先按「冻结 + 暂停态」圈出暂停片段，片段内必须每一帧都满足倍速条件
     let episode: Vec<bool> = (0..n)
         .map(|i| {
-            if diffs[i] >= cfg.freeze_diff {
+            if !冻(i) {
                 return false;
             }
             if !cfg.use_hud {
@@ -95,6 +108,12 @@ pub fn classify(diffs: &[f32], hud: &[HudState], cfg: &Cfg) -> Vec<u8> {
 // 转场污染、滑窗读会被更早段落污染，2026-10-19 实测三种读法结论可不同）。
 /// 段内「冻结」阈值（相邻帧差 < 此值 = 静止；样本实测：冻结 ≤0.5 / 活动 ≥1.8）
 const 冻结差: f32 = 0.6;
+/// 签名域「相邻帧差」的**段级**冻结阈值：对应 diffs 域 `冻结差` 0.6（16×9 太粗会
+/// 放大噪声，实测 0.3 时冻结判对 96.4% / 活动判对 89% —— 配合「单帧容错」够用）。
+const 冻差_相邻_段: f32 = 0.3;
+/// 签名域相邻帧差「没动」阈值：严格判据（diffs < freeze_diff 0.05）的签名对应值。
+/// 实测 skip=0 金标：diff<0.05 组 sig ≤0.08（p99=0.06/max=0.08）→ 0.12 覆盖 100%。
+const 冻差_相邻: f32 = 0.12;
 /// 边冻结「无效」门槛下限：某边连续冻结 ≥ 此帧数才算「无效暂停」（否则视为没有）。
 /// 实际门槛 = max(缓冲合计, 此值)——keep 默认 4+4=8，S2 头 7 帧因此不算边（与标注吻合）。
 const 边门槛_最小: usize = 4;
@@ -287,6 +306,22 @@ pub fn build_segments(
     let 边门槛 = (keep_h + keep_t).max(边门槛_最小);
     let 碎片上限 = keep_h.max(keep_t).max(1); // 「<缓冲帧」的碎散空洞桥接
     let hud_ok = hud.len() == n;
+    // 签名可用 = 每帧都有一份 16×9 签名（合并链/段版/GPU 三路都会采；两遍路径为空）。
+    // **全路径统一**（跳帧时 diffs 是继承值不可信；skip=0 也统一用同一口径，
+    // 否则两套口径给的分类不一致——实测同一块 skip=0 判「行为核心」skip=2 判「无效」）。
+    let 签名可用 = 签名.len() >= n * crate::engine::decode::签名字节;
+    // 阈值标定口（`ZT_SIG_DUMP=<csv>`）：把「diffs（含继承）vs 签名相邻差」逐帧落盘，
+    // 用来校准 `冻差_签名`（一次性诊断，默认不产出文件）。
+    if let Some(p) = std::env::var_os("ZT_SIG_DUMP") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::File::create(&p) {
+            let _ = writeln!(f, "frame,diff,sig");
+            for k in 0..n {
+                let sd = 签名相邻差(签名, k).unwrap_or(-1.0);
+                let _ = writeln!(f, "{},{:.4},{:.4}", k, diffs[k], sd);
+            }
+        }
+    }
 
     // ① 候选 + ② 连通/桥接 + ③ 逐段判定
     let 候选 = |states: &[u8], i: usize| -> bool {
@@ -325,25 +360,56 @@ pub fn build_segments(
             置留(states, s, e);
             continue;
         }
+        // 冻长/活动（2026-10-19 跳帧修正）：跳帧分析时 `diffs` 的非采样帧是继承值，
+        // 拿它数会把冻结带和活动数全算错（实测默认 skip=2 时分类整体跑偏）。
+        // 签名是逐帧真值 → 用「签名相邻帧差」判冻结，并**容忍单帧噪声**：
+        // 16×9 太粗，实测 3.6% 的冻结帧仍会被判成活动；连续 2 帧才算断（真实活动区
+        // 一定是连续多帧，单帧断裂只会是噪声）。也试过「与段首/段尾距离」——
+        // 对缓慢变化太敏感（s2 尾冻从 97 掉到 52，保留位置全错）。
+        let 冻 = |k: usize| -> bool {
+            if 签名可用 {
+                签名相邻差(签名, k).map_or(diffs.get(k).copied().unwrap_or(0.0) < 冻结差, |d| {
+                    d < 冻差_相邻_段
+                })
+            } else {
+                diffs.get(k).copied().unwrap_or(0.0) < 冻结差
+            }
+        };
+        // A：段头往内数「连续冻结」；允许中间夹 1 帧活动（噪声），连续 2 帧活动才算断
         let mut a = 0usize;
         let mut k = s + 1;
-        while k < e && diffs.get(k).copied().unwrap_or(0.0) < 冻结差 {
-            a += 1;
+        let mut 连动 = 0usize;
+        while k < e {
+            if 冻(k) {
+                连动 = 0;
+                a += 1;
+            } else {
+                连动 += 1;
+                if 连动 >= 2 {
+                    break;
+                }
+                // 噪声帧只「不打断」，**不计入 A**（计入会把 s2 的头冻 7 算成 8 → 单边变双边）
+            }
             k += 1;
         }
+        // B：段尾往内数（同规则）
         let mut b = 0usize;
         let mut k = e;
+        let mut 连动 = 0usize;
         while k > s + 1 {
             k -= 1;
-            if diffs.get(k).copied().unwrap_or(0.0) < 冻结差 {
+            if 冻(k) {
+                连动 = 0;
                 b += 1;
             } else {
-                break;
+                连动 += 1;
+                if 连动 >= 2 {
+                    break;
+                }
+                // 同上：噪声帧不计入 B
             }
         }
-        let act = (s + 1..e)
-            .filter(|&k| diffs.get(k).copied().unwrap_or(0.0) >= 冻结差)
-            .count();
+        let act = (s + 1..e).filter(|&k| !冻(k)).count();
         let cross = 对拍(签名, s, e);
         let (st前, st后) = if hud_ok {
             (状态_前(hud, s), 状态_后(hud, e))
@@ -435,8 +501,18 @@ pub fn build_segments(
 /// * **段外**被删（帧差 ≥ 0.5）→ 一定错；
 /// * **无效类**段内出现明显活动（帧差 ≥ 3.0，远超冻结差 0.6）→ 判据错；
 /// * 其余类型的删除皆属设计意图（段首入口跳变 / 中段内容 / 核心无效侧）。
-pub fn 结构性误删(diffs: &[f32], states: &[u8], segments: &[Segment]) -> usize {
+pub fn 结构性误删(diffs: &[f32], states: &[u8], segments: &[Segment], 签名: &[u8]) -> usize {
     let n = diffs.len().min(states.len());
+    // 「明显活动」用签名判（跳帧时 diffs 的继承值虚高，会把设计意图误报成误删：
+    // 实测 skip=2 时 650 帧 diffs≥3 全是继承值，其中 16 帧被误报）
+    let 签名可用 = 签名.len() >= n * crate::engine::decode::签名字节;
+    let 明显活动 = |i: usize| -> bool {
+        if 签名可用 {
+            签名相邻差(签名, i).map_or(diffs[i] >= 3.0, |d| d >= 1.5)
+        } else {
+            diffs[i] >= 3.0
+        }
+    };
     (0..n)
         .filter(|&i| {
             if !matches!(states[i], FRAME_AUTO_DEL | crate::engine::FRAME_MANUAL_DEL) {
@@ -447,7 +523,7 @@ pub fn 结构性误删(diffs: &[f32], states: &[u8], segments: &[Segment]) -> us
                 None => d >= 0.5,
                 Some(s) => match s.类型 {
                     // 段首帧 = 「进入暂停屏」的跳变帧（实测 25~33），删它是设计意图
-                    段类型::无效 => i > s.start && d >= 3.0,
+                    段类型::无效 => i > s.start && 明显活动(i),
                     _ => false,
                 },
             }
@@ -469,11 +545,18 @@ pub struct Stats {
     pub paused_busy: usize,
 }
 
-pub fn stats(diffs: &[f32], hud: &[HudState], states: &[u8], segments: &[Segment], cfg: &Cfg) -> Stats {
+pub fn stats(
+    diffs: &[f32],
+    hud: &[HudState],
+    states: &[u8],
+    segments: &[Segment],
+    签名: &[u8],
+    cfg: &Cfg,
+) -> Stats {
     let n = diffs.len();
     let is_del = |s: u8| s == FRAME_AUTO_DEL || s == crate::engine::FRAME_MANUAL_DEL;
     let deleted = states.iter().filter(|s| is_del(**s)).count();
-    let misdelete = 结构性误删(diffs, states, segments);
+    let misdelete = 结构性误删(diffs, states, segments, 签名);
     let frozen = diffs.iter().filter(|d| **d < cfg.freeze_diff).count();
     let mut paused = 0;
     let mut paused_free = 0;
@@ -537,14 +620,15 @@ mod tests {
     /// 无效·纯冻结块（理想-无效，样本 1/3 形态）：全删、keep=0、类型=无效
     #[test]
     fn 无效_纯冻结块_全删() {
-        let cfg = Cfg::default();
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试）
         let n = 60;
         let mut diffs = vec![3.0f32; n];
         for k in 21..40 {
             diffs[k] = 0.08; // 段内全冻（入口帧 20 是大跳变）
         }
         let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
-        let sg = sig(&vec![0u8; n]);
+        let sg: Vec<u8> = Vec::new(); // 空签名 → 判定退回 diffs 口径（这些用例只验结构）
         let mut st = vec![FRAME_NORMAL; n];
         for k in 20..40 {
             st[k] = FRAME_AUTO_DEL;
@@ -563,7 +647,8 @@ mod tests {
     /// 无效外壳：两边冻结 ≥ 门槛、中间有行为 → 不考虑中间直接全删
     #[test]
     fn 无效外壳_双边冻结_全删() {
-        let cfg = Cfg::default();
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试）
         let n = 80;
         let mut diffs = vec![3.0f32; n];
         for k in 21..35 {
@@ -576,7 +661,7 @@ mod tests {
             diffs[k] = 0.1; // 尾冻 19
         }
         let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
-        let sg = sig(&vec![0u8; n]);
+        let sg: Vec<u8> = Vec::new(); // 空签名 → 判定退回 diffs 口径（这些用例只验结构）
         let mut st = vec![FRAME_NORMAL; n];
         for k in 20..62 {
             st[k] = FRAME_AUTO_DEL;
@@ -595,7 +680,8 @@ mod tests {
     /// → 不得判「无效外壳」全删，按杂鱼缓冲删（只保留头尾缓冲帧）
     #[test]
     fn 双边冻结但跨块大跳_归杂鱼缓冲删() {
-        let cfg = Cfg::default(); // keep 4+4 → 边门槛 8
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试） // keep 4+4 → 边门槛 8
         let n = 90;
         let mut diffs = vec![3.0f32; n];
         for k in 21..35 {
@@ -636,7 +722,8 @@ mod tests {
     /// 行为核心（样本 2 形态）：尾侧无效 → 尾无效区全删 + 核心头尾留缓冲
     #[test]
     fn 行为核心_尾无效_核心留缓冲() {
-        let cfg = Cfg::default();
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试）
         let n = 100;
         let mut diffs = vec![3.0f32; n];
         for k in 21..26 {
@@ -649,7 +736,7 @@ mod tests {
             diffs[k] = 0.1; // 尾冻 46（≥ 门槛 → 尾侧无效）
         }
         let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
-        let sg = sig(&vec![0u8; n]);
+        let sg: Vec<u8> = Vec::new(); // 空签名 → 判定退回 diffs 口径（这些用例只验结构）
         let mut st = vec![FRAME_NORMAL; n];
         for k in 20..80 {
             st[k] = FRAME_AUTO_DEL;
@@ -670,7 +757,8 @@ mod tests {
     /// 杂鱼：无冻边、状态不变、cross 大 → 缓冲删（保留头尾缓冲帧）
     #[test]
     fn 杂鱼_cross大_缓冲删() {
-        let cfg = Cfg::default();
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试）
         let n = 80;
         let mut diffs = vec![3.0f32; n];
         for k in 30..50 {
@@ -695,14 +783,15 @@ mod tests {
     /// 碎片桥接：两块之间 <缓冲帧 的非暂停空洞 → 并入同一段（10-19 用户规则）
     #[test]
     fn 碎片桥接_短空洞并入() {
-        let cfg = Cfg::default();
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试）
         let n = 60;
         let mut diffs = vec![3.0f32; n];
         for k in 21..39 {
             diffs[k] = 0.1;
         }
         let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
-        let sg = sig(&vec![0u8; n]);
+        let sg: Vec<u8> = Vec::new(); // 空签名 → 判定退回 diffs 口径（这些用例只验结构）
         let mut st = vec![FRAME_NORMAL; n];
         for k in 20..30 {
             st[k] = FRAME_AUTO_DEL;
@@ -723,7 +812,8 @@ mod tests {
     /// 按钮候选：hud 位移块（states 全 NORMAL，严格判据没抓到）→ 照样成段缓冲删
     #[test]
     fn 按钮候选_成段缓冲删() {
-        let cfg = Cfg::default();
+        let mut cfg = Cfg::default();
+        cfg.skip = 0; // 这些用例构造的是逐帧 diffs（签名域路径见「跳帧_」测试）
         let n = 60;
         let mut diffs = vec![3.0f32; n];
         for k in 20..27 {
@@ -739,7 +829,7 @@ mod tests {
         for k in 20..40 {
             hud[k] = h(0.82, 0.20); // 暂停屏态
         }
-        let sg = sig(&vec![0u8; n]);
+        let sg: Vec<u8> = Vec::new(); // 空签名 → 判定退回 diffs 口径（这些用例只验结构）
         let mut st = vec![FRAME_NORMAL; n]; // 严格判据没抓到（低保真素材）
         let segs = build_segments(&mut st, &diffs, &hud, &sg, &cfg);
         assert_eq!(segs.len(), 1);
@@ -760,7 +850,7 @@ mod tests {
             diffs[k] = 0.08;
         }
         let hud: Vec<HudState> = (0..n).map(|_| h(0.5, 0.6)).collect();
-        let sg = sig(&vec![0u8; n]);
+        let sg: Vec<u8> = Vec::new(); // 空签名 → 判定退回 diffs 口径（这些用例只验结构）
         let mut st = vec![FRAME_NORMAL; n];
         for k in 20..40 {
             st[k] = FRAME_AUTO_DEL;

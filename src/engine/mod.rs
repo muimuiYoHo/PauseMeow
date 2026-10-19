@@ -101,6 +101,9 @@ pub struct Analysis {
     pub hud: Vec<HudState>,
     pub states: Vec<u8>,
     pub segments: Vec<Segment>,
+    /// 逐帧微型签名（16×9 灰度，144B/帧）——类型判定/误删口径的跨帧信号。
+    /// 两遍路径不采集（空 = 各判定退回 diffs 口径）。
+    pub 签名: Vec<u8>,
     pub source: String,
     pub elapsed_ms: f64,
     /// 判据是否用到了 HUD 信号
@@ -146,7 +149,7 @@ impl Analysis {
     }
     /// 误删风险评估：**结构性**误删（口径见 `classify::结构性误删`，GUI / bench 共用）。
     pub fn certain_misdelete(&self) -> usize {
-        crate::engine::classify::结构性误删(&self.diffs, &self.states, &self.segments)
+        crate::engine::classify::结构性误删(&self.diffs, &self.states, &self.segments, &self.签名)
     }
 }
 
@@ -1432,7 +1435,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         if !diffs.is_empty() && 签名.len() != diffs.len() * decode::签名字节 {
             push_log(&sh, "微型签名不可用（该分析路径未采集）——类型判定降级为缓冲处理");
         }
-        let mut states = classify::classify(&diffs, &hud, &cfg);
+        let mut states = classify::classify(&diffs, &hud, &签名, &cfg);
         let segments = classify::build_segments(&mut states, &diffs, &hud, &签名, &cfg);
         // 段类型统计（10-19）：一次跑完按类型一目了然（调试/验证用，生产也留痕）
         if !segments.is_empty() {
@@ -1477,6 +1480,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             hud,
             states,
             segments,
+            签名: 签名.clone(),
             source: video.clone(),
             elapsed_ms,
             used_hud: cfg.use_hud,
