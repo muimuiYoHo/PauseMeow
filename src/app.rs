@@ -5064,13 +5064,16 @@ impl App {
                     .inner_margin(egui::Margin::symmetric(20, 0)),
             )
             .show(ui, |ui| {
-            ui.add_space(56.0);
+            ui.add_space(72.0);
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(24.0).color(强));
+                // 用户定（2026-10-19 晚）：欢迎语**面积大一点** —— 字号 24 → 34，
+                // 上下留白同步拉开（整块更压得住场）
+                ui.label(egui::RichText::new("欢迎使用 暂停喵，主人").size(34.0).color(强));
             });
-            ui.add_space(48.0);
+            ui.add_space(64.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("最近使用项").size(15.0).strong());
+                // 用户定：最近使用项**文本大一点** 15 → 19
+                ui.label(egui::RichText::new("最近使用项").size(19.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.label(egui::RichText::new("最后操作 ↓").size(11.0).color(弱));
                 });
@@ -5079,9 +5082,9 @@ impl App {
             ui.add_space(8.0);
             // 表头
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("名称").size(11.0).color(弱));
+                ui.label(egui::RichText::new("名称").size(12.0).color(弱));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new("删除帧    帧数    最后操作").size(11.0).color(弱));
+                    ui.label(egui::RichText::new("删除帧    帧数    最后操作").size(12.0).color(弱));
                 });
             });
             ui.add_space(6.0);
