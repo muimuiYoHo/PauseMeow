@@ -477,7 +477,8 @@ impl App {
             存档列表: crate::save::读索引(),
             当前项目: None,
             跳过下次自动存: false,
-            新建窗: false,
+            // `ZT_NEW=1`：启动即弹出「新建项目」子窗口（自动化截图/自检用）
+            新建窗: std::env::var_os("ZT_NEW").is_some(),
             新建名称: String::new(),
             新建源: String::new(),
             新建错误: String::new(),
