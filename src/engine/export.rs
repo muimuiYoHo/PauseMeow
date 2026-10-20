@@ -2343,7 +2343,7 @@ pub fn 完成上报(参: &选项, r: &结果, 用时: f32) {
     let 地板 = crate::engine::decode::读解码地板(&参.视频);
     let 指标 = crate::ui_text::指标行(r.总帧, 用时, 参.fps, 地板);
     crate::notify::通知(
-        crate::log::码::导出_完成,
+        "Info-Export-001",
         &[
             &参.输出.to_string_lossy(),
             &r.实际编码器,

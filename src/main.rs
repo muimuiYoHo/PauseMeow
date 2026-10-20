@@ -69,7 +69,7 @@ fn main() -> eframe::Result<()> {
     // `--notify-test`：系统通知自检（真弹一条，走完整的"共用信息码"链路）
     if args.iter().any(|a| a == "--notify-test") {
         notify::通知(
-            log::码::分析_完成,
+            "Info-Data-012",
             &["600", "1028", "1.0s · 19.5× 实时（自检）"],
         );
         return Ok(());
@@ -489,7 +489,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志("Error-Core-001", &[], true);
             std::process::exit(1);
         }
     };
@@ -511,7 +511,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let 帧 = engine::decode::取hud帧(&ff, path, n, &[]);
     let 解码秒 = t0.elapsed().as_secs_f64();
     if 帧.is_empty() {
-        crate::log::记日志(crate::log::码::没取到帧, &[], true);
+        crate::log::记日志("Error-Core-002", &[], true);
         return Ok(());
     }
     let 实帧 = 帧.len();
@@ -581,7 +581,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志("Error-Core-001", &[], true);
             std::process::exit(1);
         }
     };
@@ -774,7 +774,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志("Error-Core-001", &[], true);
             std::process::exit(1);
         }
     };
@@ -955,7 +955,7 @@ fn run_export(
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志("Error-Core-001", &[], true);
             std::process::exit(1);
         }
     };
