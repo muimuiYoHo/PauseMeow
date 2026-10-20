@@ -1129,6 +1129,14 @@ impl App {
 
     /// 起一次导出。区间来自当前逐帧状态（手动改写过的段也算数）。
     fn 开始导出(&mut self) {
+        crate::log::记日志(
+            "Info-Export-003",
+            &[
+                &format!("格式{}", self.编码格式),
+                &format!("硬件{}", self.导出硬件),
+            ],
+            true,
+        );
         let Some(arc) = self.analysis.as_ref() else {
             return;
         };
@@ -1161,6 +1169,7 @@ impl App {
                 .collect();
         }
         if 区间.is_empty() {
+            crate::log::记日志("Info-Export-004", &[T::导出失败_无保留区间], true);
             engine::push_log(&self.shared, T::导出失败_无保留区间);
             return;
         }
@@ -1384,6 +1393,11 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::下载消息::完成(源, 摘要) => {
+                    crate::log::记日志(
+                        "Info-Plugin-005",
+                        &[&format!("{源}（{摘要}）")],
+                        true,
+                    );
                     engine::push_log(&self.shared, T::日志_下载开始(&源));
                     engine::push_log(
                         &self.shared,
@@ -1403,6 +1417,7 @@ impl App {
                     }
                 }
                 T::下载消息::失败(e) => {
+                    crate::log::记日志("Info-Plugin-006", &[&e.to_string()], true);
                     engine::push_log(&self.shared, format!("下载失败：{e}"));
                     self.下载 = None;
                     self.ff_不可用原因 = e;
@@ -1842,6 +1857,8 @@ impl App {
 
     /// 下载指定插件的全部缺失项（工具→云端直链；引擎→先借用、借不到再下载）。
     fn 开始下载插件(&mut self, 组成: &'static [(&'static str, &'static str)]) {
+        let 首 = 组成.first().map(|(n, _)| *n).unwrap_or("?");
+        crate::log::记日志("Info-Plugin-004", &[首], true);
         if self.dlss下载.is_some() {
             return;
         }
@@ -1904,6 +1921,7 @@ impl App {
     /// 另一种 apartment 初始化过 COM，直接同步调用会冲突（RPC_E_CHANGED_MODE）
     /// —— 这正是一点「系统对话框」就闪退的原因。改成独立线程 + channel 回传。
     fn open_system_dialog(&mut self) {
+        crate::log::记日志("Info-UI-011", &[], false);
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = rfd::FileDialog::new()
@@ -5670,6 +5688,7 @@ impl App {
 
     /// 打开一份存档（开始页列表 / `--open xxx.MuiSave`）。
     fn 打开存档(&mut self, 名: &str) {
+        crate::log::记日志("Info-Data-019", &[名], true);
         match crate::save::读(名) {
             Ok(sv) => {
                 if !std::path::Path::new(&sv.源).exists() {
@@ -5739,10 +5758,10 @@ impl App {
         match 结果 {
             (名, Ok(p)) => {
                 self.当前项目 = Some(名);
-                engine::push_log(&self.shared, format!("已存盘：{}", p.display()));
+                crate::log::记日志("Info-Data-017", &[&p.display().to_string()], false);
                 self.刷新存档索引();
             }
-            (_, Err(e)) => engine::push_log(&self.shared, format!("存盘失败：{e}")),
+            (_, Err(e)) => crate::log::记日志("Info-Data-018", &[&e], true),
         }
     }
 

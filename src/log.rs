@@ -111,6 +111,18 @@ pub mod 码 {
     pub const 分析_完成: &str = "Info-Data-012";
     /// 新建项目（数据 = 项目名, 源路径）
     pub const 新建项目: &str = "Info-Data-014";
+    /// 分析参数（数据 = 段数, 线程, GPU 混合）
+    pub const 分析参数: &str = "Info-Data-015";
+    /// 分析失败（数据 = 原因）
+    pub const 分析失败: &str = "Info-Data-016";
+    /// 存档已保存（数据 = 路径）
+    pub const 存档已保存: &str = "Info-Data-017";
+    /// 存档保存失败（数据 = 原因）
+    pub const 存档保存失败: &str = "Info-Data-018";
+    /// 打开存档（数据 = 名）
+    pub const 打开存档: &str = "Info-Data-019";
+    /// 切页（数据 = 目标）
+    pub const 播放状态: &str = "Info-Data-020";
 
     /// 关闭窗口超时
     pub const 关闭超时: &str = "Warn-Core-001";
@@ -137,6 +149,7 @@ pub mod 码 {
     pub const 插件详情: &str = "Info-UI-009";
     /// 打开关于页（数据 = 页名）
     pub const 打开关于: &str = "Info-UI-010";
+    pub const 系统对话框: &str = "Info-UI-011";
 
     // ── Warn-UI ──
     /// 亚克力开启失败
@@ -159,11 +172,21 @@ pub mod 码 {
     /// 下载插件（数据 = 插件名）
     pub const 下载插件: &str = "Info-Plugin-002";
     pub const 刷新快照: &str = "Info-Plugin-003";
+    /// 下载插件（数据 = 组成名）
+    pub const 下载插件开始: &str = "Info-Plugin-004";
+    /// 下载完成（数据 = 文件/摘要）
+    pub const 下载完成: &str = "Info-Plugin-005";
+    /// 下载失败（数据 = 原因）
+    pub const 下载失败: &str = "Info-Plugin-006";
 
     // ── Info-Export ──
     /// ★ 通知点：导出完成（走 `notify::通知`）
     pub const 导出_完成: &str = "Info-Export-001";
     pub const 导出结果弹窗: &str = "Info-Export-002";
+    /// 开始导出（数据 = 格式/硬件/范围）
+    pub const 开始导出: &str = "Info-Export-003";
+    /// 导出失败（数据 = 原因）
+    pub const 导出失败: &str = "Info-Export-004";
 
     // ── Info-Core ──（启动/计时等通用）
     pub const 会话开始: &str = "Info-Core-001";
@@ -226,6 +249,26 @@ pub(crate) fn 文案(码: &str, 参: &[&str]) -> String {
         // ── 1xxx 分析链 ──
         分析_开始 => 填文案("开始真实分析: {}", 参),
         新建项目 => format!("新建项目：{}（源：{}）", a(0), a(1)),
+        分析参数 => format!("分析参数：{}段 · {}线程 · {}混合", a(0), a(1), a(2)),
+        分析失败 => format!("分析失败：{}", a(0)),
+        存档已保存 => format!("存档已保存：{}", a(0)),
+        存档保存失败 => format!("存档保存失败：{}", a(0)),
+        打开存档 => format!("打开存档：{}", a(0)),
+        播放状态 => format!("播放：{}", a(0)),
+        开始导出 => if 参.is_empty() {
+            "开始导出".to_owned()
+        } else {
+            format!("开始导出：{}", 参.join(" · "))
+        },
+        导出失败 => format!("导出失败：{}", a(0)),
+        下载插件开始 => format!("开始下载插件：{}", a(0)),
+        下载完成 => format!("下载完成：{}", a(0)),
+        下载失败 => format!("下载失败：{}", a(0)),
+        系统对话框 => if a(0).is_empty() {
+            "打开系统文件对话框".to_owned()
+        } else {
+            format!("系统对话框选了：{}", a(0))
+        },
         分析_视频帧数 => {
             let 帧 = a(0);
             let ms: f64 = a(1).parse().unwrap_or(f64::NAN);
