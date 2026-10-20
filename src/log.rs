@@ -128,6 +128,8 @@ pub mod 码 {
 
     /// 关闭窗口超时
     pub const 关闭超时: &str = "Warn-Core-001";
+    /// 信息采集：写 ini / 上报失败
+    pub const 采集失败: &str = "Warn-Core-002";
 
     // ── Error-Core ──
     pub const 未找到ffmpeg: &str = "Error-Core-001";
@@ -202,6 +204,10 @@ pub mod 码 {
     pub const 截图已存: &str = "Info-Core-006";
     /// 设备信息（CPU / 内存 / GPU / 系统 build）
     pub const 设备信息: &str = "Info-Core-007";
+    /// 信息采集：用户选择（同意/拒绝）
+    pub const 采集选择: &str = "Info-Core-011";
+    /// 信息采集：上报成功（摘要）
+    pub const 采集上报: &str = "Info-Core-012";
     /// 兜底码：**尚未细分的自由文本**（保证每条日志都有码）。
 /// 用 `???-???-???` 是为了**一眼就能 grep 出还没分类的地方**，补完就换成真码。
     pub const 自由文本: &str = "???-???-???";
@@ -226,6 +232,9 @@ pub(crate) fn 文案(码: &str, 参: &[&str]) -> String {
         截图请求 => format!("截图已请求（{}s 到点）", a(0)),
         截图已存 => format!("截图已存: {}", a(0)),
         设备信息 => format!("设备：{}", a(0)),
+        采集选择 => format!("信息采集：用户{}", a(0)),
+        采集上报 => format!("信息采集上报：{}", a(0)),
+        采集失败 => format!("信息采集失败：{}", a(0)),
         截图失败 => format!("截图存盘失败: {}", a(0)),
         未找到ffmpeg => "未找到 ffmpeg".to_owned(),
         没取到帧 => "一帧都没取到".to_owned(),

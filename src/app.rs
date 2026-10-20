@@ -217,6 +217,22 @@ impl Default for 新建窗态 {
     }
 }
 
+/// 信息采集窗的共享态（2026-10-20：原生窗口用）。
+pub struct 采集窗态 {
+    pub 邮箱: String,
+    /// 0 无 / 1 同意 / 2 拒绝
+    pub 动作: u8,
+}
+
+impl Default for 采集窗态 {
+    fn default() -> Self {
+        Self {
+            邮箱: String::new(),
+            动作: 0,
+        }
+    }
+}
+
 /// 插件窗口的共享态（2026-10-20：原生窗口用）。
 pub struct 插件窗态 {
     /// 每项状态：0 就绪 / 1 缺失 / 2 下载中 / 3 筹备中
@@ -292,6 +308,9 @@ pub struct App {
     picker_态: std::sync::Arc<std::sync::Mutex<选择器态>>,
     /// 插件窗口的共享态（原生窗口）
     插件态: std::sync::Arc<std::sync::Mutex<插件窗态>>,
+    /// 信息采集窗（首次启动询问；`采集态` 是它的共享态）
+    采集窗: bool,
+    采集态: std::sync::Arc<std::sync::Mutex<采集窗态>>,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -643,6 +662,8 @@ impl App {
             窗口风格: 0,
             picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
             插件态: std::sync::Arc::new(std::sync::Mutex::new(插件窗态::default())),
+            采集窗: crate::collect::要询问(),
+            采集态: std::sync::Arc::new(std::sync::Mutex::new(采集窗态::default())),
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -4182,6 +4203,123 @@ impl App {
         }
 
         // ── 插件（2026-10-17 由「额外组件」改造）──
+        // ── 信息采集（首次启动询问）：**原生窗口**（2026-10-20）──
+        //
+        // 只在 `依赖/信息采集.ini` 不存在时弹（删掉 = 重新问）。
+        // 用户选择写回 ini；同意则带可选邮箱走 `collect::上报`（喵加密后）。
+        // 这个窗口以后会改成「反馈」—— 结构上把"文案"和"动作"分开就是为了那一天。
+        if self.采集窗 {
+            let 视口 = egui::ViewportId::from_hash_of("信息采集");
+            let 关id = egui::Id::new("采集关闭");
+            let 态 = self.采集态.clone();
+            let mut 要显示 = true;
+            let mut 结果: Option<(u8, String)> = None;
+            {
+                let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                if g.动作 != 0 {
+                    let 动作 = g.动作;
+                    let 邮箱 = g.邮箱.clone();
+                    g.动作 = 0;
+                    要显示 = false;
+                    self.采集窗 = false;
+                    ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+                    结果 = Some((动作, 邮箱));
+                }
+            }
+            if let Some((动作, 邮箱)) = 结果 {
+                let 设 = crate::collect::采集设置 {
+                    同意: 动作,
+                    邮箱: 邮箱.clone(),
+                    已上传: false,
+                };
+                if let Err(e) = crate::collect::写(&设) {
+                    crate::log::记日志("Warn-Core-002", &[&format!("写 ini：{e}")], true);
+                }
+                crate::log::记日志(
+                    "Info-Core-011",
+                    &[if 动作 == 1 { "同意" } else { "拒绝" }],
+                    true,
+                );
+                if 动作 == 1 {
+                    match crate::collect::上报(&邮箱) {
+                        Ok(摘) => crate::log::记日志("Info-Core-012", &[&摘], true),
+                        Err(e) => crate::log::记日志("Warn-Core-002", &[&e], true),
+                    }
+                }
+            }
+            if 要显示 {
+                let 构 = egui::ViewportBuilder::default()
+                    .with_title("信息采集")
+                    .with_inner_size([480.0, 400.0])
+                    .with_min_inner_size([400.0, 320.0])
+                    .with_resizable(true)
+                    .with_minimize_button(true)
+                    .with_transparent(true);
+                ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
+                    if ui.ctx().input(|i| i.viewport().close_requested()) {
+                        ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                    }
+                    if ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(关id))
+                        .unwrap_or(false)
+                    {
+                        // 点 X = 暂不上传（也算一种明确选择）
+                        let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                        g.动作 = 2;
+                        return;
+                    }
+                    let 标 = egui::Id::new("采集亚克力");
+                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
+                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
+                        let _ = crate::acrylic::设亚克力(
+                            "信息采集",
+                            ui.visuals().dark_mode,
+                            false,
+                            0,
+                        );
+                    }
+                    let 遮 = if ui.visuals().dark_mode {
+                        egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+                    };
+                    let 内容 = egui::Frame::NONE
+                        .inner_margin(egui::Margin::same(16))
+                        .fill(遮)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                            ui.heading("要不要让我们看看你的设备？");
+                            ui.add_space(8.0);
+                            ui.label(
+                                "只采集：CPU 型号 · 显卡 · 内存 · 屏幕分辨率 · 系统版本 · 程序版本。",
+                            );
+                            ui.label("不含任何个人文件、视频内容或使用记录。");
+                            ui.add_space(12.0);
+                            ui.label("邮箱（可选，方便我们回访）：");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut g.邮箱)
+                                    .hint_text("you@example.com")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            ui.add_space(14.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("同意并上传").clicked() {
+                                    g.动作 = 1;
+                                }
+                                if ui.button("暂不上传").clicked() {
+                                    g.动作 = 2;
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.weak("以后可以在「依赖/信息采集.ini」里改；删掉它会重新问。");
+                        });
+                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 300.0);
+                });
+            }
+        }
+
         // ── 插件：**原生窗口**（2026-10-20 改造）──
         if self.show_components {
             // 只在"刚打开"那一帧记一次
