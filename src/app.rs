@@ -671,7 +671,7 @@ fn 详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            ui.small(文本);
+            ui.label(egui::RichText::new(文本).size(13.5));
         });
 }
 
@@ -4609,7 +4609,15 @@ impl App {
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        if ui.small_button(T::组件_刷新).clicked() {
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    egui::RichText::new(T::组件_刷新).size(14.0),
+                                                )
+                                                .min_size(egui::vec2(92.0, 30.0)),
+                                            )
+                                            .clicked()
+                                        {
                                             g.动作 = 1;
                                         }
                                     },
@@ -4750,7 +4758,15 @@ impl App {
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             // 路径栏：上级按钮 + 路径（小字弱色，超长截断）
                             ui.horizontal(|ui| {
-                                if ui.button(T::选择器_上级).clicked() {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(T::选择器_上级).size(14.0),
+                                        )
+                                        .min_size(egui::vec2(96.0, 32.0)),
+                                    )
+                                    .clicked()
+                                {
                                     if let Some(p) = g.dir.parent() {
                                         g.dir = p.to_path_buf();
                                     }
@@ -4916,7 +4932,8 @@ impl App {
                             let 宽 = ui.available_width().min(760.0);
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
-                            详情框(ui, ui.visuals().dark_mode, &报告);
+                            // 导出结果的报告**不加框**（用户 2026-10-20）—— 直接正文
+                            ui.label(egui::RichText::new(&报告).size(13.5));
                             ui.add_space(22.0);
                             底部栏(ui, "", |ui| {
                                 if 主按钮(ui, T::导出结果_确定) {
@@ -7773,7 +7790,7 @@ fn 插件行(ui: &mut egui::Ui, 名: &str, 态: 插件态, 按钮: Option<&str>)
     let mut 点名 = false;
     let mut 点钮 = false;
     ui.horizontal(|ui| {
-        let t = egui::RichText::new(名).strong().size(13.0);
+        let t = egui::RichText::new(名).strong().size(14.0);
         if ui
             .add(egui::Button::new(t).frame(false))
             .on_hover_text(crate::ui_text::插件_点名字提示)
@@ -7797,7 +7814,13 @@ fn 插件行(ui: &mut egui::Ui, 名: &str, 态: 插件态, 按钮: Option<&str>)
                 插件态::缺失 => {
                     ui.colored_label(egui::Color32::from_rgb(230, 170, 70), crate::ui_text::组件_缺失);
                     if let Some(文案) = 按钮 {
-                        if ui.button(文案).clicked() {
+                        if ui
+                            .add(
+                                egui::Button::new(egui::RichText::new(文案).size(14.0))
+                                    .min_size(egui::vec2(76.0, 30.0)),
+                            )
+                            .clicked()
+                        {
                             点钮 = true;
                         }
                     }

@@ -744,8 +744,8 @@ pub const 选择器_分析: &str = "用这个视频";
 pub const 选择器_未选择: &str = "未选择";
 
 pub fn 选择器_目录(名: &str) -> String {
-    // ⚠️ 别用 emoji：egui 默认字体不含彩色 emoji，`📁` 会 fallback 成一个怪符号
-    format!("▸ {}", 名)
+    // ⚠️ 只能用 ASCII：egui 默认字体连 `▸` 都不含（渲染成方框），`📁` 更不行
+    format!(">  {}", 名)
 }
 pub fn 选择器_文件(名: &str, 兆: f64) -> String {
     format!("🎬 {}　({:.1} MB)", 名, 兆)
