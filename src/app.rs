@@ -682,6 +682,18 @@ impl App {
         // 默认深色（PR 风格）；用户可在「视图」里切浅色。
         // `ZT_THEME=light` 可强制浅色启动（抓屏/对比用）。
         let dark = std::env::var("ZT_THEME").map(|v| v != "light").unwrap_or(true);
+        // 调试口：`ZT_SHOW=plugins,picker,export,about,new,collect` 一次开多个，
+        // 或者直接 `ZT_SHOW=all` 全开（截图 / 冒烟用）。
+        let 要显示窗 = {
+            let 指 = std::env::var("ZT_SHOW").unwrap_or_default();
+            let 列: Vec<String> = 指
+                .split(',')
+                .map(|x| x.trim().to_lowercase())
+                .filter(|x| !x.is_empty())
+                .collect();
+            let 全 = 列.iter().any(|x| x == "all");
+            move |名: &str| 全 || 列.iter().any(|x| x == 名)
+        };
         // 调试/配置入口：ZT_LAYOUT=0,4,1,3 分别指定 参数/预览/操作/时间 的停靠位
         //   0=左 1=右 2=上 3=下 4=中
         let 停靠 = {
@@ -738,7 +750,7 @@ impl App {
             窗口风格: 0,
             picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
             插件态: std::sync::Arc::new(std::sync::Mutex::new(插件窗态::default())),
-            采集窗: crate::collect::要询问(),
+            采集窗: 要显示窗("collect") || crate::collect::要询问(),
             采集态: std::sync::Arc::new(std::sync::Mutex::new(采集窗态::default())),
             应用图标: None,
             图标已试: false,
@@ -791,9 +803,7 @@ impl App {
             dlss下载: None,
             dlss下载_rx: None,
             // 调试口：`ZT_SHOW=plugins|picker|export` 启动即开某个子窗口（截图用）
-            show_components: std::env::var("ZT_SHOW")
-                .map(|v| v == "plugins")
-                .unwrap_or(false),
+            show_components: 要显示窗("plugins"),
             组件快照: 组件快照::default(),
             跳过去块滤波: true,
             流水线: true,
@@ -809,16 +819,10 @@ impl App {
                 std::sync::atomic::AtomicBool::new(false),
             ),
             export_rx: None,
-            export_ok: std::env::var("ZT_SHOW")
-                .map(|v| v == "export")
-                .unwrap_or(false),
-            export_report: std::env::var("ZT_SHOW")
-                .ok()
-                .filter(|v| v == "export")
-                .map(|_| {
-                    "导出成功\n\nD:/work/out.mp4\n\n编码器：hvc1（视觉无损）\n用时：27.6 秒"
-                        .to_string()
-                }),
+            export_ok: 要显示窗("export"),
+            export_report: 要显示窗("export").then(|| {
+                "导出成功\n\nD:/work/out.mp4\n\n编码器：hvc1（视觉无损）\n用时：27.6 秒".to_string()
+            }),
             show_scores: true,
             show_diffs: true,
             dark,
@@ -832,11 +836,9 @@ impl App {
             // 调试：`ZT_SHOW=selftest|plugins` 启动即开某个子窗口（截图/自检用）
             show_selftest: std::env::var("ZT_SELFTEST").is_ok()
                 || std::env::var("ZT_SHOW").map(|v| v == "selftest").unwrap_or(false),
-            show_about: [false; 3],
+            show_about: [要显示窗("about"), false, false],
             插件详情: [false; 4],
-            show_picker: std::env::var("ZT_SHOW")
-                .map(|v| v == "picker")
-                .unwrap_or(false),
+            show_picker: 要显示窗("picker"),
             picker_dir: std::env::current_dir().unwrap_or_else(|_| ".".into()),
             picker_sel: None,
             log_filter: String::new(),
@@ -895,7 +897,7 @@ impl App {
         // 顺序在最后：清缓存/迁移旧位文件等启动动作都在各字段就绪之后。
         app.恢复性能设置();
         // `ZT_NEW=1`：启动即开「新建项目」原生窗口（自动化截图/自检用）
-        if std::env::var_os("ZT_NEW").is_some() {
+        if std::env::var_os("ZT_NEW").is_some() || 要显示窗("new") {
             app.新建项目();
         }
         app
