@@ -11,7 +11,7 @@
 //! 深.文字   = #E8E8E8
 //! 深.弱文字 = #8A8A8A
 //! 深.强调   = #2D8CFF
-//! 深.边框   = #3A3A3A
+//! 深.边框   = #3A3A3A   ; 也支持 8 位：#RRGGBBAA（AA=00 等于"不画"）
 //! 浅.面板   = #E4E4E6
 //! 浅.页底   = #FAFAFA
 //! 浅.文字   = #252528
@@ -32,7 +32,7 @@
 use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
-type 表 = HashMap<String, [u8; 3]>;
+type 表 = HashMap<String, [u8; 4]>;
 /// 透明度（0..255，255 = 不透明）单独一张表 —— 值是纯数字，不走颜色解析
 type 透表 = HashMap<String, u8>;
 
@@ -99,12 +99,18 @@ fn 解析(文本: &str) -> (表, 透表) {
             透.insert(k, a);
             continue;
         }
+        // `#RRGGBB` 或 `#RRGGBBAA`（用户 2026-10-20：颜色也用透明度）
         if v.len() < 6 {
             continue;
         }
         let 取 = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).ok();
+        let a = if v.len() >= 8 {
+            u8::from_str_radix(&v[6..8], 16).unwrap_or(255)
+        } else {
+            255
+        };
         if let (Some(r), Some(g), Some(b)) = (取(0), 取(2), 取(4)) {
-            m.insert(k, [r, g, b]);
+            m.insert(k, [r, g, b, a]);
         }
     }
     (m, 透)
@@ -152,7 +158,9 @@ pub fn 取(键: &str, 默认: eframe::egui::Color32) -> eframe::egui::Color32 {
     确保载入();
     let g = 缓存().read().unwrap_or_else(|e| e.into_inner());
     match g.as_ref().and_then(|m| m.get(键)) {
-        Some([r, g, b]) => eframe::egui::Color32::from_rgb(*r, *g, *b),
+        // ⚠️ alpha 一般无效（glow 后端没 alpha 通道），但 **0** 很有用：
+        // egui 遇到 alpha=0 会**跳过绘制** → 等于"把这层藏起来"。
+        Some([r, g, b, a]) => eframe::egui::Color32::from_rgba_unmultiplied(*r, *g, *b, *a),
         None => 默认,
     }
 }
