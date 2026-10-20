@@ -4184,13 +4184,11 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
-                    egui::CentralPanel::default()
-                        .frame(
-                            egui::Frame::NONE
-                                .inner_margin(egui::Margin::same(14))
-                                .fill(遮),
-                        )
-                        .show_inside(ui, |ui| {
+                    let 内容 = egui::Frame::NONE
+                        .inner_margin(egui::Margin::same(14))
+                        .fill(遮)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             ui.label(T::插件_说明);
                             ui.add_space(6.0);
@@ -4228,6 +4226,7 @@ impl App {
                                 g.动作 = 1;
                             }
                         });
+                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 260.0);
                 });
             }
         }
@@ -4302,13 +4301,11 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
-                    egui::CentralPanel::default()
-                        .frame(
-                            egui::Frame::NONE
-                                .inner_margin(egui::Margin::same(14))
-                                .fill(遮),
-                        )
-                        .show_inside(ui, |ui| {
+                    let 内容 = egui::Frame::NONE
+                        .inner_margin(egui::Margin::same(14))
+                        .fill(遮)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             ui.horizontal(|ui| {
                                 if ui.button(T::选择器_上级).clicked() {
@@ -4393,6 +4390,7 @@ impl App {
                                 });
                             });
                         });
+                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 320.0);
                 });
             }
         }
@@ -4444,19 +4442,18 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
-                    egui::CentralPanel::default()
-                        .frame(
-                            egui::Frame::NONE
-                                .inner_margin(egui::Margin::same(16))
-                                .fill(遮),
-                        )
-                        .show_inside(ui, |ui| {
+                    let 内容 = egui::Frame::NONE
+                        .inner_margin(egui::Margin::same(16))
+                        .fill(遮)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             ui.label(&报告);
                             ui.add_space(10.0);
                             if ui.button(T::导出结果_确定).clicked() {
                                 ui.ctx().data_mut(|d| d.insert_temp(关id, true));
                             }
                         });
+                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 150.0);
                 });
             }
         }

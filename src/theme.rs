@@ -1877,3 +1877,20 @@ fn 噪点纹理(ctx: &egui::Context) -> egui::TextureHandle {
     ctx.data_mut(|d| d.insert_temp(id, t.clone()));
     t
 }
+
+/// **原生子窗口：按内容高度自适应**（2026-10-20 用户要求）。
+///
+/// `内容高` 用 `egui::Frame::show(...).response.rect.height()` 取
+/// （`CentralPanel` 会撑满窗口，取不到内容高）。差 > 4px 才发命令，避免抖动。
+pub fn 自适应高度(ui: &egui::Ui, 内容高: f32, 最小高: f32) {
+    if let Some(当前) = ui.ctx().input(|i| i.viewport().inner_rect) {
+        let 目标 = 内容高.max(最小高);
+        if (当前.height() - 目标).abs() > 4.0 {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                    当前.width(),
+                    目标,
+                )));
+        }
+    }
+}
