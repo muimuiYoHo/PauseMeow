@@ -883,7 +883,7 @@ impl App {
         // 诊断出口：ZT_DUMP_SETTINGS=1 → 打印恢复后的设置并退出（自动化验证用，
         // 与 ZT_THEME / ZT_SIZE 等调试开关同风格）。
         if std::env::var("ZT_DUMP_SETTINGS").is_ok() {
-            eprintln!(
+            crate::日志!(
                 "[设置恢复] 解码={} 计算={} 线程={} 跳SL={} 分段={} GPU混合={} GPU段位={} 自动补下载={} 跳帧={} 工作池={} NCC={} 流水线={}",
                 self.冻结解码,
                 self.冻结计算,
@@ -4223,7 +4223,7 @@ impl App {
                     egui::UserData::default(),
                 ));
                 self.调试截图 = Some((路径, 延迟, true));
-                eprintln!("[截图] 已请求（{延迟}s 到点）");
+                crate::日志!("[截图] 已请求（{延迟}s 到点）");
             }
             return;
         }
@@ -4237,8 +4237,8 @@ impl App {
         match 图 {
             Some(img) => {
                 match 存png(&路径, &img) {
-                    Ok(()) => eprintln!("[截图] 已存: {路径}"),
-                    Err(e) => eprintln!("[截图] 存盘失败: {e}"),
+                    Ok(()) => crate::日志!("[截图] 已存: {路径}"),
+                    Err(e) => crate::日志!("[截图] 存盘失败: {e}"),
                 }
                 self.调试截图 = None;
             }
@@ -4832,7 +4832,7 @@ impl App {
             let 打在浮层上 = 顶层.is_some() && 顶层 != Some(根层);
             // 调试入口：ZT_FOCUS=1 打印焦点判定的每一步（只读，不改行为）
             if std::env::var("ZT_FOCUS").is_ok() {
-                eprintln!(
+                crate::日志!(
                     "[焦点] pt={pt:?} 顶层={顶层:?} 根层={根层:?} 区={区:?} 含={}",
                     区.contains(pt)
                 );
@@ -5167,8 +5167,8 @@ impl App {
                     g.亚克力试过 = true;
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
                         match crate::acrylic::设亚克力(T::新建_标题, g.深色, false) {
-                            Ok(()) => eprintln!("[亚克力] 已开启（Win11 backdrop=Acrylic）"),
-                            Err(e) => eprintln!("[亚克力] 没开成：{e}"),
+                            Ok(()) => crate::日志!("[亚克力] 已开启（Win11 backdrop=Acrylic）"),
+                            Err(e) => crate::日志!("[亚克力] 没开成：{e}"),
                         }
                     }
                 }
@@ -6586,7 +6586,7 @@ impl App {
                 crate::palette::重载();
                 let c = ui.ctx().clone();
                 crate::theme::应用(&c, self.dark);
-                eprintln!("[颜色] 颜色.ini 变了，已热更新");
+                crate::日志!("[颜色] 颜色.ini 变了，已热更新");
             }
         }
 
@@ -6595,8 +6595,8 @@ impl App {
         if !self.亚克力已应 && self.frames_drawn >= 3 && std::env::var("ZT_NO_ACRYLIC").is_err() {
             self.亚克力已应 = true;
             match crate::acrylic::设亚克力(T::应用标题, self.dark, false) {
-                Ok(()) => eprintln!("[亚克力] 主窗口已开启（Acrylic）"),
-                Err(e) => eprintln!("[亚克力] 主窗口没开成：{e}"),
+                Ok(()) => crate::日志!("[亚克力] 主窗口已开启（Acrylic）"),
+                Err(e) => crate::日志!("[亚克力] 主窗口没开成：{e}"),
             }
         }
 
@@ -6624,7 +6624,7 @@ impl App {
                 (i.pointer.any_click(), i.pointer.interact_pos(), i.pointer.latest_pos())
             });
             if ac {
-                eprintln!("[帧] any_click={ac} interact_pos={ip:?} latest_pos={lp:?}");
+                crate::日志!("[帧] any_click={ac} interact_pos={ip:?} latest_pos={lp:?}");
             }
         }
 
@@ -6641,7 +6641,7 @@ impl App {
                 self.自检已因失败弹出 = true;
                 // 自检窗口已删（2026-10-20）：不弹窗，日志记一笔就够
                 let 名单: Vec<&str> = 失败.iter().map(|i| i.name).collect();
-                eprintln!(
+                crate::日志!(
                     "[自检] {} 项不通过：{}（已自动打开自检面板）",
                     名单.len(),
                     名单.join("、")

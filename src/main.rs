@@ -83,10 +83,10 @@ fn main() -> eframe::Result<()> {
                 return run_matrix(p);
             }
             let r = run_bench(p);
-            eprintln!("[计时] 启动→run_bench返回: {:.3}s", 启动以来());
+            crate::日志!("[计时] 启动→run_bench返回: {:.3}s", 启动以来());
             return r;
         }
-        eprintln!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
+        crate::日志!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
         std::process::exit(2);
     }
 
@@ -97,7 +97,7 @@ fn main() -> eframe::Result<()> {
         if let Some(p) = p {
             return run_grab(p, f);
         }
-        eprintln!("用法: zanting-miao --grab <视频路径> <帧号>");
+        crate::日志!("用法: zanting-miao --grab <视频路径> <帧号>");
         std::process::exit(2);
     }
 
@@ -115,7 +115,7 @@ fn main() -> eframe::Result<()> {
         if let Some(p) = p {
             return run_hudbench(p);
         }
-        eprintln!("用法: zanting-miao --hudbench <视频路径> [--帧数 N]");
+        crate::日志!("用法: zanting-miao --hudbench <视频路径> [--帧数 N]");
         std::process::exit(2);
     }
 
@@ -144,7 +144,7 @@ fn main() -> eframe::Result<()> {
     //    「不是忘了实现」，而是产品决策上砍掉了。
     if let Some(i) = args.iter().position(|a| a == "--export") {
         let Some(p) = args.get(i + 1) else {
-            eprintln!("用法: zanting-miao --export <视频> [选项]");
+            crate::日志!("用法: zanting-miao --export <视频> [选项]");
             std::process::exit(2);
         };
         let 后 = &args[i + 2..];
@@ -339,7 +339,7 @@ fn 安装崩溃钩子() {
         }
         msg += "--- backtrace ---\n";
         msg += &std::backtrace::Backtrace::force_capture().to_string();
-        eprintln!("{msg}");
+        crate::日志!("{msg}");
 
         let 路径 = std::env::temp_dir().join("zanting-miao-panic.log");
         let 落盘 = std::fs::write(&路径, &msg);
@@ -426,7 +426,7 @@ fn 跑一次(
             break;
         }
         if t0.elapsed().as_secs() > 3600 {
-            eprintln!("[超时] {名}");
+            crate::日志!("[超时] {名}");
             break;
         }
     }
@@ -483,7 +483,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            eprintln!("[错误] 未找到 ffmpeg");
+            crate::日志!("[错误] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };
@@ -505,7 +505,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let 帧 = engine::decode::取hud帧(&ff, path, n, &[]);
     let 解码秒 = t0.elapsed().as_secs_f64();
     if 帧.is_empty() {
-        eprintln!("[错误] 一帧都没取到");
+        crate::日志!("[错误] 一帧都没取到");
         return Ok(());
     }
     let 实帧 = 帧.len();
@@ -575,7 +575,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            eprintln!("[错误] 未找到 ffmpeg");
+            crate::日志!("[错误] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };
@@ -768,11 +768,11 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            eprintln!("[错误] 未找到 ffmpeg");
+            crate::日志!("[错误] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };
-    eprintln!("[计时] 启动→ffmpeg定位: {:.3}s", 启动以来());
+    crate::日志!("[计时] 启动→ffmpeg定位: {:.3}s", 启动以来());
     println!("ffmpeg  = {}", ff);
     println!("video   = {}", path);
 
@@ -822,7 +822,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
 
     let t0 = Instant::now();
     engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg.clone());
-    eprintln!("[计时] 启动→引擎线程派出: {:.3}s", 启动以来());
+    crate::日志!("[计时] 启动→引擎线程派出: {:.3}s", 启动以来());
 
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -835,11 +835,11 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             break;
         }
         if t0.elapsed().as_secs() > 1800 {
-            eprintln!("[超时]");
+            crate::日志!("[超时]");
             break;
         }
     }
-    eprintln!("[计时] 启动→轮询发现完成: {:.3}s", 启动以来());
+    crate::日志!("[计时] 启动→轮询发现完成: {:.3}s", 启动以来());
 
     let g = sh.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return Ok(()) };
@@ -918,7 +918,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         let _ = f.flush();
         println!("\n  已导出: {}（{} 行）", out, st.frames);
     }
-    eprintln!("[计时] 启动→CSV落盘: {:.3}s", 启动以来());
+    crate::日志!("[计时] 启动→CSV落盘: {:.3}s", 启动以来());
     Ok(())
 }
 
@@ -949,7 +949,7 @@ fn run_export(
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            eprintln!("[错误] 未找到 ffmpeg");
+            crate::日志!("[错误] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };

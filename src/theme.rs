@@ -346,6 +346,9 @@ pub fn pr_dark() -> egui::Visuals {
     v.code_bg_color = PR_面板;
     v.override_text_color = Some(crate::palette::取("深.文字", PR_文字));
     v.hyperlink_color = crate::palette::取("深.强调", PR_蓝);
+    // 悬停 / 选中：**叠在面板上**的层 —— 这里的 alpha 是真生效的
+    v.widgets.hovered.weak_bg_fill = crate::palette::取("深.悬停", PR_悬停);
+    v.widgets.active.weak_bg_fill = crate::palette::取("深.选中", PR_激活);
     v.warn_fg_color = PR_红;
     v.error_fg_color = PR_红;
 
@@ -426,6 +429,9 @@ pub fn pr_light() -> egui::Visuals {
     v.panel_fill = 面板底(crate::palette::取("浅.面板", LT_面板));
     v.window_fill = crate::palette::取("浅.标题栏", LT_标题栏);
     v.extreme_bg_color = LT_控件;
+    // 悬停 / 选中（浅色）：叠在面板上，alpha 生效
+    v.widgets.hovered.weak_bg_fill = crate::palette::取("浅.悬停", LT_悬停);
+    v.widgets.active.weak_bg_fill = crate::palette::取("浅.选中", LT_激活);
     v.faint_bg_color = LT_交替;
     v.code_bg_color = LT_控件;
     v.override_text_color = Some(crate::palette::取("浅.文字", LT_文字));
