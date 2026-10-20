@@ -1634,12 +1634,23 @@ pub fn 子窗口框(深色: bool) -> egui::Frame {
 ///
 /// ⚠️ 页面底色**必须**跟主题走 —— 2026-10-20 修：开始页三个面板都写死
 /// `PR_底`，浅色主题下变成"深底 + 深字"，字全看不见。
-/// 面板透明度（`ZT_ALPHA` 可调；默认 212 —— 能感觉到毛玻璃但不至于花）
+/// 面板透明度（`颜色.ini` 的 `透明度.面板`；0..255，255 = 不透明）。
+///
+/// 默认 **232** —— 内容读得清，Acrylic 只在边缘/缝隙里隐约透一点。
+/// `ZT_ALPHA=200..255` 优先级更高（快速试用）。
 pub fn 面板透明度() -> u8 {
     std::env::var("ZT_ALPHA")
         .ok()
         .and_then(|v| v.parse::<u8>().ok())
-        .unwrap_or(212)
+        .unwrap_or_else(|| crate::palette::透明("面板", 232))
+}
+
+/// 页底透明度（页面整块底色）—— 略实一点，保住文字可读性
+pub fn 页底透明度() -> u8 {
+    std::env::var("ZT_ALPHA")
+        .ok()
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or_else(|| crate::palette::透明("页底", 240))
 }
 
 pub fn 页底(深色: bool) -> Color32 {
@@ -1649,7 +1660,7 @@ pub fn 页底(深色: bool) -> Color32 {
     } else {
         crate::palette::取("浅.页底", LT_页底)
     };
-    crate::palette::带透明(c, 面板透明度())
+    crate::palette::带透明(c, 页底透明度())
 }
 
 /// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。

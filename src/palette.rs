@@ -33,6 +33,13 @@ use std::collections::HashMap;
 use std::sync::{OnceLock, RwLock};
 
 type 表 = HashMap<String, [u8; 3]>;
+/// 透明度（0..255，255 = 不透明）单独一张表 —— 值是纯数字，不走颜色解析
+type 透表 = HashMap<String, u8>;
+
+fn 透缓存() -> &'static RwLock<Option<透表>> {
+    static 透缓存: OnceLock<RwLock<Option<透表>>> = OnceLock::new();
+    透缓存.get_or_init(|| RwLock::new(None))
+}
 
 fn 缓存() -> &'static RwLock<Option<表>> {
     static 缓存: OnceLock<RwLock<Option<表>>> = OnceLock::new();
@@ -63,10 +70,18 @@ fn 写模板() {
 浅.弱文字 = #6B6B70\n\
 浅.强调   = #1E6FD9\n\
 浅.边框   = #A9A9B0\n";
+    // 透明度那几行**外拼**进来（不动上面的字符串字面量，省得转义踩坑）
+    let 模板 = 模板.to_string()
+        + "
+; 透明度（0..255，255 = 不透明）—— 各层分开调\n"
+        + "; 值越大越实，越小越能看到后面 Acrylic 的模糊桌面\n"
+        + "透明度.面板 = 232\n"
+        + "透明度.页底 = 240\n";
     let _ = std::fs::write(文件(), 模板);
 }
 
-fn 解析(文本: &str) -> 表 {
+fn 解析(文本: &str) -> (表, 透表) {
+    let mut 透 = 透表::new();
     let mut m = 表::new();
     for 行 in 文本.lines() {
         let 行 = 行.trim();
@@ -78,15 +93,21 @@ fn 解析(文本: &str) -> 表 {
             continue;
         };
         let v = v.trim().trim_start_matches('#');
+        let k = k.trim().to_string();
+        // 纯数字 → 透明度；#RRGGBB → 颜色
+        if let Ok(a) = v.trim().parse::<u8>() {
+            透.insert(k, a);
+            continue;
+        }
         if v.len() < 6 {
             continue;
         }
         let 取 = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).ok();
         if let (Some(r), Some(g), Some(b)) = (取(0), 取(2), 取(4)) {
-            m.insert(k.trim().to_string(), [r, g, b]);
+            m.insert(k, [r, g, b]);
         }
     }
-    m
+    (m, 透)
 }
 
 fn 确保载入() {
@@ -100,15 +121,15 @@ fn 确保载入() {
         写模板();
     }
     let t = std::fs::read_to_string(文件()).unwrap_or_default();
-    let m = 解析(&t);
-    let mut g = 缓存().write().unwrap_or_else(|e| e.into_inner());
-    *g = Some(m);
+    let (m, 透) = 解析(&t);
+    *缓存().write().unwrap_or_else(|e| e.into_inner()) = Some(m);
+    *透缓存().write().unwrap_or_else(|e| e.into_inner()) = Some(透);
 }
 
 /// 丢掉缓存，下次 `取` 重新读文件。
 pub fn 重载() {
-    let mut g = 缓存().write().unwrap_or_else(|e| e.into_inner());
-    *g = None;
+    *缓存().write().unwrap_or_else(|e| e.into_inner()) = None;
+    *透缓存().write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
 /// 文件改过没有（mtime 变了就算）。给 `App` 每帧节流调用。
@@ -139,4 +160,17 @@ pub fn 取(键: &str, 默认: eframe::egui::Color32) -> eframe::egui::Color32 {
 /// 取色 + 指定透明度（给面板底这种要跟 `面板透明度()` 走的场合）。
 pub fn 带透明(c: eframe::egui::Color32, a: u8) -> eframe::egui::Color32 {
     eframe::egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}
+
+/// 某一层的透明度（`透明度.面板` / `透明度.页底`；0..255，255 = 不透明）。
+///
+/// 面板透明度是 Acrylic 观感的关键：太大看不出模糊、太小字发飘。
+/// 改 ini 里 `透明度.面板` 1 秒内生效。
+pub fn 透明(层: &str, 默认: u8) -> u8 {
+    确保载入();
+    let g = 透缓存().read().unwrap_or_else(|e| e.into_inner());
+    g.as_ref()
+        .and_then(|m| m.get(&format!("透明度.{层}")))
+        .copied()
+        .unwrap_or(默认)
 }
