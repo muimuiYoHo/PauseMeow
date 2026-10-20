@@ -101,17 +101,70 @@ pub fn 待上传内容(邮箱: &str) -> String {
     )
 }
 
-/// 「上报」—— **后端还没接**：现在只把密文写进日志，返回 Ok 方便上层流程走通。
+/// 上报地址：`ZT_COLLECT_URL` 覆盖；默认指向开发云（云函数 HTTP 触发）。
 ///
-/// TODO(开发云)：`POST https://danbaipin.cn/api/...`（字段 `blob` = 喵加密结果），
-/// 成功再置 `已上传 = 1`。
+/// 没配地址 / 请求失败都**只返回错误**，绝不阻塞启动（调用方记一条 Warn 就完事）。
+pub fn 上报地址() -> String {
+    std::env::var("ZT_COLLECT_URL").unwrap_or_else(|_| {
+        "https://mui-d7gax0z2m2cc26e1a-1503326486.service.tcloudbase.com/collect".to_string()
+    })
+}
+
+/// 「上报」—— 把喵加密后的内容 POST 给开发云。
+///
+/// 约定：`application/x-www-form-urlencoded`，字段
+/// * `blob` = [`喵加密`] 的结果
+/// * `v`    = 程序版本（方便服务端分桶）
 pub fn 上报(邮箱: &str) -> Result<String, String> {
     let 明文 = 待上传内容(邮箱);
     let 密 = 喵加密(明文.as_bytes());
-    crate::log::记日志("Info-Core-010", &[&format!("{} 字节", 明文.len())], false);
-    // 密文本身太长，不整个塞日志；只留长度和前缀，够核对
-    let 头: String = 密.chars().take(24).collect();
-    Ok(format!("{头}…（共 {} 字符，待接后端）", 密.chars().count()))
+    let 体 = format!("v={}&blob={}", 版本(), url编码(&密));
+    let 址 = 上报地址();
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(8))
+        .timeout(std::time::Duration::from_secs(20))
+        .build();
+
+    let 回 = agent
+        .post(&址)
+        .set("Content-Type", "application/x-www-form-urlencoded")
+        .set("User-Agent", concat!("ZantingMiao/", env!("CARGO_PKG_VERSION")))
+        .send_string(&体)
+        .map_err(|e| format!("POST {址}：{e}"))?;
+
+    let 文 = 回
+        .into_string()
+        .map_err(|e| format!("读响应：{e}"))?
+        .trim()
+        .to_string();
+    Ok(format!(
+        "{} 字符 → {} 回复：{}",
+        密.chars().count(),
+        址,
+        if 文.is_empty() { "(空)" } else { &文 }
+    ))
+}
+
+/// 程序版本（`0.2.2`）。
+pub fn 版本() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
+/// 最小 URL 编码：字母数字 `-_.~` 原样，其余 `%XX`（按 UTF-8 字节）。
+///
+/// 喵密文里有中文，**必须编码**，否则 form body 会被服务端按别的编码解出乱码。
+pub fn url编码(s: &str) -> String {
+    let mut 出 = String::with_capacity(s.len() * 3);
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                出.push(*b as char)
+            }
+            _ => 出.push_str(&format!("%{b:02X}")),
+        }
+    }
+    出
 }
 
 // ══════════════════════ 喵加密 ══════════════════════
@@ -267,6 +320,16 @@ mod tests {
         let 密 = 喵加密("邮箱=someone@example.com".as_bytes());
         assert!(!密.contains("someone"), "加密后不该出现明文片段");
         assert!(!密.contains('@'), "不该残留明文标点");
+    }
+
+    /// 给后端互通验证用：把固定明文的密文写到 `target/collect_cipher.txt`，
+    /// 再用 `node -e` 读它解密比对。
+    #[test]
+    fn 喵加密_给后端验证() {
+        let 原 = "暂停喵 test 123 · email=a@b.c";
+        let 密 = 喵加密(原.as_bytes());
+        let _ = std::fs::write("collect_cipher.txt", format!("{原}\n{密}"));
+        println!("{原} | {} 字符", 密.chars().count());
     }
 
     /// 肉眼看一下输出长什么样：`cargo test 喵加密_示例 -- --nocapture`

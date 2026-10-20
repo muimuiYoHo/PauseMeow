@@ -68,6 +68,22 @@ fn main() -> eframe::Result<()> {
     安装崩溃钩子();
     let _ = 启动时刻.set(std::time::Instant::now());
     let args: Vec<String> = 命令行参数();
+    // `--collect-test [邮箱]`：信息采集上报自检（真发一次 HTTP，打印服务端回复）
+    if args.iter().any(|a| a == "--collect-test") {
+        let 邮 = args
+            .iter()
+            .skip_while(|a| *a != "--collect-test")
+            .nth(1)
+            .cloned()
+            .unwrap_or_else(|| "test@example.com".to_string());
+        println!("上报地址：{}", collect::上报地址());
+        match collect::上报(&邮) {
+            Ok(s) => println!("✓ {s}"),
+            Err(e) => println!("✗ {e}"),
+        }
+        return Ok(());
+    }
+
     // `--notify-test`：系统通知自检（真弹一条，走完整的"共用信息码"链路）
     if args.iter().any(|a| a == "--notify-test") {
         notify::通知(

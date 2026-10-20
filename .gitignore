@@ -15,3 +15,7 @@ rust_bench.csv
 测试集/
 测试帧.raw
 开发工具/解码内耗时分析/run/
+
+# 信息采集测试产物
+collect_cipher.txt
+_posted.txt

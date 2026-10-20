@@ -1,0 +1,9 @@
+{
+  "name": "collect",
+  "version": "1.0.0",
+  "description": "暂停喵 · 信息采集上报（喵解密 + 落库）",
+  "main": "index.js",
+  "dependencies": {
+    "wx-server-sdk": "~2.6.3"
+  }
+}
