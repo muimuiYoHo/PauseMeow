@@ -15,7 +15,9 @@
 //! # 喵加密
 //!
 //! **不是真加密**，只是"别让包里的明文直接被人读"的轻量混淆：
-//! 每个字节 `+密钥` → `循环左移 3` → `^ 密钥>>1` → `^ 0x5A`，最后 base64。
+//! 每个字节 `+密钥` → `循环左移 3` → `^ 密钥>>1` → `^ 0x5A`，
+//! 最后用**四进制编码**成只由 `喵 / M / u / i` 组成的字符串。
+//!
 //! 密钥流 = 固定种子 + 位置扰动，所以开发端能用 [`喵解密`] 原样解回来。
 
 use std::path::PathBuf;
@@ -132,12 +134,12 @@ pub fn 喵加密(明文: &[u8]) -> String {
             b.wrapping_add(k).rotate_left(3) ^ (k >> 1) ^ 0x5A
         })
         .collect();
-    b64(&密)
+    喵字编码(&密)
 }
 
 /// 喵解密（开发端 / 自测用）。
 pub fn 喵解密(密文: &str) -> Vec<u8> {
-    let 密 = b64解(密文);
+    let 密 = 喵字解码(密文);
     密.iter()
         .enumerate()
         .map(|(i, &c)| {
@@ -147,8 +149,47 @@ pub fn 喵解密(密文: &str) -> Vec<u8> {
         .collect()
 }
 
+/// 喵字母表：**只有这四个字符**（4 个符号 = 2 bit，一个字节正好 4 个字符）。
+pub const 喵表: [char; 4] = ['喵', 'M', 'u', 'i'];
+
+/// 字节 → 喵字（每个字节固定 4 个字符，高位在前）。
+pub fn 喵字编码(数据: &[u8]) -> String {
+    let mut s = String::with_capacity(数据.len() * 4);
+    for &b in 数据 {
+        for 移 in [6u8, 4, 2, 0] {
+            s.push(喵表[((b >> 移) & 0b11) as usize]);
+        }
+    }
+    s
+}
+
+/// 喵字 → 字节（不认识的字符按 `喵` 处理，绝不 panic）。
+pub fn 喵字解码(文本: &str) -> Vec<u8> {
+    fn 值(c: char) -> u8 {
+        match c {
+            'M' => 1,
+            'u' => 2,
+            'i' => 3,
+            _ => 0, // 「喵」和任何杂字符
+        }
+    }
+    let 值列: Vec<u8> = 文本.chars().map(值).collect();
+    let mut 出 = Vec::with_capacity(值列.len() / 4);
+    for c in 值列.chunks(4) {
+        let mut b = 0u8;
+        for (i, &v) in c.iter().enumerate() {
+            b |= v << (6 - i * 2);
+        }
+        出.push(b);
+    }
+    出
+}
+
+/// 旧的 base64（**已不用**，留着给别的场景备查）。
+#[allow(dead_code)]
 const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
+#[allow(dead_code)]
 fn b64(v: &[u8]) -> String {
     let mut s = String::with_capacity((v.len() + 2) / 3 * 4);
     for c in v.chunks(3) {
@@ -171,6 +212,7 @@ fn b64(v: &[u8]) -> String {
     s
 }
 
+#[allow(dead_code)]
 fn b64解(s: &str) -> Vec<u8> {
     let 值 = |b: u8| -> u8 {
         match b {
@@ -224,13 +266,33 @@ mod tests {
     fn 喵加密_不是明文() {
         let 密 = 喵加密("邮箱=someone@example.com".as_bytes());
         assert!(!密.contains("someone"), "加密后不该出现明文片段");
+        assert!(!密.contains('@'), "不该残留明文标点");
+    }
+
+    /// 肉眼看一下输出长什么样：`cargo test 喵加密_示例 -- --nocapture`
+    #[test]
+    fn 喵加密_示例() {
+        let 密 = 喵加密("版本=0.2.2 设备=i9-14900HX + RTX 4060".as_bytes());
+        println!("喵加密示例（{} 字符）：{密}", 密.chars().count());
     }
 
     #[test]
-    fn b64_往返() {
+    fn 喵字_往返() {
         for n in 0..9usize {
             let v: Vec<u8> = (0..n as u8).map(|x| x.wrapping_mul(37)).collect();
-            assert_eq!(b64解(&b64(&v)), v, "长度 {n}");
+            assert_eq!(喵字解码(&喵字编码(&v)), v, "长度 {n}");
         }
+    }
+
+    #[test]
+    fn 喵字_只含四字符() {
+        let 密 = 喵加密("邮箱=someone@example.com".as_bytes());
+        for c in 密.chars() {
+            assert!(
+                c == '喵' || c == 'M' || c == 'u' || c == 'i',
+                "出现非法字符 {c:?}"
+            );
+        }
+        assert_eq!(密.chars().count() % 4, 0, "应当是 4 的整数倍");
     }
 }
