@@ -217,6 +217,24 @@ impl Default for 新建窗态 {
     }
 }
 
+/// 文件选择器的共享状态（2026-10-20：原生窗口用 —— 回调借不到 `&mut App`）。
+pub struct 选择器态 {
+    pub dir: std::path::PathBuf,
+    pub sel: Option<std::path::PathBuf>,
+    /// 0 无 / 1 分析 / 2 关闭
+    pub 动作: u8,
+}
+
+impl Default for 选择器态 {
+    fn default() -> Self {
+        Self {
+            dir: std::env::current_dir().unwrap_or_default(),
+            sel: None,
+            动作: 0,
+        }
+    }
+}
+
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 当前页面（路由）
@@ -247,6 +265,8 @@ pub struct App {
     上次查颜色: std::time::Instant,
     /// 窗口风格：0 自动 / 1 Win11 亚克力 / 2 Win10 高斯 / 3 关
     窗口风格: u8,
+    /// 文件选择器的共享态（原生窗口）
+    picker_态: std::sync::Arc<std::sync::Mutex<选择器态>>,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -595,6 +615,7 @@ impl App {
             亚克力已应: false,
             上次查颜色: std::time::Instant::now(),
             窗口风格: 0,
+            picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -2032,6 +2053,24 @@ impl App {
                     }
                     if ui.button(T::文件_打开_内置选择器).clicked() {
                         self.show_picker = true;
+            {
+                let mut g = self
+                    .picker_态
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                g.dir = self.picker_dir.clone();
+                g.sel = self.picker_sel.clone();
+                g.动作 = 0;
+            }
+                        {
+                            let mut g = self
+                                .picker_态
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            g.dir = self.picker_dir.clone();
+                            g.sel = self.picker_sel.clone();
+                            g.动作 = 0;
+                        }
                         ui.close();
                     }
                     // ⚠️ 「模拟分析」（`engine::sim` 造的假数据）**已删除** ——
@@ -4072,86 +4111,168 @@ impl App {
         }
 
         if self.show_picker {
-            let mut open = true;
-            let 位1 = crate::theme::读窗口位置(ctx, T::选择器_窗口标题);
-            let mut 子窗1 = egui::Window::new(T::选择器_窗口标题)
-            .frame(crate::theme::子窗口框(self.dark))
-            .title_bar(false)
-            .movable(false)
-                .default_size(egui::vec2(620.0, 430.0))
-                ;
-            if let Some(p) = 位1 { 子窗1 = 子窗1.current_pos(p); }
-            子窗1.show(ctx, |ui| {
-                crate::theme::仿原生标题栏(ui, T::选择器_窗口标题, &mut open);
-                    ui.horizontal(|ui| {
-                        if ui.button(T::选择器_上级).clicked() {
-                            if let Some(p) = self.picker_dir.parent() {
-                                self.picker_dir = p.to_path_buf();
-                            }
-                        }
-                        ui.label(self.picker_dir.display().to_string());
-                    });
-                    crate::theme::内部分隔线(ui);
-                    egui::ScrollArea::vertical()
-                        .max_height(300.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            let mut dirs = Vec::new();
-                            let mut files = Vec::new();
-                            if let Ok(rd) = std::fs::read_dir(&self.picker_dir) {
-                                for e in rd.flatten() {
-                                    let p = e.path();
-                                    if p.is_dir() {
-                                        dirs.push(p);
-                                    } else if let Some(x) = p.extension().and_then(|s| s.to_str())
-                                    {
-                                        if ["mp4", "mkv", "mov", "avi", "flv", "ts", "m4s"]
-                                            .contains(&x.to_lowercase().as_str())
-                                        {
-                                            files.push(p);
-                                        }
+            // ── 文件选择器：**原生窗口**（2026-10-20 改造）──
+            let 视口 = egui::ViewportId::from_hash_of("文件选择器");
+            let 关id = egui::Id::new("选择器关闭");
+            let 态 = self.picker_态.clone();
+            let mut 要显示 = true;
+            let mut 去分析: Option<String> = None;
+            {
+                let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                // 窗口里的改动同步回主状态
+                self.picker_dir = g.dir.clone();
+                self.picker_sel = g.sel.clone();
+                match g.动作 {
+                    2 => {
+                        g.动作 = 0;
+                        self.show_picker = false;
+                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+                        要显示 = false;
+                    }
+                    1 => {
+                        g.动作 = 0;
+                        self.show_picker = false;
+                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+                        要显示 = false;
+                        去分析 = g.sel.as_ref().map(|p| p.to_string_lossy().to_string());
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(路径) = 去分析 {
+                self.start_real(&路径);
+            }
+            if 要显示 {
+                let 构 = egui::ViewportBuilder::default()
+                    .with_title(T::选择器_窗口标题)
+                    .with_inner_size([620.0, 430.0])
+                    .with_min_inner_size([420.0, 300.0])
+                    .with_resizable(true)
+                    .with_minimize_button(true)
+                    .with_transparent(true);
+                ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
+                    if ui.ctx().input(|i| i.viewport().close_requested()) {
+                        ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                    }
+                    // 系统 X 也要回主界面
+                    if ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(关id))
+                        .unwrap_or(false)
+                    {
+                        let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                        g.动作 = 2;
+                        return;
+                    }
+                    // 首帧：Acrylic
+                    let 标 = egui::Id::new("选择器亚克力");
+                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
+                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
+                        let _ = crate::acrylic::设亚克力(
+                            T::选择器_窗口标题,
+                            ui.visuals().dark_mode,
+                            false,
+                            0,
+                        );
+                    }
+                    let 遮 = if ui.visuals().dark_mode {
+                        egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+                    };
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin::same(14))
+                                .fill(遮),
+                        )
+                        .show_inside(ui, |ui| {
+                            let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                            ui.horizontal(|ui| {
+                                if ui.button(T::选择器_上级).clicked() {
+                                    if let Some(p) = g.dir.parent() {
+                                        g.dir = p.to_path_buf();
                                     }
                                 }
-                            }
-                            dirs.sort();
-                            files.sort();
-                            for d in dirs {
-                                let name = d.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                if ui.selectable_label(false, T::选择器_目录(&name)).clicked() {
-                                    self.picker_dir = d;
+                                ui.label(g.dir.display().to_string());
+                            });
+                            crate::theme::内部分隔线(ui);
+                            egui::ScrollArea::vertical()
+                                .max_height(300.0)
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    let mut dirs = Vec::new();
+                                    let mut files = Vec::new();
+                                    if let Ok(rd) = std::fs::read_dir(&g.dir) {
+                                        for e in rd.flatten() {
+                                            let p = e.path();
+                                            if p.is_dir() {
+                                                dirs.push(p);
+                                            } else if let Some(x) =
+                                                p.extension().and_then(|s| s.to_str())
+                                            {
+                                                if [
+                                                    "mp4", "mkv", "mov", "avi", "flv", "ts",
+                                                    "m4s",
+                                                ]
+                                                .contains(&x.to_lowercase().as_str())
+                                                {
+                                                    files.push(p);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    dirs.sort();
+                                    files.sort();
+                                    for d in dirs {
+                                        let name = d
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .to_string();
+                                        if ui
+                                            .selectable_label(false, T::选择器_目录(&name))
+                                            .clicked()
+                                        {
+                                            g.dir = d;
+                                        }
+                                    }
+                                    for f in files {
+                                        let sel = g.sel.as_ref() == Some(&f);
+                                        let sz =
+                                            std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
+                                        let name = f
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .to_string();
+                                        if ui
+                                            .selectable_label(
+                                                sel,
+                                                T::选择器_文件(
+                                                    &name,
+                                                    sz as f64 / 1048576.0,
+                                                ),
+                                            )
+                                            .clicked()
+                                        {
+                                            g.sel = Some(f);
+                                        }
+                                    }
+                                });
+                            crate::theme::内部分隔线(ui);
+                            ui.horizontal(|ui| {
+                                if ui.button(T::选择器_分析).clicked() {
+                                    g.动作 = 1;
                                 }
-                            }
-                            for f in files {
-                                let sel = self.picker_sel.as_ref() == Some(&f);
-                                let sz = std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
-                                let name = f.file_name().unwrap_or_default().to_string_lossy().to_string();
-                                if ui
-                                    .selectable_label(
-                                        sel,
-                                        T::选择器_文件(&name, sz as f64 / 1048576.0),
-                                    )
-                                    .clicked()
-                                {
-                                    self.picker_sel = Some(f);
-                                }
-                            }
+                                ui.weak(match &g.sel {
+                                    Some(p) => p.display().to_string(),
+                                    None => T::选择器_未选择.into(),
+                                });
+                            });
                         });
-                    crate::theme::内部分隔线(ui);
-                    ui.horizontal(|ui| {
-                        if ui.button(T::选择器_分析).clicked() {
-                            if let Some(p) = self.picker_sel.clone() {
-                                let s = p.to_string_lossy().to_string();
-                                self.show_picker = false;
-                                self.start_real(&s);
-                            }
-                        }
-                        ui.weak(match &self.picker_sel {
-                            Some(p) => p.display().to_string(),
-                            None => T::选择器_未选择.into(),
-                        });
-                    });
                 });
-            self.show_picker = open;
+            }
         }
 
         // ⚠️ 「确认导出」模态框**已删除**。它的入口本来就只有 帮助 → 对话框
@@ -4165,27 +4286,56 @@ impl App {
         //    给一个居中偏上的初始位置即可，之后位置由 egui 记住。
         if let Some(报告) = self.export_report.clone() {
             let mut 开 = true;
-            let 位0 = crate::theme::读窗口位置(ctx, T::导出结果_窗口标题);
-            let mut 子窗0 = egui::Window::new(T::导出结果_窗口标题)
-            .frame(crate::theme::子窗口框(self.dark))
-            .title_bar(false)
-            .movable(false)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(520.0)
-                .default_pos(egui::pos2(610.0, 430.0))
-                ;
-            if let Some(p) = 位0 { 子窗0 = 子窗0.current_pos(p); }
-            子窗0.show(ctx, |ui| {
-                crate::theme::仿原生标题栏(ui, T::导出结果_窗口标题, &mut 开);
-                    ui.label(报告);
-                    ui.add_space(8.0);
-                    if ui.button(T::导出结果_确定).clicked() {
-                        开 = false;
-                    }
-                });
-            if !开 {
+            // ── 导出结果：**原生窗口**（2026-10-20 改造）──
+            let 视口 = egui::ViewportId::from_hash_of("导出结果");
+            let 关id = egui::Id::new("导出结果关闭");
+            if ctx.data(|d| d.get_temp::<bool>(关id)).unwrap_or(false) {
+                ctx.data_mut(|d| d.remove::<bool>(关id));
                 self.export_report = None;
+                ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+            }
+            if let Some(报告) = self.export_report.clone() {
+                let 构 = egui::ViewportBuilder::default()
+                    .with_title(T::导出结果_窗口标题)
+                    .with_inner_size([520.0, 320.0])
+                    .with_min_inner_size([380.0, 200.0])
+                    .with_resizable(true)
+                    .with_minimize_button(true)
+                    .with_transparent(true);
+                ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
+                    if ui.ctx().input(|i| i.viewport().close_requested()) {
+                        ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                    }
+                    // 首帧：Acrylic
+                    let 标 = egui::Id::new("导出结果亚克力");
+                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
+                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
+                        let _ = crate::acrylic::设亚克力(
+                            T::导出结果_窗口标题,
+                            ui.visuals().dark_mode,
+                            false,
+                            0,
+                        );
+                    }
+                    let 遮 = if ui.visuals().dark_mode {
+                        egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+                    };
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin::same(16))
+                                .fill(遮),
+                        )
+                        .show_inside(ui, |ui| {
+                            ui.label(&报告);
+                            ui.add_space(10.0);
+                            if ui.button(T::导出结果_确定).clicked() {
+                                ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                            }
+                        });
+                });
             }
         }
         // 还原全局样式（别污染后面的主界面绘制）
