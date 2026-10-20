@@ -3862,12 +3862,68 @@ impl App {
 
     // ── 浮窗（Window 仍用 ctx）──────────────────────────
     fn windows(&mut self, ctx: &egui::Context) {
-        egui::Window::new(T::自检_窗口标题)
+        // ── 子窗口统一排版语言（2026-10-20 用户："这还是 rust 的窗口"）──
+        //
+        // 之前只换了背景，标题还是 egui 默认的 Heading(18pt) 大标题、按钮是默认
+        // 灰方块、行距 4px —— 一看就是"另一个应用的窗口"。这里统一成和
+        // 「新建项目」同一套：标题 13pt、按钮圆角 6、行距 6、控件底色压深。
+        // ⚠️ 只在这一帧的窗口绘制期间生效，画完立刻还原（后面还有主界面绘制）。
+        let 原样 = ctx.global_style();
+        ctx.global_style_mut(|st| {
+            st.text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(13.0));
+            st.spacing.item_spacing = egui::vec2(6.0, 6.0);
+            st.spacing.button_padding = egui::vec2(12.0, 6.0);
+            st.spacing.interact_size.y = 26.0;
+            let 圆 = egui::CornerRadius::same(6);
+            for w in [
+                &mut st.visuals.widgets.inactive,
+                &mut st.visuals.widgets.hovered,
+                &mut st.visuals.widgets.active,
+                &mut st.visuals.widgets.open,
+            ] {
+                w.corner_radius = 圆;
+            }
+            // 控件底色：跟子窗口的底拉开一点（不然按钮和背景糊在一起）
+            let (控, 悬, 激) = if self.dark {
+                (
+                    egui::Color32::from_rgb(0x2A, 0x2A, 0x2A),
+                    egui::Color32::from_rgb(0x38, 0x38, 0x38),
+                    egui::Color32::from_rgb(0x44, 0x44, 0x44),
+                )
+            } else {
+                (
+                    egui::Color32::from_rgb(0xEC, 0xEC, 0xEC),
+                    egui::Color32::from_rgb(0xE2, 0xE2, 0xE2),
+                    egui::Color32::from_rgb(0xD6, 0xD6, 0xD6),
+                )
+            };
+            st.visuals.widgets.inactive.bg_fill = 控;
+            st.visuals.widgets.inactive.weak_bg_fill = 控;
+            st.visuals.widgets.hovered.bg_fill = 悬;
+            st.visuals.widgets.hovered.weak_bg_fill = 悬;
+            st.visuals.widgets.active.bg_fill = 激;
+            st.visuals.widgets.active.weak_bg_fill = 激;
+        });
+
+        let mut 开自检 = true;
+        let 位5 = crate::theme::读窗口位置(ctx, T::自检_窗口标题);
+        let mut 子窗5 = egui::Window::new(T::自检_窗口标题)
         .frame(crate::theme::子窗口框(self.dark))
-            .open(&mut self.show_selftest)
+        .title_bar(false)
+        .movable(false)
             .default_pos(egui::pos2(430.0, 90.0))
-            .default_size(egui::vec2(480.0, 540.0))
-            .show(ctx, |ui| self.selftest.show(ui));
+            .default_size(egui::vec2(480.0, 540.0));
+        if let Some(p) = 位5 {
+            子窗5 = 子窗5.current_pos(p);
+        }
+        子窗5.show(ctx, |ui| {
+            crate::theme::仿原生标题栏(ui, T::自检_窗口标题, &mut 开自检);
+            self.selftest.show(ui);
+        });
+        if !开自检 {
+            self.show_selftest = false;
+        }
         self.selftest.mark("浮窗 Window", "自检 / 关于×3 / 文件选择器");
 
         // ── 关于：**三个独立窗**，都要能拖 ──
@@ -3881,43 +3937,61 @@ impl App {
         //      第一趟是"测量趟"，`max_rect` 是整屏，照它铺线会把窗撑成整屏宽
         //      （菜单那条 bug 就是这么来的，见 `theme::内部分隔线` 的 `is_sizing_pass`）。
         for i in 0..T::帮助_条目.len() {
+            // 关闭意图用 `ctx.data` 中转（回调借不到 `&mut App`）
+            let 关id = egui::Id::new(("关于关闭", i));
+            let 视口 = egui::ViewportId::from_hash_of(("关于", i));
+            if ctx.data(|d| d.get_temp::<bool>(关id)).unwrap_or(false) {
+                ctx.data_mut(|d| d.remove::<bool>(关id));
+                self.show_about[i] = false;
+                ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+            }
             if !self.show_about[i] {
                 continue;
             }
-            let mut 开 = true;
-            egui::Window::new(T::帮助_条目[i])
-            .frame(crate::theme::子窗口框(self.dark))
-                .open(&mut 开)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(560.0)
-                .default_pos(关于窗默认位(i))
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical()
-                        .max_height(420.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| match i {
-                            0 => 关于_本喵页(ui),
-                            1 => 关于_字体页(ui),
-                            _ => 关于_许可页(ui),
-                        });
-                });
-            if !开 {
-                self.show_about[i] = false;
-            }
+            // ── **原生窗口**（2026-10-20 用户：用 Windows 原生）──
+            // 应用内 `egui::Window` 是画布上的区域（没有 HWND），标题栏只能自绘；
+            // 这里开真窗口，标题栏/最小化/关闭全交给系统。
+            let 构 = egui::ViewportBuilder::default()
+                .with_title(T::帮助_条目[i])
+                .with_inner_size([560.0, 540.0])
+                .with_min_inner_size([420.0, 300.0])
+                .with_resizable(true)
+                .with_minimize_button(true);
+            ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
+                // 系统标题栏的 X
+                if ui.ctx().input(|i| i.viewport().close_requested()) {
+                    ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                }
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(14)))
+                    .show_inside(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match i {
+                                0 => 关于_本喵页(ui),
+                                1 => 关于_字体页(ui),
+                                _ => 关于_许可页(ui),
+                            });
+                    });
+            });
         }
 
         // ── 插件（2026-10-17 由「额外组件」改造）──
         if self.show_components {
             let mut 开 = true;
-            egui::Window::new(T::插件_窗口标题)
+            let 位3 = crate::theme::读窗口位置(ctx, T::插件_窗口标题);
+            let mut 子窗3 = egui::Window::new(T::插件_窗口标题)
             .frame(crate::theme::子窗口框(self.dark))
-                .open(&mut 开)
+            .title_bar(false)
+            .movable(false)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(600.0)
                 .default_pos(egui::pos2(430.0, 110.0))
-                .show(ctx, |ui| {
+                ;
+            if let Some(p) = 位3 { 子窗3 = 子窗3.current_pos(p); }
+            子窗3.show(ctx, |ui| {
+                crate::theme::仿原生标题栏(ui, T::插件_窗口标题, &mut 开);
                     egui::ScrollArea::vertical()
                         .max_height(520.0)
                         .auto_shrink([false, false])
@@ -3934,14 +4008,22 @@ impl App {
                 continue;
             }
             let mut 开 = true;
-            egui::Window::new(T::插件_项名(i))
+            let 位6 = crate::theme::读窗口位置(ctx, T::插件_项名(i));
+            let mut 子窗6 = egui::Window::new(T::插件_项名(i))
             .frame(crate::theme::子窗口框(self.dark))
-                .open(&mut 开)
+            .title_bar(false)
+            .movable(false)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(460.0)
-                .default_pos(egui::pos2(470.0 + 26.0 * i as f32, 150.0 + 26.0 * i as f32))
-                .show(ctx, |ui| self.插件详情窗内容(ui, i));
+                .default_pos(egui::pos2(470.0 + 26.0 * i as f32, 150.0 + 26.0 * i as f32));
+            if let Some(p) = 位6 {
+                子窗6 = 子窗6.current_pos(p);
+            }
+            子窗6.show(ctx, |ui| {
+                crate::theme::仿原生标题栏(ui, T::插件_项名(i), &mut 开);
+                self.插件详情窗内容(ui, i);
+            });
             if !开 {
                 self.插件详情[i] = false;
             }
@@ -3949,11 +4031,16 @@ impl App {
 
         if self.show_picker {
             let mut open = true;
-            egui::Window::new(T::选择器_窗口标题)
+            let 位1 = crate::theme::读窗口位置(ctx, T::选择器_窗口标题);
+            let mut 子窗1 = egui::Window::new(T::选择器_窗口标题)
             .frame(crate::theme::子窗口框(self.dark))
-                .open(&mut open)
+            .title_bar(false)
+            .movable(false)
                 .default_size(egui::vec2(620.0, 430.0))
-                .show(ctx, |ui| {
+                ;
+            if let Some(p) = 位1 { 子窗1 = 子窗1.current_pos(p); }
+            子窗1.show(ctx, |ui| {
+                crate::theme::仿原生标题栏(ui, T::选择器_窗口标题, &mut open);
                     ui.horizontal(|ui| {
                         if ui.button(T::选择器_上级).clicked() {
                             if let Some(p) = self.picker_dir.parent() {
@@ -4036,13 +4123,19 @@ impl App {
         //    给一个居中偏上的初始位置即可，之后位置由 egui 记住。
         if let Some(报告) = self.export_report.clone() {
             let mut 开 = true;
-            egui::Window::new(T::导出结果_窗口标题)
+            let 位0 = crate::theme::读窗口位置(ctx, T::导出结果_窗口标题);
+            let mut 子窗0 = egui::Window::new(T::导出结果_窗口标题)
             .frame(crate::theme::子窗口框(self.dark))
+            .title_bar(false)
+            .movable(false)
                 .collapsible(false)
                 .resizable(true)
                 .default_width(520.0)
                 .default_pos(egui::pos2(610.0, 430.0))
-                .show(ctx, |ui| {
+                ;
+            if let Some(p) = 位0 { 子窗0 = 子窗0.current_pos(p); }
+            子窗0.show(ctx, |ui| {
+                crate::theme::仿原生标题栏(ui, T::导出结果_窗口标题, &mut 开);
                     ui.label(报告);
                     ui.add_space(8.0);
                     if ui.button(T::导出结果_确定).clicked() {
@@ -4053,6 +4146,8 @@ impl App {
                 self.export_report = None;
             }
         }
+        // 还原全局样式（别污染后面的主界面绘制）
+        ctx.set_global_style(原样);
     }
 
     /// 自检模式（--dump）：自动触发那些"可无副作用地自动化"的能力项，

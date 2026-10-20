@@ -1631,3 +1631,87 @@ pub fn 子窗口框(深色: bool) -> egui::Frame {
 pub fn 页底(深色: bool) -> Color32 {
     if 深色 { PR_底 } else { LT_页底 }
 }
+
+/// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。
+pub fn 窗口位置id(标题: &str) -> egui::Id {
+    egui::Id::new(("子窗口位置", 标题))
+}
+
+/// 读窗口记住的位置（没有就返回 `None`，交给 egui 自己摆）。
+pub fn 读窗口位置(ctx: &egui::Context, 标题: &str) -> Option<egui::Pos2> {
+    ctx.data(|d| d.get_temp::<egui::Pos2>(窗口位置id(标题)))
+}
+
+/// **仿 Win11 的窗口标题栏**（2026-10-20）：
+/// 标题左对齐 + 右侧一个 ✕；`title_bar(false)` 之后 egui 自己不画标题栏、
+/// 也**拖不动**了 —— 拖动在这里自己实现（`drag_delta` 累加进 `ctx.data`）。
+///
+/// 用法：
+/// ```ignore
+/// let 位 = theme::读窗口位置(ctx, 标题).unwrap_or(默认);
+/// egui::Window::new(标题).title_bar(false).movable(false).current_pos(位)
+///     .show(ctx, |ui| {
+///         theme::仿原生标题栏(ui, 标题, &mut 开);
+///         ...
+///     });
+/// ```
+pub fn 仿原生标题栏(ui: &mut egui::Ui, 标题: &str, 关闭: &mut bool) {
+    let 宽 = ui.available_width();
+    let (条, 回) = ui.allocate_exact_size(
+        egui::vec2(宽, 30.0),
+        egui::Sense::click_and_drag(),
+    );
+    // 拖动：累加进 ctx.data（下一帧 `current_pos` 生效，滞后一帧无感）
+    if 回.dragged() {
+        let d = 回.drag_delta();
+        let id = 窗口位置id(标题);
+        let 旧 = ui
+            .ctx()
+            .data(|m| m.get_temp::<egui::Pos2>(id))
+            .unwrap_or(条.min);
+        ui.ctx().data_mut(|m| m.insert_temp(id, 旧 + d));
+    }
+    // 标题（左对齐，像 Win11）
+    ui.painter().text(
+        egui::pos2(条.left() + 10.0, 条.center().y),
+        egui::Align2::LEFT_CENTER,
+        标题,
+        egui::FontId::proportional(13.0),
+        文字色(ui),
+    );
+    // 右侧 ✕（悬停变红）
+    let 钮 = egui::Rect::from_center_size(
+        egui::pos2(条.right() - 16.0, 条.center().y),
+        egui::vec2(24.0, 22.0),
+    );
+    let 响应 = ui.interact(钮, egui::Id::new(("子窗口关闭", 标题)), egui::Sense::click());
+    if 响应.hovered() {
+        ui.painter()
+            .rect_filled(钮, 4.0, egui::Color32::from_rgb(0xC4, 0x2B, 0x1C));
+    }
+    let 叉色 = if 响应.hovered() {
+        egui::Color32::WHITE
+    } else {
+        弱文字色(ui)
+    };
+    let c = 钮.center();
+    for s in [-3.5_f32, 3.5] {
+        ui.painter().line_segment(
+            [
+                egui::pos2(c.x - 4.0, c.y + s),
+                egui::pos2(c.x + 4.0, c.y - s),
+            ],
+            egui::Stroke::new(1.4, 叉色),
+        );
+    }
+    if 响应.clicked() {
+        *关闭 = false;
+    }
+    // 标题栏下一条细分隔（跟着主题）
+    ui.painter().hline(
+        条.x_range(),
+        条.bottom() + 2.0,
+        egui::Stroke::new(1.0, 分内线色(ui)),
+    );
+    ui.add_space(6.0);
+}
