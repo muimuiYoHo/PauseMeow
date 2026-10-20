@@ -241,6 +241,8 @@ pub struct App {
     /// 用户定 2026-10-19：那两个圆是**拖拽把手**，同时也是滚动条的一部分。
     视起: usize,
     视止: usize,
+    /// 主窗口亚克力应用过没有（窗口建出来才能设）
+    亚克力已应: bool,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -586,6 +588,7 @@ impl App {
             导出缩放: 0,
             视起: 0,
             视止: 0,
+            亚克力已应: false,
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -6572,6 +6575,16 @@ impl App {
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
+        // 主窗口 Acrylic（2026-10-20 二次试：**不用 Mica**，它在 layered 窗口
+        // 上不生效；Acrylic 可以）。窗口建出来跑几帧再设。
+        if !self.亚克力已应 && self.frames_drawn >= 3 && std::env::var("ZT_NO_ACRYLIC").is_err() {
+            self.亚克力已应 = true;
+            match crate::acrylic::设亚克力(T::应用标题, self.dark, false) {
+                Ok(()) => eprintln!("[亚克力] 主窗口已开启（Acrylic）"),
+                Err(e) => eprintln!("[亚克力] 主窗口没开成：{e}"),
+            }
+        }
+
         // 不透明兜底底色（2026-10-19）：`clear_color` 已改成全透明
         // （给新建项目窗的原生亚克力让路），主窗口必须自己铺一层 ——
         // 否则窗口边缘那 1~2px 会露出桌面（老 bug：底边一条灰白横线）。

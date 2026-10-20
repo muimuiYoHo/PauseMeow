@@ -232,8 +232,11 @@ fn main() -> eframe::Result<()> {
             // **Mica（DWMSBT_MAINWINDOW）在 layered 窗口上不生效** ——
             // 结果就是"背景干没了"：只透出未模糊的桌面，面板底色也带不住。
             // 亚克力只在**原生子窗口**（新建项目 / 关于）上用 Acrylic，那边是好的。
-            // `ZT_MICA=1` 可强行试主窗口透明（调试用）。
-            if std::env::var("ZT_MICA").is_ok() {
+            // 2026-10-20 二次试：**用 Acrylic 而不是 Mica** ——
+            // 喵番（Tauri）那边也是先 `set_background_color(alpha=0)` 再谈模糊；
+            // Acrylic（TRANSIENTWINDOW）在 layered 窗口上是有效的（子窗口已证实），
+            // Mica 才不行。`ZT_NO_ACRYLIC=1` 时不透明（退实色）。
+            if std::env::var("ZT_NO_ACRYLIC").is_err() {
                 v = v.with_transparent(true);
             }
             // 打开位置 = **屏幕中心**（用户 2026-10-17 要求）。拿不到显示器
