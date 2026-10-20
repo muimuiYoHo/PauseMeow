@@ -337,7 +337,10 @@ pub fn pr_dark() -> egui::Visuals {
     // 半透明：主窗口 Acrylic 要能透上来（2026-10-20）
     // `ZT_ALPHA=200..255` 可调（越小越透，看不出模糊就往 200 走）
     // 关键色走 `palette`（依赖/颜色.ini 可热改）
-    v.panel_fill = 面板底(crate::palette::取("深.面板", PR_面板));
+    v.panel_fill = 面板底(crate::palette::带透明(
+        crate::palette::取("深.面板", PR_面板),
+        面板透明度(),
+    ));
     v.window_fill = crate::palette::取("深.标题栏", PR_标题栏);
     // 输入框 / 下拉弹层 / 代码块的底 —— **跟面板同色**，不再用更深的 `PR_底`。
     // 用户的规则：**只有面板之间的分割条是黑的**，面板内部一律不许出现黑底。
@@ -426,7 +429,10 @@ pub fn pr_light() -> egui::Visuals {
 
     v.dark_mode = false;
     // 关键色走 `palette`（依赖/颜色.ini 可热改）
-    v.panel_fill = 面板底(crate::palette::取("浅.面板", LT_面板));
+    v.panel_fill = 面板底浅(crate::palette::带透明(
+        crate::palette::取("浅.面板", LT_面板),
+        面板透明度(),
+    ));
     v.window_fill = crate::palette::取("浅.标题栏", LT_标题栏);
     v.extreme_bg_color = LT_控件;
     // 悬停 / 选中（浅色）：叠在面板上，alpha 生效
@@ -1663,10 +1669,20 @@ pub fn 面板透明度() -> u8 {
 ///   但文字直接压在模糊背景上，读起来会飘。属于"想看看效果"的实验档。
 pub fn 面板底(c: Color32) -> Color32 {
     if std::env::var("ZT_CLEAR").is_ok() {
-        Color32::TRANSPARENT
-    } else {
-        c
+        return Color32::TRANSPARENT;
     }
+    // **管线**：带 alpha 的面板色 → 和基准色预混成实色（2026-10-20）
+    let 基 = crate::palette::取("深.基准", Color32::from_rgb(0x14, 0x14, 0x14));
+    crate::palette::预混(c, 基)
+}
+
+/// 浅色的面板底管线（基准色不同）
+pub fn 面板底浅(c: Color32) -> Color32 {
+    if std::env::var("ZT_CLEAR").is_ok() {
+        return Color32::TRANSPARENT;
+    }
+    let 基 = crate::palette::取("浅.基准", Color32::from_rgb(0xF0, 0xF0, 0xF0));
+    crate::palette::预混(c, 基)
 }
 
 /// 页底透明度（页面整块底色）—— 略实一点，保住文字可读性
@@ -1688,7 +1704,12 @@ pub fn 页底(深色: bool) -> Color32 {
     if std::env::var("ZT_CLEAR").is_ok() {
         return Color32::TRANSPARENT;
     }
-    crate::palette::带透明(c, 页底透明度())
+    let 基 = if 深色 {
+        crate::palette::取("深.基准", Color32::from_rgb(0x14, 0x14, 0x14))
+    } else {
+        crate::palette::取("浅.基准", Color32::from_rgb(0xF0, 0xF0, 0xF0))
+    };
+    crate::palette::预混(crate::palette::带透明(c, 页底透明度()), 基)
 }
 
 /// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。

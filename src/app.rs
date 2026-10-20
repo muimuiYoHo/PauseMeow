@@ -245,6 +245,8 @@ pub struct App {
     亚克力已应: bool,
     /// 上次检查「颜色.ini」mtime 的时刻（1 秒节流）
     上次查颜色: std::time::Instant,
+    /// 窗口风格：0 自动 / 1 Win11 亚克力 / 2 Win10 高斯 / 3 关
+    窗口风格: u8,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -592,6 +594,7 @@ impl App {
             视止: 0,
             亚克力已应: false,
             上次查颜色: std::time::Instant::now(),
+            窗口风格: 0,
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -2069,6 +2072,29 @@ impl App {
                         crate::theme::应用(&ctx, self.dark);
                         self.selftest.mark("浅色/深色主题切换", "已切换");
                     }
+                    // ── 窗口风格（2026-10-20）：Win11 亚克力 / Win10 高斯 / 关 ──
+                    ui.menu_button("窗口风格", |ui| {
+                        let 风格 = ["自动（按系统）", "Win11 亚克力", "Win10 高斯", "关闭"];
+                        for (i, 名) in 风格.iter().enumerate() {
+                            if ui
+                                .selectable_label(self.窗口风格 == i as u8, *名)
+                                .clicked()
+                            {
+                                self.窗口风格 = i as u8;
+                                if i == 3 {
+                                    let _ = crate::acrylic::取消亚克力(T::应用标题);
+                                } else if let Err(e) = crate::acrylic::设亚克力(
+                                    T::应用标题,
+                                    self.dark,
+                                    false,
+                                    self.窗口风格,
+                                ) {
+                                    crate::日志!("[窗口风格] 切换失败：{e}");
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
 
                     crate::theme::内部分隔线(ui);
                     // 「按住标题栏拖动」这句操作说明走浮层，不占菜单里的版面
@@ -3961,7 +3987,7 @@ impl App {
                     ui.ctx().data_mut(|d| d.insert_temp(标, true));
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
                         let 深 = ui.visuals().dark_mode;
-                        let _ = crate::acrylic::设亚克力(T::帮助_条目[i], 深, false);
+                        let _ = crate::acrylic::设亚克力(T::帮助_条目[i], 深, false, 0);
                     }
                 }
                 // 半透明遮罩：亚克力透上来，文字也读得清（和新建窗同款）
@@ -5166,7 +5192,7 @@ impl App {
                 if !g.亚克力试过 {
                     g.亚克力试过 = true;
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
-                        match crate::acrylic::设亚克力(T::新建_标题, g.深色, false) {
+                        match crate::acrylic::设亚克力(T::新建_标题, g.深色, false, 0) {
                             Ok(()) => crate::日志!("[亚克力] 已开启（Win11 backdrop=Acrylic）"),
                             Err(e) => crate::日志!("[亚克力] 没开成：{e}"),
                         }
@@ -6594,7 +6620,7 @@ impl App {
         // 上不生效；Acrylic 可以）。窗口建出来跑几帧再设。
         if !self.亚克力已应 && self.frames_drawn >= 3 && std::env::var("ZT_NO_ACRYLIC").is_err() {
             self.亚克力已应 = true;
-            match crate::acrylic::设亚克力(T::应用标题, self.dark, false) {
+            match crate::acrylic::设亚克力(T::应用标题, self.dark, false, self.窗口风格) {
                 Ok(()) => crate::日志!("[亚克力] 主窗口已开启（Acrylic）"),
                 Err(e) => crate::日志!("[亚克力] 主窗口没开成：{e}"),
             }

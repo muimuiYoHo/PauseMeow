@@ -24,7 +24,7 @@
 ///
 /// 失败不致命：调用方保留纯色背景即可。
 #[cfg(windows)]
-pub fn 设亚克力(标题: &str, 深色: bool, 主窗口: bool) -> Result<(), String> {
+pub fn 设亚克力(标题: &str, 深色: bool, 主窗口: bool, 强制: u8) -> Result<(), String> {
     use std::sync::atomic::{AtomicBool, Ordering};
     use windows::core::BOOL;
     use windows::Win32::Foundation::{HWND, LPARAM};
@@ -86,7 +86,9 @@ pub fn 设亚克力(标题: &str, 深色: bool, 主窗口: bool) -> Result<(), S
     //   ⚠️ Mica 在 layered 窗口上不生效 —— 主窗口实测"面板干没"过，所以**主窗口
     //   也用 Acrylic**（`主窗口` 参数只留给将来非 layered 的场景）。
     // Win10：没有 DWM backdrop，走老的 `SetWindowCompositionAttribute`（高斯）。
-    if 系统build() < 22000 {
+    // `强制`：0 = 按系统自动；1 = 强制 Win11 亚克力；2 = 强制 Win10 高斯
+    let 用高斯 = 强制 == 2 || (强制 == 0 && 系统build() < 22000);
+    if 用高斯 {
         设高斯(hwnd, 深色)?;
         // 圆角/暗色 Win10 不认，直接返回
         return Ok(());
@@ -135,7 +137,7 @@ pub fn 设亚克力(标题: &str, 深色: bool, 主窗口: bool) -> Result<(), S
 }
 
 #[cfg(not(windows))]
-pub fn 设亚克力(_标题: &str, _深色: bool, _主窗口: bool) -> Result<(), String> {
+pub fn 设亚克力(_标题: &str, _深色: bool, _主窗口: bool, _强制: u8) -> Result<(), String> {
     Err("只有 Windows 有亚克力".into())
 }
 
