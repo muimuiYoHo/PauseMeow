@@ -1883,14 +1883,28 @@ fn 噪点纹理(ctx: &egui::Context) -> egui::TextureHandle {
 /// `内容高` 用 `egui::Frame::show(...).response.rect.height()` 取
 /// （`CentralPanel` 会撑满窗口，取不到内容高）。差 > 4px 才发命令，避免抖动。
 pub fn 自适应高度(ui: &egui::Ui, 内容高: f32, 最小高: f32) {
-    if let Some(当前) = ui.ctx().input(|i| i.viewport().inner_rect) {
-        let 目标 = 内容高.max(最小高);
-        if (当前.height() - 目标).abs() > 4.0 {
-            ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
-                    当前.width(),
-                    目标,
-                )));
+    let 目标 = 内容高.max(最小高);
+    // ⚠️ **只在"内容高度变了"的时候动窗口**（2026-10-20 修最大化 bug）：
+    // 老写法每帧都拿 `inner_rect` 和目标比，用户一最大化就把窗口压回内容高
+    // —— 看起来像"最大化没好"。
+    let 键 = egui::Id::new(("自适应高度", ui.ctx().viewport_id()));
+    let 帧键 = egui::Id::new(("自适应高度_帧", ui.ctx().viewport_id()));
+    let 帧: u32 = ui.ctx().data(|d| d.get_temp(帧键)).unwrap_or(0);
+    ui.ctx().data_mut(|d| d.insert_temp(帧键, 帧.saturating_add(1)));
+    // 前几帧窗口还没完全就绪，命令可能丢 —— 无条件补几次；之后只在内容变化时才动。
+    if 帧 > 3 {
+        if let Some(前) = ui.ctx().data(|d| d.get_temp::<f32>(键)) {
+            if (前 - 目标).abs() < 4.0 {
+                return; // 内容没变 → 用户拖大 / 最大化都不打扰
+            }
         }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(键, 目标));
+    if let Some(当前) = ui.ctx().input(|i| i.viewport().inner_rect) {
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                当前.width(),
+                目标,
+            )));
     }
 }

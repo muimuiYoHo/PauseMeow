@@ -4360,11 +4360,26 @@ impl App {
                     };
                     // 后台线程改状态时不会自己唤醒 UI —— 这一屏就一直重绘
                     ui.ctx().request_repaint();
+                    // **铺满整个客户区**：`Frame` 只占内容大小，窗口最大化/拉大时
+                    // 下面那片没画东西 → 透明 → 直接露出桌面（2026-10-20 用户实拍）
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
+                    // 窗口被拉高 / 最大化时，内容**垂直居中**（不然全挤在顶上）。
+                    // 高度用 `自适应高度` 上次记的目标高 —— 第一帧没有就贴顶，无感。
+                    {
+                        let 键 = egui::Id::new(("自适应高度", ui.ctx().viewport_id()));
+                        let 高 = ui.ctx().data(|d| d.get_temp::<f32>(键)).unwrap_or(0.0);
+                        let 偏移 = ((ui.available_height() - 高) / 2.0).max(0.0);
+                        if 偏移 > 4.0 {
+                            ui.add_space(偏移);
+                        }
+                    }
                     let 内容 = egui::Frame::NONE
                         .inner_margin(egui::Margin::symmetric(24, 20))
-                        .fill(遮)
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            // 宽度上限 760：最大化时不会把输入框拉成一条
+                            let 宽 = ui.available_width().min(760.0);
+                            ui.set_min_width(宽);
+                            ui.set_max_width(宽);
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             // 强调色 = 时间轴焦点环那个蓝
                             let 主色 = egui::Color32::from_rgb(0x00, 0xA1, 0xD6);
@@ -4581,11 +4596,16 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
+                    // **铺满整个客户区**：`Frame` 只占内容大小，窗口最大化/拉大时
+                    // 下面那片没画东西 → 透明 → 直接露出桌面（2026-10-20 用户实拍）
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
                     let 内容 = egui::Frame::NONE
                         .inner_margin(egui::Margin::same(14))
-                        .fill(遮)
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            // 宽度上限 760：最大化时不会把输入框拉成一条
+                            let 宽 = ui.available_width().min(760.0);
+                            ui.set_min_width(宽);
+                            ui.set_max_width(宽);
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             ui.label(T::插件_说明);
                             ui.add_space(6.0);
@@ -4710,11 +4730,16 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
+                    // **铺满整个客户区**：`Frame` 只占内容大小，窗口最大化/拉大时
+                    // 下面那片没画东西 → 透明 → 直接露出桌面（2026-10-20 用户实拍）
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
                     let 内容 = egui::Frame::NONE
                         .inner_margin(egui::Margin::same(14))
-                        .fill(遮)
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            // 宽度上限 760：最大化时不会把输入框拉成一条
+                            let 宽 = ui.available_width().min(760.0);
+                            ui.set_min_width(宽);
+                            ui.set_max_width(宽);
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             ui.horizontal(|ui| {
                                 if ui.button(T::选择器_上级).clicked() {
@@ -4858,11 +4883,16 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
+                    // **铺满整个客户区**：`Frame` 只占内容大小，窗口最大化/拉大时
+                    // 下面那片没画东西 → 透明 → 直接露出桌面（2026-10-20 用户实拍）
+                    ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
                     let 内容 = egui::Frame::NONE
                         .inner_margin(egui::Margin::symmetric(24, 20))
-                        .fill(遮)
                         .show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
+                            // 宽度上限 760：最大化时不会把输入框拉成一条
+                            let 宽 = ui.available_width().min(760.0);
+                            ui.set_min_width(宽);
+                            ui.set_max_width(宽);
                             ui.label(&报告);
                             ui.add_space(10.0);
                             if ui.button(T::导出结果_确定).clicked() {
@@ -5911,10 +5941,12 @@ impl App {
                 } else {
                     egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                 };
+                // **铺满整个客户区**（同采集窗：最大化时下面会露桌面）
+                ui.painter().rect_filled(ui.max_rect(), 0.0, 遮罩);
                 let 内容 = egui::Frame::NONE
                     .inner_margin(egui::Margin::same(18))
-                    .fill(遮罩)
                     .show(ui, |ui| {
+                        ui.set_max_width(ui.available_width().min(560.0));
                         let 弱 = ui.visuals().weak_text_color();
                         ui.label(
                             egui::RichText::new(T::新建_项目名)
