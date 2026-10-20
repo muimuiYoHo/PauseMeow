@@ -1586,15 +1586,27 @@ mod 开关置灰测试 {
 /// 和「新建项目」那个原生窗口一个调子：深底 `#1A1A1A` / 浅底 `#F7F7F7`、
 /// 1px 描边、圆角 8、轻阴影。标题栏画在 frame 里，所以也会跟着这个底色。
 pub fn 子窗口框(深色: bool) -> egui::Frame {
+    // 底色**半透明**（2026-10-20 用户：试试浅色下不要背景、看可读性）——
+    // 留着 86% 不透明：能透出一点下面的内容，文字仍然读得清。
+    // `ZT_SUB_CLEAR=1` 可以彻底去掉背景（纯实验口）。
+    let 全透 = std::env::var("ZT_SUB_CLEAR").is_ok();
     let (底, 边, 影) = if 深色 {
         (
-            Color32::from_rgb(0x1A, 0x1A, 0x1A),
+            if 全透 {
+                Color32::TRANSPARENT
+            } else {
+                Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 220)
+            },
             Color32::from_rgb(0x32, 0x32, 0x32),
             Color32::from_black_alpha(90),
         )
     } else {
         (
-            Color32::from_rgb(0xF7, 0xF7, 0xF7),
+            if 全透 {
+                Color32::TRANSPARENT
+            } else {
+                Color32::from_rgba_unmultiplied(0xF7, 0xF7, 0xF7, 220)
+            },
             Color32::from_rgb(0xDC, 0xDC, 0xDC),
             Color32::from_black_alpha(28),
         )

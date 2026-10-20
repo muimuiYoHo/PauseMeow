@@ -636,7 +636,9 @@ impl App {
             mui下载_rx: None,
             dlss下载: None,
             dlss下载_rx: None,
-            show_components: false,
+            show_components: std::env::var("ZT_SHOW")
+                .map(|v| v == "plugins")
+                .unwrap_or(false),
             组件快照: 组件快照::default(),
             跳过去块滤波: true,
             流水线: true,
@@ -663,7 +665,9 @@ impl App {
             // 的自动弹出逻辑），一切正常就不打扰用户。想强制打开：菜单 → 视图 → 能力自检。
             // `ZT_NOSELFTEST=1` 则连"不通过也不弹"（抓屏/自动化用）。
             // `ZT_SELFTEST=1` 强制弹出（调试自检本身用）。
-            show_selftest: std::env::var("ZT_SELFTEST").is_ok(),
+            // 调试：`ZT_SHOW=selftest|plugins` 启动即开某个子窗口（截图/自检用）
+            show_selftest: std::env::var("ZT_SELFTEST").is_ok()
+                || std::env::var("ZT_SHOW").map(|v| v == "selftest").unwrap_or(false),
             show_about: [false; 3],
             插件详情: [false; 4],
             show_picker: false,
@@ -6527,6 +6531,12 @@ impl App {
         self.menu(ui);
         self.页面导航(ui);
         // 页面路由：开始 / 导出独占整页（不要状态栏与 4 面板），编辑页走原布局
+        // ⚠️ 子窗口必须在**页面分发之前**画（2026-10-20 修的 bug）：
+        //    以前它在 `match` 之后，而「开始 / 导出」两个分支都是 `x; return;`，
+        //    于是「关于 / 插件 / 自检」这些窗口**只在工作页才显示**。
+        //    窗口是 Area（浮在最上层），提前画不影响层级。
+        self.windows(&ctx);
+
         match self.当前页 {
             页面::开始 => {
                 self.开始页(ui);
@@ -6580,7 +6590,6 @@ impl App {
             );
         }
         // self.吸附层(&ctx);
-        self.windows(&ctx);
     }
 
     // ── 拖动吸附覆盖层 ──
