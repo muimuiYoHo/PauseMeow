@@ -220,8 +220,12 @@ impl Default for 新建窗态 {
 /// 信息采集窗的共享态（2026-10-20：原生窗口用）。
 pub struct 采集窗态 {
     pub 邮箱: String,
-    /// 0 无 / 1 同意 / 2 拒绝
+    /// 0 无 / 1 同意并上传 / 2 暂不（或关窗）/ 3 收尾关窗
     pub 动作: u8,
+    /// 0 询问 / 1 上传中 / 2 成功 / 3 失败
+    pub 阶段: u8,
+    /// 成功摘要 或 失败原因
+    pub 结果: String,
 }
 
 impl Default for 采集窗态 {
@@ -229,6 +233,8 @@ impl Default for 采集窗态 {
         Self {
             邮箱: String::new(),
             动作: 0,
+            阶段: 0,
+            结果: String::new(),
         }
     }
 }
@@ -4213,45 +4219,82 @@ impl App {
             let 关id = egui::Id::new("采集关闭");
             let 态 = self.采集态.clone();
             let mut 要显示 = true;
-            let mut 结果: Option<(u8, String)> = None;
             {
                 let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                if g.动作 != 0 {
-                    let 动作 = g.动作;
-                    let 邮箱 = g.邮箱.clone();
-                    g.动作 = 0;
-                    要显示 = false;
-                    self.采集窗 = false;
-                    ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                    结果 = Some((动作, 邮箱));
-                }
-            }
-            if let Some((动作, 邮箱)) = 结果 {
-                let 设 = crate::collect::采集设置 {
-                    同意: 动作,
-                    邮箱: 邮箱.clone(),
-                    已上传: false,
-                };
-                if let Err(e) = crate::collect::写(&设) {
-                    crate::log::记日志("Warn-Core-002", &[&format!("写 ini：{e}")], true);
-                }
-                crate::log::记日志(
-                    "Info-Core-011",
-                    &[if 动作 == 1 { "同意" } else { "拒绝" }],
-                    true,
-                );
-                if 动作 == 1 {
-                    match crate::collect::上报(&邮箱) {
-                        Ok(摘) => crate::log::记日志("Info-Core-012", &[&摘], true),
-                        Err(e) => crate::log::记日志("Warn-Core-002", &[&e], true),
+                match g.动作 {
+                    // ① 点「同意并上传」→ **丢后台线程**（HTTP 最长 20s，绝不能卡 UI）
+                    1 if g.阶段 == 0 => {
+                        g.动作 = 0;
+                        g.阶段 = 1;
+                        g.结果.clear();
+                        let 态2 = 态.clone();
+                        let 邮箱 = g.邮箱.clone();
+                        std::thread::spawn(move || {
+                            let 设 = crate::collect::采集设置 {
+                                同意: 1,
+                                邮箱: 邮箱.clone(),
+                                已上传: false,
+                            };
+                            if let Err(e) = crate::collect::写(&设) {
+                                crate::log::记日志(
+                                    "Warn-Core-002",
+                                    &[&format!("写 ini：{e}")],
+                                    true,
+                                );
+                            }
+                            crate::log::记日志("Info-Core-011", &["同意"], true);
+                            let (阶段, 结果) = match crate::collect::上报(&邮箱) {
+                                Ok(摘) => {
+                                    crate::log::记日志("Info-Core-012", &[&摘], true);
+                                    (2u8, 摘)
+                                }
+                                Err(e) => {
+                                    crate::log::记日志("Warn-Core-002", &[&e], true);
+                                    (3u8, e)
+                                }
+                            };
+                            let mut g = 态2.lock().unwrap_or_else(|e| e.into_inner());
+                            g.阶段 = 阶段;
+                            g.结果 = 结果;
+                        });
                     }
+                    // ② 「暂不上传」按钮 / 关窗（**上传中关窗不能算拒绝**）
+                    2 => {
+                        g.动作 = 0;
+                        if g.阶段 == 0 {
+                            let 设 = crate::collect::采集设置 {
+                                同意: 2,
+                                邮箱: g.邮箱.clone(),
+                                已上传: false,
+                            };
+                            if let Err(e) = crate::collect::写(&设) {
+                                crate::log::记日志(
+                                    "Warn-Core-002",
+                                    &[&format!("写 ini：{e}")],
+                                    true,
+                                );
+                            }
+                            crate::log::记日志("Info-Core-011", &["暂不上传"], true);
+                        }
+                        要显示 = false;
+                        self.采集窗 = false;
+                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+                    }
+                    // ③ 结果页点了「完成/关闭」→ 收尾
+                    3 => {
+                        g.动作 = 0;
+                        要显示 = false;
+                        self.采集窗 = false;
+                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+                    }
+                    _ => {}
                 }
             }
             if 要显示 {
                 let 构 = egui::ViewportBuilder::default()
                     .with_title("信息采集")
-                    .with_inner_size([480.0, 400.0])
-                    .with_min_inner_size([400.0, 320.0])
+                    .with_inner_size([560.0, 320.0])
+                    .with_min_inner_size([480.0, 240.0])
                     .with_resizable(true)
                     .with_minimize_button(true)
                     .with_transparent(true);
@@ -4284,38 +4327,80 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
+                    // 后台线程改状态时不会自己唤醒 UI —— 这一屏就一直重绘
+                    ui.ctx().request_repaint();
                     let 内容 = egui::Frame::NONE
                         .inner_margin(egui::Margin::same(16))
                         .fill(遮)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                            ui.heading("要不要让我们看看你的设备？");
-                            ui.add_space(8.0);
-                            ui.label(
-                                "只采集：CPU 型号 · 显卡 · 内存 · 屏幕分辨率 · 系统版本 · 程序版本。",
-                            );
-                            ui.label("不含任何个人文件、视频内容或使用记录。");
-                            ui.add_space(12.0);
-                            ui.label("邮箱（可选，方便我们回访）：");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut g.邮箱)
-                                    .hint_text("you@example.com")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                if ui.button("同意并上传").clicked() {
-                                    g.动作 = 1;
+                            match g.阶段 {
+                                // 询问
+                                0 => {
+                                    ui.heading("要不要让我们看看你的设备？");
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        "只采集：CPU 型号 · 显卡 · 内存 · 屏幕分辨率 · 系统版本 · 程序版本。",
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label("不含任何个人文件、视频内容或使用记录。");
+                                    ui.add_space(18.0);
+                                    ui.label("邮箱（可选，方便我们回访）：");
+                                    ui.add_space(4.0);
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut g.邮箱)
+                                            .hint_text("you@example.com")
+                                            .desired_width(f32::INFINITY),
+                                    );
+                                    ui.add_space(20.0);
+                                    ui.horizontal(|ui| {
+                                        if ui.button("同意并上传").clicked() {
+                                            g.动作 = 1;
+                                        }
+                                        if ui.button("暂不上传").clicked() {
+                                            g.动作 = 2;
+                                        }
+                                    });
+                                    ui.add_space(14.0);
+                                    ui.weak("以后可以在「依赖/信息采集.ini」里改；删掉它会重新问。");
                                 }
-                                if ui.button("暂不上传").clicked() {
-                                    g.动作 = 2;
+                                // 上传中
+                                1 => {
+                                    ui.heading("正在上传…");
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::Spinner::new());
+                                        ui.label("稍等一下喵");
+                                    });
+                                    ui.add_space(10.0);
+                                    ui.weak("最多等 20 秒；就算关掉窗口也不影响，记录已经存到日志里了。");
                                 }
-                            });
-                            ui.add_space(8.0);
-                            ui.weak("以后可以在「依赖/信息采集.ini」里改；删掉它会重新问。");
+                                // 成功
+                                2 => {
+                                    ui.heading("上传好了，谢谢喵");
+                                    ui.add_space(10.0);
+                                    ui.label(&g.结果);
+                                    ui.add_space(16.0);
+                                    if ui.button("完成").clicked() {
+                                        g.动作 = 3;
+                                    }
+                                }
+                                // 失败
+                                _ => {
+                                    ui.heading("没传上去");
+                                    ui.add_space(10.0);
+                                    ui.label(&g.结果);
+                                    ui.add_space(10.0);
+                                    ui.weak("不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。");
+                                    ui.add_space(16.0);
+                                    if ui.button("关闭").clicked() {
+                                        g.动作 = 3;
+                                    }
+                                }
+                            }
                         });
-                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 300.0);
+                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 240.0);
                 });
             }
         }

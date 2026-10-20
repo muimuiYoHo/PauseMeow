@@ -9,14 +9,10 @@
 //
 // 出参：{ ok: true, id: "..." }
 
-// 本地自测（没有 wx-server-sdk）时也不炸，只是不能落盘
-let cloud = null;
-try {
-  cloud = require('wx-server-sdk');
-  cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
-} catch (e) {
-  console.warn('[collect] 本地模式：没有 wx-server-sdk，只打印不落盘');
-}
+// ⚠️ **不用 wx-server-sdk**：这个环境是 PostgreSQL 版，云存储走 S3 兼容的
+// `storage objects`（`tcb storage objects list --bucket <id>`），
+// 旧 SDK 的 `cloud.uploadFile()` 在这儿根本跑不通（当初报 `reading 'url'` 就是这个）。
+// 数据只走「入库 → 日志」两级，不碰云存储。
 
 // ══════════════ 喵解密（与 Rust 端 collect.rs 一一对应）══════════════
 //
@@ -97,25 +93,6 @@ async function handle(event, context) {
     return { ok: true, id: 库.id, via: 'db' };
   }
   console.warn('[collect] 入库失败：' + 库.err);
-
-  if (cloud) {
-    const 名 =
-      'collect/' +
-      new Date().toISOString().replace(/[:.]/g, '-') +
-      '_' +
-      Math.random().toString(36).slice(2, 8) +
-      '.json';
-    try {
-      await cloud.uploadFile({
-        cloudPath: 名,
-        fileContent: Buffer.from(JSON.stringify(字段, null, 2), 'utf8'),
-      });
-      console.log('[collect] 已存云存储:', 名);
-      return { ok: true, path: 名, via: 'storage', warn: 库.err };
-    } catch (e) {
-      console.warn('[collect] 云存储也没成：', (e && e.message) || e);
-    }
-  }
 
   // 最后一道：写日志（`tcb fn log collect` 能查，控制台「日志监控」也能看）
   console.log('[collect] 收到一条（仅日志）:', 明文);
