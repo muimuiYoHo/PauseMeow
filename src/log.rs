@@ -109,6 +109,8 @@ pub mod 码 {
     pub const GPU混合_基线: &str = "Info-Data-011";
     /// ★ 通知点：分析完成（走 `notify::通知`）
     pub const 分析_完成: &str = "Info-Data-012";
+    /// 新建项目（数据 = 项目名, 源路径）
+    pub const 新建项目: &str = "Info-Data-014";
 
     /// 关闭窗口超时
     pub const 关闭超时: &str = "Warn-Core-001";
@@ -125,6 +127,16 @@ pub mod 码 {
     /// 调试截图（已请求 / 已存）
     pub const 截图: &str = "Info-UI-003";
     pub const 窗口风格: &str = "Info-UI-004";
+    /// 切页（数据 = 目标页名）
+    pub const 切页: &str = "Info-UI-005";
+    /// 主题切换（数据 = 深色/浅色）
+    pub const 主题切换: &str = "Info-UI-006";
+    pub const 打开插件窗: &str = "Info-UI-007";
+    pub const 打开选择器: &str = "Info-UI-008";
+    /// 打开插件详情（数据 = 项名）
+    pub const 插件详情: &str = "Info-UI-009";
+    /// 打开关于页（数据 = 页名）
+    pub const 打开关于: &str = "Info-UI-010";
 
     // ── Warn-UI ──
     /// 亚克力开启失败
@@ -142,9 +154,16 @@ pub mod 码 {
     /// ★ 通知点：打开存档时源视频不在了（走 `notify::通知`）
     pub const 存档_源丢失: &str = "Warn-Data-005";
 
+    // ── Info-Plugin ──
+    pub const 下载mui: &str = "Info-Plugin-001";
+    /// 下载插件（数据 = 插件名）
+    pub const 下载插件: &str = "Info-Plugin-002";
+    pub const 刷新快照: &str = "Info-Plugin-003";
+
     // ── Info-Export ──
     /// ★ 通知点：导出完成（走 `notify::通知`）
     pub const 导出_完成: &str = "Info-Export-001";
+    pub const 导出结果弹窗: &str = "Info-Export-002";
 
     // ── Info-Core ──（启动/计时等通用）
     pub const 会话开始: &str = "Info-Core-001";
@@ -152,6 +171,8 @@ pub mod 码 {
     /// 命令行用法提示
     pub const 用法提示: &str = "Info-Core-003";
     pub const 调试帧: &str = "Info-Core-004";
+    pub const 截图请求: &str = "Info-Core-005";
+    pub const 截图已存: &str = "Info-Core-006";
     /// 兜底码：**尚未细分的自由文本**（保证每条日志都有码）。
 /// 用 `???-???-???` 是为了**一眼就能 grep 出还没分类的地方**，补完就换成真码。
     pub const 自由文本: &str = "???-???-???";
@@ -169,8 +190,42 @@ pub(crate) fn 文案(码: &str, 参: &[&str]) -> String {
     // 取参（缺参不 panic —— 宁缺勿崩，日志缺个参数不该弄死进程）
     let a = |i: usize| -> &str { 参.get(i).copied().unwrap_or("?") };
     match 码 {
+        // ── Core / UI / Plugin（2026-10-20 补：走码 + 集中文案）──
+        启动计时 => 填("{}", 参),
+        用法提示 => 填("{}", 参),
+        调试帧 => 填("{}", 参),
+        截图请求 => format!("截图已请求（{}s 到点）", a(0)),
+        截图已存 => format!("截图已存: {}", a(0)),
+        截图失败 => format!("截图存盘失败: {}", a(0)),
+        未找到ffmpeg => "未找到 ffmpeg".to_owned(),
+        没取到帧 => "一帧都没取到".to_owned(),
+        关闭超时 => if a(0).is_empty() {
+            "超时".to_owned()
+        } else {
+            format!("超时: {}", a(0))
+        },
+        亚克力成功 => if a(0).is_empty() {
+            "亚克力已开启".to_owned()
+        } else {
+            format!("亚克力已开启（{}）", a(0))
+        },
+        亚克力失败 => format!("亚克力没开成：{}", a(0)),
+        颜色热更新 => "颜色.ini 变了，已热更新".to_owned(),
+        窗口风格失败 => format!("子窗口风格切换失败：{}", a(0)),
+        切页 => format!("切到{}页", a(0)),
+        主题切换 => format!("主题切换：{}", a(0)),
+        打开插件窗 => "打开插件窗".to_owned(),
+        打开选择器 => "打开文件选择器".to_owned(),
+        插件详情 => format!("打开插件详情：{}", a(0)),
+        打开关于 => format!("打开关于页：{}", a(0)),
+        下载mui => "开始下载 mui".to_owned(),
+        下载插件 => format!("开始下载插件：{}", a(0)),
+        刷新快照 => "刷新组件快照".to_owned(),
+        导出结果弹窗 => "弹出导出结果窗".to_owned(),
+
         // ── 1xxx 分析链 ──
         分析_开始 => 填("开始真实分析: {}", 参),
+        新建项目 => format!("新建项目：{}（源：{}）", a(0), a(1)),
         分析_视频帧数 => {
             let 帧 = a(0);
             let ms: f64 = a(1).parse().unwrap_or(f64::NAN);

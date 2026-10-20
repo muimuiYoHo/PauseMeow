@@ -1074,7 +1074,7 @@ impl App {
     //    现在**没素材就是空的**：要看数据，必须真的打开一个视频。
 
     fn start_real(&mut self, path: &str) {
-        crate::日志!("[Info-Data-013] 开始分析：{path}");
+        crate::log::记(crate::log::码::分析_开始, &[path], false);
         let ff = match engine::decode::resolve_ffmpeg("") {
             Some(p) => p,
             None => {
@@ -1424,7 +1424,7 @@ impl App {
     ///
     /// 触发点：用户在「GPU 混合」行点「开」但 local 无 ffmpeg —— 意图明确才下载。
     fn 开始下载mui(&mut self) {
-        crate::日志!("[Info-Plugin-001] 开始下载 mui");
+        crate::log::记(crate::log::码::下载mui, &[], true);
         if self.mui下载.is_some() {
             return;
         }
@@ -1601,7 +1601,7 @@ impl App {
 
     /// 重建「插件」快照（版本读取等重操作集中在这里）。
     fn 刷新组件快照(&mut self) {
-        crate::日志!("[Info-Plugin-003] 刷新组件快照");
+        crate::log::记(crate::log::码::刷新快照, &[], true);
         use engine::dlss;
         let 版本串 = |p: &std::path::Path| -> String {
             dlss::读文件版本(p)
@@ -2167,9 +2167,10 @@ impl App {
                         .on_hover_text(T::说明_帧差);
                     crate::theme::内部分隔线(ui);
                     if ui.checkbox(&mut self.dark, T::视图_深色主题).changed() {
-                        crate::日志!(
-                            "[Info-UI-006] 主题切换：{}",
-                            if self.dark { "深色" } else { "浅色" }
+                        crate::log::记(
+                            crate::log::码::主题切换,
+                            &[if self.dark { "深色" } else { "浅色" }],
+                            true,
                         );
                         let ctx = ui.ctx().clone();
                         crate::theme::应用(&ctx, self.dark);
@@ -2192,7 +2193,7 @@ impl App {
                                     false,
                                     self.窗口风格,
                                 ) {
-                                    crate::日志!("[Warn-UI-003] 子窗口风格切换失败（下次开窗生效）：{e}");
+                                    crate::log::记(crate::log::码::窗口风格失败, &[&format!("{e}（下次开窗生效）")], true);
                                 }
                                 ui.close();
                             }
@@ -4074,7 +4075,7 @@ impl App {
             let 关于标 = egui::Id::new(("关于首次", i));
             if ctx.data(|d| d.get_temp::<bool>(关于标)).is_none() {
                 ctx.data_mut(|d| d.insert_temp(关于标, true));
-                crate::日志!("[Info-UI-010] 打开关于页：{}", T::帮助_条目[i]);
+                crate::log::记(crate::log::码::打开关于, &[T::帮助_条目[i]], true);
             }
             // ── **原生窗口**（2026-10-20 用户：用 Windows 原生）──
             // 应用内 `egui::Window` 是画布上的区域（没有 HWND），标题栏只能自绘；
@@ -4132,7 +4133,7 @@ impl App {
             // 只在"刚打开"那一帧记一次
             if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("插件窗首次"))).is_none() {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("插件窗首次"), true));
-                crate::日志!("[Info-UI-007] 打开插件窗");
+                crate::log::记(crate::log::码::打开插件窗, &[], true);
             }
             let 视口 = egui::ViewportId::from_hash_of("插件");
             let 关id = egui::Id::new("插件关闭");
@@ -4227,9 +4228,10 @@ impl App {
                                 };
                                 let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 当前, 按钮);
                                 if 点名 {
-                                    crate::日志!(
-                                        "[Info-UI-009] 打开插件详情：{}",
-                                        T::插件_项名(i)
+                                    crate::log::记(
+                                        crate::log::码::插件详情,
+                                        &[T::插件_项名(i)],
+                                        true,
                                     );
                                     g.动作 = 10 + i as u8;
                                 }
@@ -4258,7 +4260,7 @@ impl App {
                 .is_none()
             {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("选择器首次"), true));
-                crate::日志!("[Info-UI-008] 打开文件选择器");
+                crate::log::记(crate::log::码::打开选择器, &[], true);
             }
             // ── 文件选择器：**原生窗口**（2026-10-20 改造）──
             let 视口 = egui::ViewportId::from_hash_of("文件选择器");
@@ -4448,7 +4450,7 @@ impl App {
                     .is_none()
                 {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("导出结果首次"), true));
-                    crate::日志!("[Info-Export-002] 弹出导出结果窗");
+                    crate::log::记(crate::log::码::导出结果弹窗, &[], true);
                 }
                 let 构 = egui::ViewportBuilder::default()
                     .with_title(T::导出结果_窗口标题)
@@ -4557,7 +4559,7 @@ impl App {
                     egui::UserData::default(),
                 ));
                 self.调试截图 = Some((路径, 延迟, true));
-                crate::日志!("[Info-UI-003] 截图已请求（{延迟}s 到点）");
+                crate::log::记(crate::log::码::截图请求, &[&延迟.to_string()], false);
             }
             return;
         }
@@ -4571,8 +4573,8 @@ impl App {
         match 图 {
             Some(img) => {
                 match 存png(&路径, &img) {
-                    Ok(()) => crate::日志!("[Info-UI-003] 截图已存: {路径}"),
-                    Err(e) => crate::日志!("[Warn-UI-002] 截图存盘失败: {e}"),
+                    Ok(()) => crate::log::记(crate::log::码::截图已存, &[&路径], false),
+                    Err(e) => crate::log::记(crate::log::码::截图失败, &[&e.to_string()], true),
                 }
                 self.调试截图 = None;
             }
@@ -5453,11 +5455,11 @@ impl App {
                         名 = 文件名主干(&源);
                     }
                     g.要开 = false;
-                    crate::日志!("[Info-Data-014] 新建项目：{名}（源：{源}）");
+                    crate::log::记(crate::log::码::新建项目, &[&名, &源], true);
                     self.当前项目 = Some(名);
                     self.新建窗 = false;
                     ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                    crate::日志!("[Info-UI-005] 切到工作页");
+                    crate::log::记(crate::log::码::切页, &["工作"], false);
                     self.当前页 = 页面::工作;
                     if !源.is_empty() {
                         self.start_real(&源);
@@ -5503,8 +5505,8 @@ impl App {
                     g.亚克力试过 = true;
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
                         match crate::acrylic::设亚克力(T::新建_标题, g.深色, false, 0) {
-                            Ok(()) => crate::日志!("[Info-UI-001] 亚克力已开启（Acrylic）"),
-                            Err(e) => crate::日志!("[Warn-UI-001] 亚克力没开成：{e}"),
+                            Ok(()) => crate::log::记(crate::log::码::亚克力成功, &["Acrylic"], false),
+                            Err(e) => crate::log::记(crate::log::码::亚克力失败, &[&e], true),
                         }
                     }
                 }
@@ -6923,7 +6925,7 @@ impl App {
                 crate::palette::重载();
                 let c = ui.ctx().clone();
                 crate::theme::应用(&c, self.dark);
-                crate::日志!("[Info-UI-002] 颜色.ini 变了，已热更新");
+                crate::log::记(crate::log::码::颜色热更新, &[], false);
             }
         }
 
