@@ -3940,14 +3940,36 @@ impl App {
                 .with_inner_size([560.0, 540.0])
                 .with_min_inner_size([420.0, 300.0])
                 .with_resizable(true)
-                .with_minimize_button(true);
+                .with_minimize_button(true)
+                // 透明 + Acrylic（2026-10-20：跟新建项目窗一致 ——
+                // 之前漏了 transparent，`Frame::NONE` 不铺底 → 整个内容区纯黑）
+                .with_transparent(true);
             ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
                 // 系统标题栏的 X
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     ui.ctx().data_mut(|d| d.insert_temp(关id, true));
                 }
+                // 首帧：开 Acrylic（每个窗口只试一次；失败就纯色，不炸）
+                let 标 = egui::Id::new(("关于亚克力", i));
+                if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
+                    ui.ctx().data_mut(|d| d.insert_temp(标, true));
+                    if std::env::var("ZT_NO_ACRYLIC").is_err() {
+                        let 深 = ui.visuals().dark_mode;
+                        let _ = crate::acrylic::设亚克力(T::帮助_条目[i], 深, false);
+                    }
+                }
+                // 半透明遮罩：亚克力透上来，文字也读得清（和新建窗同款）
+                let 遮罩 = if ui.visuals().dark_mode {
+                    egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+                };
                 egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(14)))
+                    .frame(
+                        egui::Frame::NONE
+                            .inner_margin(egui::Margin::same(14))
+                            .fill(遮罩),
+                    )
                     .show_inside(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
