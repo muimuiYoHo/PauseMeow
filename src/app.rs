@@ -6603,15 +6603,20 @@ impl App {
         // 不透明兜底底色（2026-10-19）：`clear_color` 已改成全透明
         // （给新建项目窗的原生亚克力让路），主窗口必须自己铺一层 ——
         // 否则窗口边缘那 1~2px 会露出桌面（老 bug：底边一条灰白横线）。
-        ui.painter().rect_filled(
-            ui.max_rect(),
-            0.0,
-            if self.dark {
-                egui::Color32::from_rgb(0x1E, 0x1E, 0x1E)
-            } else {
-                egui::Color32::from_rgb(0xFA, 0xFA, 0xFA)
-            },
-        );
+        // ⚠️ `ZT_CLEAR=1`（全透看 Acrylic）时这层**不能画** —— 否则它会把
+        // 面板的透明全盖回去（2026-10-20 排查：面板确实透了，但看到的还是实色，
+        // 就是这层兜底在下面顶着）。
+        if std::env::var("ZT_CLEAR").is_err() {
+            ui.painter().rect_filled(
+                ui.max_rect(),
+                0.0,
+                if self.dark {
+                    egui::Color32::from_rgb(0x1E, 0x1E, 0x1E)
+                } else {
+                    egui::Color32::from_rgb(0xFA, 0xFA, 0xFA)
+                },
+            );
+        }
         let ctx = ui.ctx().clone();
         // 调试入口：ZT_FOCUS=1 时每帧打印指针的点击/位置（只读，不改行为）
         if std::env::var("ZT_FOCUS").is_ok() {

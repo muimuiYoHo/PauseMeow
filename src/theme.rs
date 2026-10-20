@@ -337,8 +337,7 @@ pub fn pr_dark() -> egui::Visuals {
     // 半透明：主窗口 Acrylic 要能透上来（2026-10-20）
     // `ZT_ALPHA=200..255` 可调（越小越透，看不出模糊就往 200 走）
     // 关键色走 `palette`（依赖/颜色.ini 可热改）
-    v.panel_fill =
-        crate::palette::带透明(crate::palette::取("深.面板", PR_面板), 面板透明度());
+    v.panel_fill = 面板底(crate::palette::取("深.面板", PR_面板));
     v.window_fill = crate::palette::取("深.标题栏", PR_标题栏);
     // 输入框 / 下拉弹层 / 代码块的底 —— **跟面板同色**，不再用更深的 `PR_底`。
     // 用户的规则：**只有面板之间的分割条是黑的**，面板内部一律不许出现黑底。
@@ -424,8 +423,7 @@ pub fn pr_light() -> egui::Visuals {
 
     v.dark_mode = false;
     // 关键色走 `palette`（依赖/颜色.ini 可热改）
-    v.panel_fill =
-        crate::palette::带透明(crate::palette::取("浅.面板", LT_面板), 面板透明度());
+    v.panel_fill = 面板底(crate::palette::取("浅.面板", LT_面板));
     v.window_fill = crate::palette::取("浅.标题栏", LT_标题栏);
     v.extreme_bg_color = LT_控件;
     v.faint_bg_color = LT_交替;
@@ -1634,15 +1632,35 @@ pub fn 子窗口框(深色: bool) -> egui::Frame {
 ///
 /// ⚠️ 页面底色**必须**跟主题走 —— 2026-10-20 修：开始页三个面板都写死
 /// `PR_底`，浅色主题下变成"深底 + 深字"，字全看不见。
-/// 面板透明度（`颜色.ini` 的 `透明度.面板`；0..255，255 = 不透明）。
+/// 面板透明度。
 ///
-/// 默认 **232** —— 内容读得清，Acrylic 只在边缘/缝隙里隐约透一点。
-/// `ZT_ALPHA=200..255` 优先级更高（快速试用）。
+/// ⚠️ **实测结论（2026-10-20）**：eframe 的 glow 后端**没申请 alpha 通道**，
+/// 中间 alpha 会被当成不透明画 —— 所以"调 100 和 255 看起来一样"。
+/// 只有 **0**（egui 直接跳过绘制 → 露出 Acrylic）和 **255**（实色）有区别。
+/// 想看全透效果用 `ZT_CLEAR=1`。
 pub fn 面板透明度() -> u8 {
     std::env::var("ZT_ALPHA")
         .ok()
         .and_then(|v| v.parse::<u8>().ok())
         .unwrap_or_else(|| crate::palette::透明("面板", 232))
+}
+
+/// 面板底（2026-10-20 实测结论）：
+///
+/// **alpha 在 eframe 的 glow 后端不起作用** —— 帧缓冲没申请 alpha 通道
+/// （`egui_glow` / eframe 里都搜不到 `alpha_size`），半透明颜色会被当成不透明画，
+/// 所以"透明度 100 和 255 看起来一模一样"。
+///
+/// 于是这里只有两个选择：
+/// * **默认**：实色面板（稳、字清楚，但 Acrylic 被盖住看不见）；
+/// * **`ZT_CLEAR=1`**：面板**完全透明**（不铺底）—— Acrylic 的模糊能整块透出来，
+///   但文字直接压在模糊背景上，读起来会飘。属于"想看看效果"的实验档。
+pub fn 面板底(c: Color32) -> Color32 {
+    if std::env::var("ZT_CLEAR").is_ok() {
+        Color32::TRANSPARENT
+    } else {
+        c
+    }
 }
 
 /// 页底透明度（页面整块底色）—— 略实一点，保住文字可读性
@@ -1660,6 +1678,10 @@ pub fn 页底(深色: bool) -> Color32 {
     } else {
         crate::palette::取("浅.页底", LT_页底)
     };
+    // ZT_CLEAR 时整页也透（否则页面底会把 Acrylic 盖回去）
+    if std::env::var("ZT_CLEAR").is_ok() {
+        return Color32::TRANSPARENT;
+    }
     crate::palette::带透明(c, 页底透明度())
 }
 
