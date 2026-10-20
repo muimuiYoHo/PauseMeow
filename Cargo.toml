@@ -33,6 +33,8 @@ windows = { version = "0.62.2", features = [
     "Win32_System_LibraryLoader",
     # 设备信息采集（device.rs）：GlobalMemoryStatusEx
     "Win32_System_SystemInformation",
+    # 屏幕分辨率（device.rs）：EnumDisplayMonitors
+    "Win32_Graphics_Gdi",
 ] }
 
 [profile.release]

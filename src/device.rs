@@ -23,7 +23,13 @@ pub struct 设备信息 {
     pub 内存MB: u64,
     /// 第一块显卡（多卡时只取枚举顺序的第一块）
     pub gpu名称: String,
+    /// 独显显存（第一块有 qwMemorySize 的卡的 GB）
+    pub 显存GB: u64,
     pub 系统build: u32,
+    /// 系统版本（`Windows 11 Pro 24H2`）
+    pub 系统版本: String,
+    /// 所有屏幕分辨率（`2560x1600 + 1920x1080`）
+    pub 屏幕: String,
 }
 
 /// 采集（首次调用真的去读，之后走缓存）。
@@ -39,6 +45,9 @@ pub fn 采集() -> &'static 设备信息 {
             .unwrap_or(0),
         内存MB: 物理内存MB(),
         gpu名称: 所有gpu(),
+        显存GB: 显存GB(),
+        系统版本: 系统版本(),
+        屏幕: 所有屏幕(),
         系统build: crate::acrylic::系统build(),
     })
 }
@@ -60,12 +69,25 @@ pub fn 一行(设: &设备信息) -> String {
     } else {
         设.gpu名称.clone()
     };
+    let 显 = if 设.显存GB == 0 {
+        String::new()
+    } else {
+        format!("（{} GB）", 设.显存GB)
+    };
+    let 屏 = if 设.屏幕.is_empty() {
+        "?".to_string()
+    } else {
+        设.屏幕.clone()
+    };
     format!(
-        "{} · {} 核 · 内存 {} · GPU {} · Build {}",
+        "{} · {} 核 · 内存 {} · GPU {}{} · 屏幕 {} · {} · Build {}",
         设.cpu型号.trim(),
         核,
         存,
         卡,
+        显,
+        屏,
+        设.系统版本,
         设.系统build
     )
 }
@@ -85,6 +107,74 @@ pub fn 所有gpu() -> String {
         }
     }
     名.join(" + ")
+}
+
+/// 显存（GB）：`Class\{显卡}\NNNN\HardwareInformation` 的 `qwMemorySize`（QWORD）。
+pub fn 显存GB() -> u64 {
+    for i in 0..4 {
+        let 键 = format!(
+            r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"
+        );
+        // ⚠️ `HardwareInformation.qwMemorySize` 是**值名**（带点），不是子键
+        let 字节 = 注_读qword(&键, "HardwareInformation.qwMemorySize");
+        if 字节 > 0 {
+            return 字节 / (1024 * 1024 * 1024);
+        }
+    }
+    0
+}
+
+/// 系统版本：`ProductName` + `DisplayVersion`。
+pub fn 系统版本() -> String {
+    let 键 = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+    let mut 名 = 注_读串(键, "ProductName");
+    // ⚠️ Win11 的 `ProductName` 注册表里**仍然写着 "Windows 10"**（微软自己的遗留），
+    // 按 build 号改回来。
+    if crate::acrylic::系统build() >= 22000 && 名.contains("Windows 10") {
+        名 = 名.replace("Windows 10", "Windows 11");
+    }
+    let 版 = 注_读串(键, "DisplayVersion");
+    if 名.is_empty() && 版.is_empty() {
+        "?".to_string()
+    } else if 版.is_empty() {
+        名
+    } else if 名.is_empty() {
+        版
+    } else {
+        format!("{名} {版}")
+    }
+}
+
+/// 所有屏幕分辨率。
+#[cfg(windows)]
+pub fn 所有屏幕() -> String {
+    use windows::core::BOOL;
+    use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+    unsafe extern "system" fn 回调(h: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
+        let 列 = unsafe { &mut *(l.0 as *mut Vec<String>) };
+        let mut 信 = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if unsafe { GetMonitorInfoW(h, &mut 信) }.as_bool() {
+            let r = 信.rcMonitor;
+            列.push(format!("{}x{}", r.right - r.left, r.bottom - r.top));
+        }
+        TRUE
+    }
+    let mut 列: Vec<String> = Vec::new();
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(回调), LPARAM(&mut 列 as *mut _ as isize));
+    }
+    列.join(" + ")
+}
+
+#[cfg(not(windows))]
+pub fn 所有屏幕() -> String {
+    String::new()
 }
 
 // ══════════════════════ 底层 ══════════════════════
@@ -127,6 +217,48 @@ fn 注_读串(路径: &str, 值名: &str) -> String {
             .trim()
             .to_string()
     }
+}
+
+/// 读 REG_QWORD（8 字节）。
+#[cfg(windows)]
+fn 注_读qword(路径: &str, 值名: &str) -> u64 {
+    use windows::core::HSTRING;
+    use windows::Win32::System::Registry::*;
+    unsafe {
+        let mut h = HKEY::default();
+        if RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            &HSTRING::from(路径),
+            Some(0),
+            KEY_READ,
+            &mut h,
+        )
+        .is_err()
+        {
+            return 0;
+        }
+        let mut 值: u64 = 0;
+        let mut 长 = 8u32;
+        let mut 型 = REG_VALUE_TYPE::default();
+        let r = RegQueryValueExW(
+            h,
+            &HSTRING::from(值名),
+            None,
+            Some(&mut 型),
+            Some(&mut 值 as *mut u64 as *mut u8),
+            Some(&mut 长),
+        );
+        let _ = RegCloseKey(h);
+        if r.is_err() || 长 != 8 {
+            return 0;
+        }
+        值
+    }
+}
+
+#[cfg(not(windows))]
+fn 注_读qword(_路径: &str, _值名: &str) -> u64 {
+    0
 }
 
 #[cfg(windows)]

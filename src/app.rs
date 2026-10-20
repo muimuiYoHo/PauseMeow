@@ -1078,14 +1078,22 @@ impl App {
 
     fn start_real(&mut self, path: &str) {
         crate::log::记日志("Info-Data-001", &[path], false);
+        // **整个分析设置组**（12 项）—— 出问题时光看日志就能复现参数
         crate::log::记日志(
             "Info-Data-021",
             &[
-                &format!("分段={}", self.分段数),
+                &format!("解码={}", self.冻结解码),
+                &format!("计算={}", self.冻结计算),
                 &format!("线程={}", self.cpu线程),
+                &format!("跳SL={}", self.跳过去块滤波 as u8),
+                &format!("分段={}", self.分段数),
+                &format!("GPU混合={}", self.gpu混合 as u8),
+                &format!("GPU段位={}", self.gpu段位置),
+                &format!("跳帧={}", self.skip),
                 &format!("池={}", self.工作池),
-                &format!("GPU混合={}", if self.gpu混合 { "开" } else { "关" }),
                 &format!("NCC={}", self.ncc硬件),
+                &format!("流水线={}", self.流水线 as u8),
+                &format!("自动补下载={}", self.自动补下载 as u8),
             ],
             false,
         );
@@ -1151,11 +1159,14 @@ impl App {
             ],
             true,
         );
+        // **整个导出设置组** —— 含格式/硬件/容器/音频/范围/缩放
         crate::log::记日志(
             "Info-Export-005",
             &[
+                &format!("格式={}", self.编码格式),
+                &format!("硬件={}", self.导出硬件),
                 &format!("容器={}", self.container),
-                &format!("音频={}", if self.keep_audio { "保留" } else { "无" }),
+                &format!("音频={}", self.keep_audio as u8),
                 &format!("音频格式={}", self.音频导出格式),
                 &format!("范围={}", self.导出范围),
                 &format!("缩放={}", self.导出缩放),
