@@ -2072,6 +2072,29 @@ impl App {
                         crate::theme::应用(&ctx, self.dark);
                         self.selftest.mark("浅色/深色主题切换", "已切换");
                     }
+                    // 子窗口风格（2026-10-20）：主窗口放弃透明，只影响原生子窗口
+                    ui.menu_button("子窗口风格", |ui| {
+                        let 风格 = ["自动（按系统）", "Win11 亚克力", "Win10 高斯", "关闭"];
+                        for (i, 名) in 风格.iter().enumerate() {
+                            if ui
+                                .selectable_label(self.窗口风格 == i as u8, *名)
+                                .clicked()
+                            {
+                                self.窗口风格 = i as u8;
+                                if i == 3 {
+                                    let _ = crate::acrylic::取消亚克力(T::新建_标题);
+                                } else if let Err(e) = crate::acrylic::设亚克力(
+                                    T::新建_标题,
+                                    self.dark,
+                                    false,
+                                    self.窗口风格,
+                                ) {
+                                    crate::日志!("[子窗口风格] 切换失败（下次开窗生效）：{e}");
+                                }
+                                ui.close();
+                            }
+                        }
+                    });
                     // 主窗口的「窗口风格」切换**已撤**（2026-10-20）：
                     // layered 窗口上 Acrylic/Mica 都不生效，切了只会"黑屏/无变化"。
                     // 亚克力只保留给原生子窗口（新建项目 / 关于）。
@@ -6597,16 +6620,6 @@ impl App {
             }
         }
 
-        // 主窗口 Acrylic（2026-10-20 二次试：**不用 Mica**，它在 layered 窗口
-        // 上不生效；Acrylic 可以）。窗口建出来跑几帧再设。
-        if !self.亚克力已应 && self.frames_drawn >= 3 && std::env::var("ZT_NO_ACRYLIC").is_err() {
-            self.亚克力已应 = true;
-            match crate::acrylic::设亚克力(T::应用标题, self.dark, false, self.窗口风格) {
-                Ok(()) => crate::日志!("[亚克力] 主窗口已开启（Acrylic）"),
-                Err(e) => crate::日志!("[亚克力] 主窗口没开成：{e}"),
-            }
-        }
-
         // 不透明兜底底色（2026-10-19）：`clear_color` 已改成全透明
         // （给新建项目窗的原生亚克力让路），主窗口必须自己铺一层 ——
         // 否则窗口边缘那 1~2px 会露出桌面（老 bug：底边一条灰白横线）。
@@ -6903,12 +6916,9 @@ impl eframe::App for App {
     ///
     /// 返回**不透明**的窗口底色。这样即使露出来，也跟面板/黑缝同色，肉眼不可见。
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        // **全透明**（2026-10-19）—— 新建项目窗是原生窗口 + Win11 亚克力，
-        // 它要靠"清屏透明 + 内容不铺底色"才能把 DWM 的模糊透上来。
-        //
-        // 主窗口不会因此露桌面：`布局()` 开头自己铺了一层不透明底色
-        // （原来"底边灰白横线"那个坑也一并被它盖掉）。
-        [0.0, 0.0, 0.0, 0.0]
+        // 主窗口**不透明**（2026-10-20 放弃透明：Acrylic 在 layered 窗口上是
+        // "假成功"，只出黑底）。清屏用磨砂底色，边缘不会露黑。
+        crate::theme::背景(self.dark).to_normalized_gamma_f32()
     }
 }
 
