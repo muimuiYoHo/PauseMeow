@@ -1657,6 +1657,19 @@ pub fn 面板透明度() -> u8 {
         .unwrap_or_else(|| crate::palette::透明("面板", 232))
 }
 
+/// **自绘背景层**（2026-10-20）：画在窗口与面板之间的一层底。
+///
+/// 主窗口的 Acrylic 实测不生效（layered 窗口），所以不指望系统模糊了 ——
+/// 自己铺一层可配的底色（`深.背景` / `浅.背景`），面板再按它预混，
+/// `透明度.面板` 调小就会向这层靠拢，看上去就是"半透"。
+pub fn 背景(深色: bool) -> Color32 {
+    if 深色 {
+        crate::palette::取("深.背景", Color32::from_rgb(0x1A, 0x1A, 0x1A))
+    } else {
+        crate::palette::取("浅.背景", Color32::from_rgb(0xF5, 0xF5, 0xF5))
+    }
+}
+
 /// 面板底（2026-10-20 实测结论）：
 ///
 /// **alpha 在 eframe 的 glow 后端不起作用** —— 帧缓冲没申请 alpha 通道
@@ -1672,8 +1685,7 @@ pub fn 面板底(c: Color32) -> Color32 {
         return Color32::TRANSPARENT;
     }
     // **管线**：带 alpha 的面板色 → 和基准色预混成实色（2026-10-20）
-    let 基 = crate::palette::取("深.基准", Color32::from_rgb(0x14, 0x14, 0x14));
-    crate::palette::预混(c, 基)
+    crate::palette::预混(c, 背景(true))
 }
 
 /// 浅色的面板底管线（基准色不同）
@@ -1681,8 +1693,7 @@ pub fn 面板底浅(c: Color32) -> Color32 {
     if std::env::var("ZT_CLEAR").is_ok() {
         return Color32::TRANSPARENT;
     }
-    let 基 = crate::palette::取("浅.基准", Color32::from_rgb(0xF0, 0xF0, 0xF0));
-    crate::palette::预混(c, 基)
+    crate::palette::预混(c, 背景(false))
 }
 
 /// 页底透明度（页面整块底色）—— 略实一点，保住文字可读性
@@ -1704,12 +1715,7 @@ pub fn 页底(深色: bool) -> Color32 {
     if std::env::var("ZT_CLEAR").is_ok() {
         return Color32::TRANSPARENT;
     }
-    let 基 = if 深色 {
-        crate::palette::取("深.基准", Color32::from_rgb(0x14, 0x14, 0x14))
-    } else {
-        crate::palette::取("浅.基准", Color32::from_rgb(0xF0, 0xF0, 0xF0))
-    };
-    crate::palette::预混(crate::palette::带透明(c, 页底透明度()), 基)
+    crate::palette::预混(crate::palette::带透明(c, 页底透明度()), 背景(深色))
 }
 
 /// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。
@@ -1812,4 +1818,64 @@ pub fn 列表行(ui: &mut egui::Ui, 高: f32) -> (egui::Response, egui::Rect) {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     (回, rect)
+}
+
+/// **磨砂底**（2026-10-20）：窗口透明时，glow 的 clear 会落成**纯黑**，
+/// 把 DWM 的 Acrylic 整个挡住（帧缓冲没有 alpha 通道，透不出去）。
+///
+/// 所以干脆在"窗口底"和"面板"之间**自己叠一层假的磨砂**：
+/// 深/浅底色 + 一层很淡的噪点（模拟磨砂颗粒）。
+/// 面板透明（`透明度.面板 = 0`）时露出的就是这层，观感接近毛玻璃。
+pub fn 磨砂底(ui: &mut egui::Ui, 深色: bool) {
+    let r = ui.max_rect();
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return;
+    }
+    // ① 底色（比面板深一档，才是"玻璃后面"的感觉）
+    ui.painter().rect_filled(
+        r,
+        0.0,
+        if 深色 {
+            Color32::from_rgb(0x16, 0x16, 0x18)
+        } else {
+            Color32::from_rgb(0xF2, 0xF2, 0xF4)
+        },
+    );
+    // ② 噪点：64×64 的平铺纹理，alpha 很低（只是让底色"有颗粒"，不像纯色板）
+    let 纹 = 噪点纹理(ui.ctx());
+    let 格 = 64.0;
+    let uv = egui::Rect::from_min_max(
+        egui::pos2(0.0, 0.0),
+        egui::pos2(r.width() / 格, r.height() / 格),
+    );
+    ui.painter().image(
+        纹.id(),
+        r,
+        uv,
+        if 深色 {
+            Color32::from_white_alpha(10)
+        } else {
+            Color32::from_black_alpha(10)
+        },
+    );
+}
+
+/// 64×64 的噪点纹理（第一次用时生成，之后复用）
+fn 噪点纹理(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = egui::Id::new("主题_磨砂噪点");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return t;
+    }
+    let mut 种: u32 = 0x9E37_79B9;
+    // egui 0.36 的 `ColorImage::new` 收 `Vec<Color32>`（不再是闭包）
+    let mut 像素 = Vec::with_capacity(64 * 64);
+    for _ in 0..(64 * 64) {
+        种 = 种.wrapping_mul(1664525).wrapping_add(1013904223);
+        let v = (种 >> 24) as u8;
+        像素.push(Color32::from_rgba_unmultiplied(v, v, v, 255));
+    }
+    let img = egui::ColorImage::new([64, 64], 像素);
+    let t = ctx.load_texture("磨砂噪点", img, egui::TextureOptions::NEAREST);
+    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+    t
 }

@@ -6613,8 +6613,10 @@ impl App {
         // 兜底底色**交给 `页底()`** —— 它已经按"预混管线"处理好了三档：
         // `透明度.页底 = 0` 时返回透明（不画，露出 Acrylic）/ 中间值预混 / 255 实色。
         // 以前这里写死 `#1E1E1E`，所以把透明度调成 0 也看不到透明（被这层顶着）。
+        // **背景层**（窗口 → 背景 → 面板）：主窗口不透明，这层就是底，
+        // 面板按它预混（`透明度.面板` 调小 = 向背景靠拢 = 视觉半透）。
         ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, crate::theme::页底(self.dark));
+            .rect_filled(ui.max_rect(), 0.0, crate::theme::背景(self.dark));
         let ctx = ui.ctx().clone();
         // 调试入口：ZT_FOCUS=1 时每帧打印指针的点击/位置（只读，不改行为）
         if std::env::var("ZT_FOCUS").is_ok() {
