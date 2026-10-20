@@ -236,7 +236,7 @@ pub struct Shared {
 /// 2026-10-18 起（用户定案）：**全部日志无论是否显示都落盘**——
 /// `依赖/日志/yymmddhh.log`，只追加、不重建。`sh` 参数退役中：
 /// 显示端由 [`安装日志显示端`] 安装（创建 `Shared` 后立刻调一次）。
-/// 新代码直接用 `crate::log::记(码, 参, 显)`，文案写在 `log::文案`。
+/// 新代码直接用 `crate::log::记日志(码, 参, 显)`，文案写在 `log::文案`。
 pub fn push_log(_sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
     let m: String = msg.into();
     crate::log::记文本(m.clone(), true);
@@ -662,7 +662,7 @@ fn 跑段版(
                 解码参数前.push(format!("{秒:.6}"));
             }
             if 用gpu {
-                crate::log::记(
+                crate::log::记日志(
                     crate::log::码::段版_GPU行,
                     &[&(idx + 1).to_string(), &段起点.to_string()],
                     true,
@@ -708,7 +708,7 @@ fn 跑段版(
     let mut 结果们 = 结果们.into_inner().unwrap_or_else(|e| e.into_inner());
     结果们.sort_by_key(|(i, _)| *i);
     if 结果们.len() != 段数 {
-        crate::log::记(
+        crate::log::记日志(
             crate::log::码::段版_缺段行,
             &[&结果们.len().to_string(), &段数.to_string()],
             true,
@@ -718,7 +718,7 @@ fn 跑段版(
     let mut 有败 = false;
     for (idx, 果) in &结果们 {
         match 果 {
-            Ok(产) => crate::log::记(
+            Ok(产) => crate::log::记日志(
                 crate::log::码::段版_确认行,
                 &[
                     &(idx + 1).to_string(),
@@ -731,7 +731,7 @@ fn 跑段版(
                 true,
             ),
             Err(e) => {
-                crate::log::记(
+                crate::log::记日志(
                     crate::log::码::段版_失败行,
                     &[&(idx + 1).to_string(), &e.to_string()],
                     true,
@@ -767,7 +767,7 @@ fn 跑段版(
     *已分析 = 掩2;
     *hud = hud2;
     *签名 = 签名2;
-    crate::log::记(
+    crate::log::记日志(
         crate::log::码::段版_拼接行,
         &[
             &段数.to_string(),
@@ -781,7 +781,7 @@ fn 跑段版(
     );
     // 段版耗时细分（每段均值）—— 与单管道的「合并链细分」对齐，定位瓶颈用
     let n = 段数 as f64;
-    crate::log::记(
+    crate::log::记日志(
         crate::log::码::段版_细分行,
         &[
             &format!("{:.2}", 读帧和 / n),
@@ -811,7 +811,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             g.stage = crate::ui_text::阶段_探测视频.into();
             g.result = None;
         }
-        crate::log::记(crate::log::码::分析_开始, &[&video], true);
+        crate::log::记日志(crate::log::码::分析_开始, &[&video], true);
         let t0 = Instant::now();
         let 探测 = decode::probe_帧数率(&ffmpeg, &video);
         // ★ 真帧率（2026-10-17 修「非 30fps 素材分析只有 1k」）——
@@ -833,7 +833,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let total = 探测.map(|(n, _)| n);
         if let Some(n) = total {
             // 探测耗时写进日志（用户反馈「探测视频好慢」——先让这一步可度量）
-            crate::log::记(
+            crate::log::记日志(
                 crate::log::码::分析_视频帧数,
                 &[&n.to_string(), &format!("{:.1}", t0.elapsed().as_secs_f64() * 1000.0)],
                 true,
@@ -860,7 +860,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             let 位深 = decode::probe_source_video(&ffmpeg, &video).位深;
             if 位深 > 8 {
                 cfg.gpu段数 = 0;
-                crate::log::记(crate::log::码::GPU混合_10bit, &[], true);
+                crate::log::记日志(crate::log::码::GPU混合_10bit, &[], true);
             }
         }
 
@@ -870,7 +870,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //    混合档 = 第 1 遍 CPU 软解 + 第 2 遍 GPU 硬解，两条管道并行。
         //    无论落在哪一档都写一行日志留痕。
         let 硬件方案 = hw::解析(cfg.冻结解码, cfg.冻结计算, &ffmpeg, &video);
-        crate::log::记(
+        crate::log::记日志(
             crate::log::码::分析_硬件,
             &[
                 硬件方案.实际解码.短名(),
@@ -888,7 +888,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let 混合启用 = cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_some();
         let 有效跳过去块滤波 = cfg.跳过去块滤波 && !混合启用;
         if cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_none() {
-            crate::log::记(crate::log::码::GPU混合_无mui, &[], true);
+            crate::log::记日志(crate::log::码::GPU混合_无mui, &[], true);
         }
 
         // 第 2 遍（HUD/NCC）的解码**固定 CPU** —— 实测它配硬解慢 49%：
@@ -917,7 +917,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         } else {
             cfg.cpu线程.to_string()
         };
-        crate::log::记(crate::log::码::分析_CPU线程, &[&线程文案], true);
+        crate::log::记日志(crate::log::码::分析_CPU线程, &[&线程文案], true);
 
         let 跳帧 = decode::跳帧参 {
             窗口: cfg.skip,
@@ -925,7 +925,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             子步长: cfg.跳帧子步长,
             冻结阈值: cfg.freeze_diff,
         };
-        crate::log::记(
+        crate::log::记日志(
             crate::log::码::分析_跳帧策略,
             &[
                 match cfg.跳帧判据 {
@@ -958,9 +958,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             参数1.insert(1, "all".into());
             参数2.insert(0, "-skip_loop_filter".into());
             参数2.insert(1, "all".into());
-            crate::log::记(crate::log::码::分析_跳过去块滤波, &[], true);
+            crate::log::记日志(crate::log::码::分析_跳过去块滤波, &[], true);
         } else if 混合启用 && cfg.跳过去块滤波 {
-            crate::log::记(crate::log::码::GPU混合_基线, &[], true);
+            crate::log::记日志(crate::log::码::GPU混合_基线, &[], true);
         }
         // v2（2026-10-17）：第 1 遍（合并链）解码参数定稿 → 存 Shared。
         // 导出侧「快进锚定」探测用它保持同口径（-skip_loop_filter 改像素，

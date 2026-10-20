@@ -489,7 +489,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
             std::process::exit(1);
         }
     };
@@ -511,7 +511,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let 帧 = engine::decode::取hud帧(&ff, path, n, &[]);
     let 解码秒 = t0.elapsed().as_secs_f64();
     if 帧.is_empty() {
-        crate::log::记(crate::log::码::没取到帧, &[], true);
+        crate::log::记日志(crate::log::码::没取到帧, &[], true);
         return Ok(());
     }
     let 实帧 = 帧.len();
@@ -581,7 +581,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
             std::process::exit(1);
         }
     };
@@ -774,7 +774,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
             std::process::exit(1);
         }
     };
@@ -955,7 +955,7 @@ fn run_export(
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记(crate::log::码::未找到ffmpeg, &[], true);
+            crate::log::记日志(crate::log::码::未找到ffmpeg, &[], true);
             std::process::exit(1);
         }
     };

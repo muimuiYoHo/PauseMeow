@@ -19,17 +19,17 @@
 
 /// 发一条**系统通知**（同时照常记日志）。用途纪律见模块头注。
 pub fn 通知(码: &str, 参: &[&str]) {
-    crate::log::记(码, 参, true);
+    crate::log::记日志(码, 参, true);
     if 静音() {
         // **抑制也要留痕**：2026-10-19 排查「没看到通知」时，`ZT_NO_NOTIFY=0`
         // 被 `is_some()` 误判成静音 —— 现场没有任何痕迹，白查一轮。
         let v = std::env::var("ZT_NO_NOTIFY").unwrap_or_default();
-        crate::log::记(crate::log::码::通知_已抑制, &[&v], false);
+        crate::log::记日志(crate::log::码::通知_已抑制, &[&v], false);
         return;
     }
     let 文本 = crate::log::文案(码, 参);
     if let Err(e) = 弹(&文本) {
-        crate::log::记(crate::log::码::通知_发送失败, &[&e], false);
+        crate::log::记日志(crate::log::码::通知_发送失败, &[&e], false);
     }
 }
 
@@ -68,7 +68,7 @@ pub fn 确保注册() {
     static 一次: Once = Once::new();
     一次.call_once(|| {
         if let Err(e) = 写户口() {
-            crate::log::记(crate::log::码::通知_发送失败, &[&format!("AUMID 注册失败：{e}")], false);
+            crate::log::记日志(crate::log::码::通知_发送失败, &[&format!("AUMID 注册失败：{e}")], false);
         }
     });
 }
