@@ -620,6 +620,43 @@ fn 时间码(帧: usize, fps: f32) -> String {
     )
 }
 
+/// 对话框的主按钮（主色底 + 白字）。
+fn 主按钮(ui: &mut egui::Ui, 文: &str) -> bool {
+    ui.add(
+        egui::Button::new(
+            egui::RichText::new(文)
+                .size(14.0)
+                .color(egui::Color32::WHITE),
+        )
+        .fill(egui::Color32::from_rgb(0x00, 0xA1, 0xD6))
+        .min_size(egui::vec2(112.0, 34.0)),
+    )
+    .clicked()
+}
+
+/// 对话框的次按钮（默认描边，尺寸跟主按钮对齐）。
+fn 次按钮(ui: &mut egui::Ui, 文: &str) -> bool {
+    ui.add(
+        egui::Button::new(egui::RichText::new(文).size(14.0))
+            .min_size(egui::vec2(112.0, 34.0)),
+    )
+    .clicked()
+}
+
+/// 对话框底部操作栏：左边一句弱提示，右边若干按钮（**从右往左**排）。
+///
+/// `按钮` 里按「从右到左」的顺序返回 —— 第一个是最靠右的主按钮。
+fn 底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egui::Ui)) {
+    crate::theme::内部分隔线(ui);
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if !提示.is_empty() {
+            ui.weak(提示);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), 按钮);
+    });
+}
+
 /// 采集窗里的「详情框」：浅底 + 细边，放服务端回复 / 失败原因这类等宽文本。
 fn 详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
     let 底 = if 深 {
@@ -751,6 +788,7 @@ impl App {
             mui下载_rx: None,
             dlss下载: None,
             dlss下载_rx: None,
+            // 调试口：`ZT_SHOW=plugins|picker|export` 启动即开某个子窗口（截图用）
             show_components: std::env::var("ZT_SHOW")
                 .map(|v| v == "plugins")
                 .unwrap_or(false),
@@ -769,7 +807,13 @@ impl App {
                 std::sync::atomic::AtomicBool::new(false),
             ),
             export_rx: None,
-            export_report: None,
+            export_report: std::env::var("ZT_SHOW")
+                .ok()
+                .filter(|v| v == "export")
+                .map(|_| {
+                    "导出完成：D:/work/out.mp4\n编码：HEVC · 视觉无损\n用时：27.6 秒"
+                        .to_string()
+                }),
             show_scores: true,
             show_diffs: true,
             dark,
@@ -785,7 +829,9 @@ impl App {
                 || std::env::var("ZT_SHOW").map(|v| v == "selftest").unwrap_or(false),
             show_about: [false; 3],
             插件详情: [false; 4],
-            show_picker: false,
+            show_picker: std::env::var("ZT_SHOW")
+                .map(|v| v == "picker")
+                .unwrap_or(false),
             picker_dir: std::env::current_dir().unwrap_or_else(|_| ".".into()),
             picker_sel: None,
             log_filter: String::new(),
@@ -4381,20 +4427,6 @@ impl App {
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                            // 强调色 = 时间轴焦点环那个蓝
-                            let 主色 = egui::Color32::from_rgb(0x00, 0xA1, 0xD6);
-                            let 主按钮 = |ui: &mut egui::Ui, 文: &str| -> bool {
-                                ui.add(
-                                    egui::Button::new(
-                                        egui::RichText::new(文)
-                                            .size(15.0)
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(主色)
-                                    .min_size(egui::vec2(132.0, 40.0)),
-                                )
-                                .clicked()
-                            };
                             match g.阶段 {
                                 // ── 询问 ──
                                 0 => {
@@ -4413,35 +4445,19 @@ impl App {
                                     ui.add(
                                         egui::TextEdit::singleline(&mut g.邮箱)
                                             .hint_text("you@example.com")
-                                            .margin(egui::Margin::symmetric(10, 14))
+                                            .margin(egui::Margin::symmetric(10, 10))
                                             .vertical_align(egui::Align::Center)
                                             .desired_width(f32::INFINITY),
                                     );
                                     ui.add_space(22.0);
-                                    crate::theme::内部分隔线(ui);
-                                    ui.add_space(12.0);
-                                    ui.horizontal(|ui| {
-                                        ui.weak("以后可以在 ini 里改");
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if 主按钮(ui, "同意并上传") {
-                                                    g.动作 = 1;
-                                                }
-                                                ui.add_space(12.0);
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            egui::RichText::new("暂不上传").size(15.0),
-                                                        )
-                                                        .min_size(egui::vec2(132.0, 40.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    g.动作 = 2;
-                                                }
-                                            },
-                                        );
+                                    底部栏(ui, "以后可以在 ini 里改", |ui| {
+                                        if 主按钮(ui, "同意并上传") {
+                                            g.动作 = 1;
+                                        }
+                                        ui.add_space(12.0);
+                                        if 次按钮(ui, "暂不上传") {
+                                            g.动作 = 2;
+                                        }
                                     });
                                 }
                                 // ── 上传中 ──
@@ -4469,18 +4485,10 @@ impl App {
                                     ui.add_space(12.0);
                                     详情框(ui, ui.visuals().dark_mode, &g.结果);
                                     ui.add_space(22.0);
-                                    crate::theme::内部分隔线(ui);
-                                    ui.add_space(12.0);
-                                    ui.horizontal(|ui| {
-                                        ui.weak("这条已经存进数据库了");
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if 主按钮(ui, "完成") {
-                                                    g.动作 = 3;
-                                                }
-                                            },
-                                        );
+                                    底部栏(ui, "这条已经存进数据库了", |ui| {
+                                        if 主按钮(ui, "完成") {
+                                            g.动作 = 3;
+                                        }
                                     });
                                 }
                                 // ── 失败 ──
@@ -4493,26 +4501,10 @@ impl App {
                                         "不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。",
                                     );
                                     ui.add_space(22.0);
-                                    crate::theme::内部分隔线(ui);
-                                    ui.add_space(12.0);
-                                    ui.horizontal(|ui| {
-                                        ui.weak("记录已写进日志");
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ui
-                                                    .add(
-                                                        egui::Button::new(
-                                                            egui::RichText::new("关闭").size(15.0),
-                                                        )
-                                                        .min_size(egui::vec2(132.0, 40.0)),
-                                                    )
-                                                    .clicked()
-                                                {
-                                                    g.动作 = 3;
-                                                }
-                                            },
-                                        );
+                                    底部栏(ui, "记录已写进日志", |ui| {
+                                        if 次按钮(ui, "关闭") {
+                                            g.动作 = 3;
+                                        }
                                     });
                                 }
                             }
@@ -4607,10 +4599,25 @@ impl App {
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                            ui.label(T::插件_说明);
-                            ui.add_space(6.0);
+                            // 顶栏：说明（小字弱色）+ 右侧「刷新」
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(T::插件_说明)
+                                        .size(12.5)
+                                        .color(crate::theme::弱文字色(ui)),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.small_button(T::组件_刷新).clicked() {
+                                            g.动作 = 1;
+                                        }
+                                    },
+                                );
+                            });
+                            ui.add_space(10.0);
                             crate::theme::内部分隔线(ui);
-                            ui.add_space(6.0);
+                            // 列表：行之间留白，不再逐条画线（太碎）
                             for i in 0..4usize {
                                 let (当前, 按钮) = match g.态[i] {
                                     0 => (插件态::就绪, None),
@@ -4625,6 +4632,7 @@ impl App {
                                     2 => (插件态::下载中(g.进度[i]), None),
                                     _ => (插件态::筹备中, None),
                                 };
+                                ui.add_space(8.0);
                                 let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 当前, 按钮);
                                 if 点名 {
                                     crate::log::记日志(
@@ -4637,16 +4645,15 @@ impl App {
                                 if 点钮 {
                                     g.动作 = if i == 0 { 2 } else { 1 + i as u8 };
                                 }
-                                ui.add_space(2.0);
-                                crate::theme::内部分隔线(ui);
-                                ui.add_space(4.0);
+                                ui.add_space(8.0);
+                                if i < 3 {
+                                    crate::theme::内部分隔线(ui);
+                                }
                             }
-                            ui.add_space(2.0);
+                            ui.add_space(8.0);
+                            crate::theme::内部分隔线(ui);
+                            ui.add_space(10.0);
                             组件子行(ui, "NGX 核心（驱动自带，无需下载）", g.核心, "");
-                            ui.add_space(6.0);
-                            if ui.small_button(T::组件_刷新).clicked() {
-                                g.动作 = 1;
-                            }
                         });
                     crate::theme::自适应高度(ui, 内容.response.rect.height(), 260.0);
                 });
@@ -4741,15 +4748,28 @@ impl App {
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                            // 路径栏：上级按钮 + 路径（小字弱色，超长截断）
                             ui.horizontal(|ui| {
                                 if ui.button(T::选择器_上级).clicked() {
                                     if let Some(p) = g.dir.parent() {
                                         g.dir = p.to_path_buf();
                                     }
                                 }
-                                ui.label(g.dir.display().to_string());
+                                ui.add_space(6.0);
+                                let 路 = g.dir.display().to_string();
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&路)
+                                            .size(12.5)
+                                            .color(crate::theme::弱文字色(ui)),
+                                    )
+                                    .truncate(),
+                                )
+                                .on_hover_text(&路);
                             });
+                            ui.add_space(10.0);
                             crate::theme::内部分隔线(ui);
+                            ui.add_space(4.0);
                             egui::ScrollArea::vertical()
                                 .max_height(300.0)
                                 .auto_shrink([false, false])
@@ -4799,29 +4819,32 @@ impl App {
                                             .unwrap_or_default()
                                             .to_string_lossy()
                                             .to_string();
-                                        if ui
-                                            .selectable_label(
-                                                sel,
-                                                T::选择器_文件(
-                                                    &name,
-                                                    sz as f64 / 1048576.0,
-                                                ),
-                                            )
-                                            .clicked()
-                                        {
-                                            g.sel = Some(f);
-                                        }
+                                        // 名称靠左、大小靠右（右对齐才像文件列表）
+                                        ui.horizontal(|ui| {
+                                            if ui.selectable_label(sel, &name).clicked() {
+                                                g.sel = Some(f.clone());
+                                            }
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.weak(format!(
+                                                        "{:.1} MB",
+                                                        sz as f64 / 1048576.0
+                                                    ));
+                                                },
+                                            );
+                                        });
                                     }
                                 });
-                            crate::theme::内部分隔线(ui);
-                            ui.horizontal(|ui| {
-                                if ui.button(T::选择器_分析).clicked() {
+                            ui.add_space(8.0);
+                            let 选中提示 = match &g.sel {
+                                Some(p) => p.display().to_string(),
+                                None => T::选择器_未选择.to_string(),
+                            };
+                            底部栏(ui, &选中提示, |ui| {
+                                if 主按钮(ui, T::选择器_分析) {
                                     g.动作 = 1;
                                 }
-                                ui.weak(match &g.sel {
-                                    Some(p) => p.display().to_string(),
-                                    None => T::选择器_未选择.into(),
-                                });
                             });
                         });
                     crate::theme::自适应高度(ui, 内容.response.rect.height(), 320.0);
@@ -4893,11 +4916,14 @@ impl App {
                             let 宽 = ui.available_width().min(760.0);
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
-                            ui.label(&报告);
-                            ui.add_space(10.0);
-                            if ui.button(T::导出结果_确定).clicked() {
-                                ui.ctx().data_mut(|d| d.insert_temp(关id, true));
-                            }
+                            详情框(ui, ui.visuals().dark_mode, &报告);
+                            ui.add_space(22.0);
+                            底部栏(ui, "", |ui| {
+                                if 主按钮(ui, T::导出结果_确定) {
+                                    ui.ctx()
+                                        .data_mut(|d| d.insert_temp(关id, true));
+                                }
+                            });
                         });
                     crate::theme::自适应高度(ui, 内容.response.rect.height(), 150.0);
                 });
