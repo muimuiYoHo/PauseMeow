@@ -4953,7 +4953,7 @@ impl App {
                             };
                             ui.label(
                                 egui::RichText::new(标)
-                                    .size(20.0)
+                                    .size(24.0)
                                     .strong()
                                     .color(色),
                             );
