@@ -87,13 +87,17 @@ async function handle(event, context) {
     ua: (event.headers && (event.headers['user-agent'] || event.headers['User-Agent'])) || '',
   };
 
-  // ── 落盘策略：**三级兜底**，保证数据一定留得下来 ──
-  //
-  // ① 云存储（collect/xxx.json）—— 控制台「云存储」里能直接看
-  // ② 数据库（SQL 型要连接串，共享集群不给，先跳过）
-  // ③ 云函数日志（console.log）—— 一定能成，"日志监控"里可查
-  //
-  // 任何一层成功就返回；全失败也会把明文打进日志。
+  // ── 落盘：**优先入 Postgres**（走云开发 HTTP 网关 / PostgREST），
+  //    失败退云存储，再退日志 —— 保证一条都不丢 ──
+  const 字段 = 拆字段(明文, v, context, event);
+
+  const 库 = await 写库(字段);
+  if (库.ok) {
+    console.log('[collect] 已入库 id=' + 库.id);
+    return { ok: true, id: 库.id, via: 'db' };
+  }
+  console.warn('[collect] 入库失败：' + 库.err);
+
   if (cloud) {
     const 名 =
       'collect/' +
@@ -104,18 +108,88 @@ async function handle(event, context) {
     try {
       await cloud.uploadFile({
         cloudPath: 名,
-        fileContent: Buffer.from(JSON.stringify(记录, null, 2), 'utf8'),
+        fileContent: Buffer.from(JSON.stringify(字段, null, 2), 'utf8'),
       });
       console.log('[collect] 已存云存储:', 名);
-      return { ok: true, path: 名 };
+      return { ok: true, path: 名, via: 'storage', warn: 库.err };
     } catch (e) {
-      console.warn('[collect] 云存储失败，退回日志:', (e && e.message) || e);
+      console.warn('[collect] 云存储也没成：', (e && e.message) || e);
     }
   }
 
   // 最后一道：写日志（`tcb fn log collect` 能查，控制台「日志监控」也能看）
   console.log('[collect] 收到一条（仅日志）:', 明文);
-  return { ok: true, path: 'log' };
+  return { ok: true, via: 'log', warn: 库.err };
+}
+
+// ══════════════ 入库（PostgREST）══════════════
+//
+// 云开发 SQL 型（PostgreSQL 17）自带 PostgREST 网关：
+//   https://<envId>.api.tcloudbasegateway.com/v1/rdb/rest/<表名>
+// 认证只要一个**服务端 API Key**（控制台 → 环境管理 → API Key 配置 → 创建），
+// 放进云函数环境变量 `MUI_API_KEY`，代码里不落明文。
+//
+// 端到端实测（2026-10-20）：POST 直接返回 201 + 新行，id 自增。
+
+function 网关地址() {
+  const env = process.env.MUI_ENV_ID || 'mui-d7gax0z2m2cc26e1a';
+  return (
+    process.env.MUI_REST_BASE ||
+    'https://' + env + '.api.tcloudbasegateway.com/v1/rdb/rest'
+  );
+}
+
+async function 写库(记录) {
+  const key = process.env.MUI_API_KEY;
+  if (!key) {
+    return { ok: false, err: '云函数没有配 MUI_API_KEY' };
+  }
+  const 址 = 网关地址() + '/collect';
+  try {
+    const r = await fetch(址, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: 'Bearer ' + key,
+        'Content-Type': 'application/json',
+        // 让服务端把插入的行返回回来（拿 id）
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify(记录),
+    });
+    const 文 = await r.text();
+    if (!r.ok) {
+      return { ok: false, err: 'HTTP ' + r.status + ' ' + 文.slice(0, 300) };
+    }
+    let id = null;
+    try {
+      const j = JSON.parse(文);
+      id = Array.isArray(j) ? j[0] && j[0].id : j && j.id;
+    } catch (_) {
+      /* 返回不是 JSON 也无所谓 */
+    }
+    return { ok: true, id };
+  } catch (e) {
+    return { ok: false, err: String((e && e.message) || e) };
+  }
+}
+
+/// 把明文（`key=value` 逐行）拆成表字段；解析不出来的留 null。
+function 拆字段(明文, v, context, event) {
+  const 取 = (名) => {
+    const m = 明文.match(new RegExp('^' + 名 + '=(.*)$', 'm'));
+    return m ? m[1].trim() : null;
+  };
+  return {
+    version: v || 取('版本') || null,
+    email: 取('邮箱') || null,
+    device: 取('设备') || null,
+    raw: 明文,
+    ip: (context && (context.CLIENTIP || context.clientIP)) || '',
+    ua:
+      (event.headers && (event.headers['user-agent'] || event.headers['User-Agent'])) ||
+      '',
+  };
 }
 
 // ══════════════ 两种运行模式 ══════════════

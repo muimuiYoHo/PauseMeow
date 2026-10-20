@@ -19,3 +19,6 @@ rust_bench.csv
 # 信息采集测试产物
 collect_cipher.txt
 _posted.txt
+# 云开发部署配置（含服务端 API Key）
+cloudbaserc.json
+.tcbkey
