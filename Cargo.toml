@@ -30,6 +30,7 @@ windows = { version = "0.62.2", features = [
     # 新建项目窗的原生亚克力（2026-10-19）：DWM 背景材质 + 找本进程窗口
     "Win32_Graphics_Dwm",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_System_LibraryLoader",
 ] }
 
 [profile.release]
