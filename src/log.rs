@@ -123,6 +123,8 @@ pub mod 码 {
     pub const 打开存档: &str = "Info-Data-019";
     /// 切页（数据 = 目标）
     pub const 播放状态: &str = "Info-Data-020";
+    /// 分析参数快照（分段/线程/池/GPU 混合/NCC）
+    pub const 分析参数快照: &str = "Info-Data-021";
 
     /// 关闭窗口超时
     pub const 关闭超时: &str = "Warn-Core-001";
@@ -187,6 +189,8 @@ pub mod 码 {
     pub const 开始导出: &str = "Info-Export-003";
     /// 导出失败（数据 = 原因）
     pub const 导出失败: &str = "Info-Export-004";
+    /// 导出参数快照（格式/硬件/容器/音频/缩放）
+    pub const 导出参数快照: &str = "Info-Export-005";
 
     // ── Info-Core ──（启动/计时等通用）
     pub const 会话开始: &str = "Info-Core-001";
@@ -196,6 +200,8 @@ pub mod 码 {
     pub const 调试帧: &str = "Info-Core-004";
     pub const 截图请求: &str = "Info-Core-005";
     pub const 截图已存: &str = "Info-Core-006";
+    /// 设备信息（CPU / 内存 / GPU / 系统 build）
+    pub const 设备信息: &str = "Info-Core-007";
     /// 兜底码：**尚未细分的自由文本**（保证每条日志都有码）。
 /// 用 `???-???-???` 是为了**一眼就能 grep 出还没分类的地方**，补完就换成真码。
     pub const 自由文本: &str = "???-???-???";
@@ -219,6 +225,7 @@ pub(crate) fn 文案(码: &str, 参: &[&str]) -> String {
         调试帧 => 填文案("{}", 参),
         截图请求 => format!("截图已请求（{}s 到点）", a(0)),
         截图已存 => format!("截图已存: {}", a(0)),
+        设备信息 => format!("设备：{}", a(0)),
         截图失败 => format!("截图存盘失败: {}", a(0)),
         未找到ffmpeg => "未找到 ffmpeg".to_owned(),
         没取到帧 => "一帧都没取到".to_owned(),
@@ -255,6 +262,8 @@ pub(crate) fn 文案(码: &str, 参: &[&str]) -> String {
         存档保存失败 => format!("存档保存失败：{}", a(0)),
         打开存档 => format!("打开存档：{}", a(0)),
         播放状态 => format!("播放：{}", a(0)),
+        分析参数快照 => format!("分析参数：{}", 参.join(" ")),
+        导出参数快照 => format!("导出参数：{}", 参.join(" ")),
         开始导出 => if 参.is_empty() {
             "开始导出".to_owned()
         } else {

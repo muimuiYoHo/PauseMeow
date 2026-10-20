@@ -284,6 +284,8 @@ pub struct App {
     亚克力已应: bool,
     /// 上次检查「颜色.ini」mtime 的时刻（1 秒节流）
     上次查颜色: std::time::Instant,
+    /// 设备信息记过了没（只记一次）
+    设备已记: bool,
     /// 窗口风格：0 自动 / 1 Win11 亚克力 / 2 Win10 高斯 / 3 关
     窗口风格: u8,
     /// 文件选择器的共享态（原生窗口）
@@ -637,6 +639,7 @@ impl App {
             视止: 0,
             亚克力已应: false,
             上次查颜色: std::time::Instant::now(),
+            设备已记: false,
             窗口风格: 0,
             picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
             插件态: std::sync::Arc::new(std::sync::Mutex::new(插件窗态::default())),
@@ -1075,6 +1078,17 @@ impl App {
 
     fn start_real(&mut self, path: &str) {
         crate::log::记日志("Info-Data-001", &[path], false);
+        crate::log::记日志(
+            "Info-Data-021",
+            &[
+                &format!("分段={}", self.分段数),
+                &format!("线程={}", self.cpu线程),
+                &format!("池={}", self.工作池),
+                &format!("GPU混合={}", if self.gpu混合 { "开" } else { "关" }),
+                &format!("NCC={}", self.ncc硬件),
+            ],
+            false,
+        );
         let ff = match engine::decode::resolve_ffmpeg("") {
             Some(p) => p,
             None => {
@@ -1136,6 +1150,17 @@ impl App {
                 &format!("硬件{}", self.导出硬件),
             ],
             true,
+        );
+        crate::log::记日志(
+            "Info-Export-005",
+            &[
+                &format!("容器={}", self.container),
+                &format!("音频={}", if self.keep_audio { "保留" } else { "无" }),
+                &format!("音频格式={}", self.音频导出格式),
+                &format!("范围={}", self.导出范围),
+                &format!("缩放={}", self.导出缩放),
+            ],
+            false,
         );
         let Some(arc) = self.analysis.as_ref() else {
             return;
@@ -6936,6 +6961,13 @@ impl App {
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
+        // 设备信息：**启动首帧**就记一次（诊断/复现问题时要看硬件）
+        if !self.设备已记 && self.frames_drawn >= 1 {
+            self.设备已记 = true;
+            let 行 = crate::device::一行(crate::device::采集());
+            crate::log::记日志("Info-Core-007", &[&行], false);
+        }
+
         // 颜色热更新（2026-10-20）：`依赖/颜色.ini` 改过就重载 + 重设主题。
         // 1 秒节流 —— 每帧 stat 一次文件不贵，但没必要。
         if self.上次查颜色.elapsed().as_secs_f32() > 1.0 {
