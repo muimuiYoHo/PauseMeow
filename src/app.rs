@@ -2072,29 +2072,10 @@ impl App {
                         crate::theme::应用(&ctx, self.dark);
                         self.selftest.mark("浅色/深色主题切换", "已切换");
                     }
-                    // ── 窗口风格（2026-10-20）：Win11 亚克力 / Win10 高斯 / 关 ──
-                    ui.menu_button("窗口风格", |ui| {
-                        let 风格 = ["自动（按系统）", "Win11 亚克力", "Win10 高斯", "关闭"];
-                        for (i, 名) in 风格.iter().enumerate() {
-                            if ui
-                                .selectable_label(self.窗口风格 == i as u8, *名)
-                                .clicked()
-                            {
-                                self.窗口风格 = i as u8;
-                                if i == 3 {
-                                    let _ = crate::acrylic::取消亚克力(T::应用标题);
-                                } else if let Err(e) = crate::acrylic::设亚克力(
-                                    T::应用标题,
-                                    self.dark,
-                                    false,
-                                    self.窗口风格,
-                                ) {
-                                    crate::日志!("[窗口风格] 切换失败：{e}");
-                                }
-                                ui.close();
-                            }
-                        }
-                    });
+                    // 主窗口的「窗口风格」切换**已撤**（2026-10-20）：
+                    // layered 窗口上 Acrylic/Mica 都不生效，切了只会"黑屏/无变化"。
+                    // 亚克力只保留给原生子窗口（新建项目 / 关于）。
+
 
                     crate::theme::内部分隔线(ui);
                     // 「按住标题栏拖动」这句操作说明走浮层，不占菜单里的版面
