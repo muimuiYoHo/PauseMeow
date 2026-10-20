@@ -230,11 +230,24 @@ pub struct 采集窗态 {
 
 impl Default for 采集窗态 {
     fn default() -> Self {
+        // `ZT_COLLECT_STAGE=1|2|3` 直接预览「上传中 / 成功 / 失败」三屏（调排版用）
+        let 预览: u8 = std::env::var("ZT_COLLECT_STAGE")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let 结果 = match 预览 {
+            2 => "1220 字符 → 回复：{\"ok\":true,\"id\":3,\"via\":\"db\"}".to_string(),
+            3 => {
+                "POST https://mui-d7gax0z2m2cc26e1a-1503326486.ap-shanghai.app.tcloudbase.com/collect：                 error sending request for url"
+                    .to_string()
+            }
+            _ => String::new(),
+        };
         Self {
             邮箱: String::new(),
             动作: 0,
-            阶段: 0,
-            结果: String::new(),
+            阶段: 预览,
+            结果,
         }
     }
 }
@@ -605,6 +618,24 @@ fn 时间码(帧: usize, fps: f32) -> String {
         秒 % 60,
         帧 % n
     )
+}
+
+/// 采集窗里的「详情框」：浅底 + 细边，放服务端回复 / 失败原因这类等宽文本。
+fn 详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
+    let 底 = if 深 {
+        egui::Color32::from_white_alpha(8)
+    } else {
+        egui::Color32::from_black_alpha(8)
+    };
+    egui::Frame::NONE
+        .fill(底)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .corner_radius(4)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+            ui.small(文本);
+        });
 }
 
 impl App {
@@ -4293,8 +4324,8 @@ impl App {
             if 要显示 {
                 let 构 = egui::ViewportBuilder::default()
                     .with_title("信息采集")
-                    .with_inner_size([560.0, 320.0])
-                    .with_min_inner_size([480.0, 240.0])
+                    .with_inner_size([620.0, 400.0])
+                    .with_min_inner_size([560.0, 200.0])
                     .with_resizable(true)
                     .with_minimize_button(true)
                     .with_transparent(true);
@@ -4330,77 +4361,148 @@ impl App {
                     // 后台线程改状态时不会自己唤醒 UI —— 这一屏就一直重绘
                     ui.ctx().request_repaint();
                     let 内容 = egui::Frame::NONE
-                        .inner_margin(egui::Margin::same(16))
+                        .inner_margin(egui::Margin::symmetric(24, 20))
                         .fill(遮)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                            // 强调色 = 时间轴焦点环那个蓝
+                            let 主色 = egui::Color32::from_rgb(0x00, 0xA1, 0xD6);
+                            let 主按钮 = |ui: &mut egui::Ui, 文: &str| -> bool {
+                                ui.add(
+                                    egui::Button::new(
+                                        egui::RichText::new(文)
+                                            .size(15.0)
+                                            .color(egui::Color32::WHITE),
+                                    )
+                                    .fill(主色)
+                                    .min_size(egui::vec2(132.0, 40.0)),
+                                )
+                                .clicked()
+                            };
                             match g.阶段 {
-                                // 询问
+                                // ── 询问 ──
                                 0 => {
                                     ui.heading("要不要让我们看看你的设备？");
-                                    ui.add_space(12.0);
+                                    ui.add_space(10.0);
                                     ui.label(
                                         "只采集：CPU 型号 · 显卡 · 内存 · 屏幕分辨率 · 系统版本 · 程序版本。",
                                     );
-                                    ui.add_space(4.0);
+                                    ui.add_space(6.0);
                                     ui.label("不含任何个人文件、视频内容或使用记录。");
-                                    ui.add_space(18.0);
-                                    ui.label("邮箱（可选，方便我们回访）：");
-                                    ui.add_space(4.0);
+                                    ui.add_space(22.0);
+                                    ui.label("邮箱（可选，方便我们回访）");
+                                    ui.add_space(8.0);
+                                    // 单行输入框拉高一倍（默认 ~24 → ~48）：`interact_size` 对
+                                    // TextEdit 不生效，高度 = 字体行高 + 上下 margin，只能靠 margin 撑。
                                     ui.add(
                                         egui::TextEdit::singleline(&mut g.邮箱)
                                             .hint_text("you@example.com")
+                                            .margin(egui::Margin::symmetric(10, 14))
+                                            .vertical_align(egui::Align::Center)
                                             .desired_width(f32::INFINITY),
                                     );
-                                    ui.add_space(20.0);
-                                    ui.horizontal(|ui| {
-                                        if ui.button("同意并上传").clicked() {
-                                            g.动作 = 1;
-                                        }
-                                        if ui.button("暂不上传").clicked() {
-                                            g.动作 = 2;
-                                        }
-                                    });
-                                    ui.add_space(14.0);
-                                    ui.weak("以后可以在「依赖/信息采集.ini」里改；删掉它会重新问。");
-                                }
-                                // 上传中
-                                1 => {
-                                    ui.heading("正在上传…");
+                                    ui.add_space(22.0);
+                                    crate::theme::内部分隔线(ui);
                                     ui.add_space(12.0);
                                     ui.horizontal(|ui| {
+                                        ui.weak("以后可以在 ini 里改");
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if 主按钮(ui, "同意并上传") {
+                                                    g.动作 = 1;
+                                                }
+                                                ui.add_space(12.0);
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("暂不上传").size(15.0),
+                                                        )
+                                                        .min_size(egui::vec2(132.0, 40.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    g.动作 = 2;
+                                                }
+                                            },
+                                        );
+                                    });
+                                }
+                                // ── 上传中 ──
+                                1 => {
+                                    ui.heading("正在上传…");
+                                    ui.add_space(16.0);
+                                    ui.horizontal(|ui| {
                                         ui.add(egui::Spinner::new());
+                                        ui.add_space(8.0);
                                         ui.label("稍等一下喵");
                                     });
+                                    ui.add_space(12.0);
+                                    ui.add(
+                                        egui::ProgressBar::new(0.0)
+                                            .animate(true)
+                                            .desired_width(f32::INFINITY)
+                                            .desired_height(6.0),
+                                    );
                                     ui.add_space(10.0);
-                                    ui.weak("最多等 20 秒；就算关掉窗口也不影响，记录已经存到日志里了。");
+                                    ui.weak("最多等 20 秒；关掉窗口也不影响，记录已经存进日志了。");
                                 }
-                                // 成功
+                                // ── 成功 ──
                                 2 => {
                                     ui.heading("上传好了，谢谢喵");
-                                    ui.add_space(10.0);
-                                    ui.label(&g.结果);
-                                    ui.add_space(16.0);
-                                    if ui.button("完成").clicked() {
-                                        g.动作 = 3;
-                                    }
+                                    ui.add_space(12.0);
+                                    详情框(ui, ui.visuals().dark_mode, &g.结果);
+                                    ui.add_space(22.0);
+                                    crate::theme::内部分隔线(ui);
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        ui.weak("这条已经存进数据库了");
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if 主按钮(ui, "完成") {
+                                                    g.动作 = 3;
+                                                }
+                                            },
+                                        );
+                                    });
                                 }
-                                // 失败
+                                // ── 失败 ──
                                 _ => {
                                     ui.heading("没传上去");
+                                    ui.add_space(12.0);
+                                    详情框(ui, ui.visuals().dark_mode, &g.结果);
                                     ui.add_space(10.0);
-                                    ui.label(&g.结果);
-                                    ui.add_space(10.0);
-                                    ui.weak("不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。");
-                                    ui.add_space(16.0);
-                                    if ui.button("关闭").clicked() {
-                                        g.动作 = 3;
-                                    }
+                                    ui.weak(
+                                        "不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。",
+                                    );
+                                    ui.add_space(22.0);
+                                    crate::theme::内部分隔线(ui);
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        ui.weak("记录已写进日志");
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("关闭").size(15.0),
+                                                        )
+                                                        .min_size(egui::vec2(132.0, 40.0)),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    g.动作 = 3;
+                                                }
+                                            },
+                                        );
+                                    });
                                 }
                             }
                         });
-                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 240.0);
+                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 200.0);
                 });
             }
         }
@@ -4757,7 +4859,7 @@ impl App {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
                     let 内容 = egui::Frame::NONE
-                        .inner_margin(egui::Margin::same(16))
+                        .inner_margin(egui::Margin::symmetric(24, 20))
                         .fill(遮)
                         .show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
