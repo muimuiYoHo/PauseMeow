@@ -334,7 +334,8 @@ pub fn pr_dark() -> egui::Visuals {
     let mut v = egui::Visuals::dark();
 
     v.dark_mode = true;
-    v.panel_fill = PR_面板;
+    // 半透明：主窗口亚克力要能透上来（2026-10-20）
+    v.panel_fill = Color32::from_rgba_unmultiplied(0x23, 0x23, 0x23, 228);
     v.window_fill = PR_标题栏;
     // 输入框 / 下拉弹层 / 代码块的底 —— **跟面板同色**，不再用更深的 `PR_底`。
     // 用户的规则：**只有面板之间的分割条是黑的**，面板内部一律不许出现黑底。
@@ -419,7 +420,7 @@ pub fn pr_light() -> egui::Visuals {
     let mut v = egui::Visuals::light();
 
     v.dark_mode = false;
-    v.panel_fill = LT_面板;
+    v.panel_fill = Color32::from_rgba_unmultiplied(0xE4, 0xE4, 0xE6, 228);
     v.window_fill = LT_标题栏;
     v.extreme_bg_color = LT_控件;
     v.faint_bg_color = LT_交替;
@@ -1629,7 +1630,9 @@ pub fn 子窗口框(深色: bool) -> egui::Frame {
 /// ⚠️ 页面底色**必须**跟主题走 —— 2026-10-20 修：开始页三个面板都写死
 /// `PR_底`，浅色主题下变成"深底 + 深字"，字全看不见。
 pub fn 页底(深色: bool) -> Color32 {
-    if 深色 { PR_底 } else { LT_页底 }
+    // 2026-10-20：主窗口也开亚克力 —— 页面底色带一点透明度，模糊才透得上来
+    let c = if 深色 { PR_底 } else { LT_页底 };
+    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 228)
 }
 
 /// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。
@@ -1714,4 +1717,22 @@ pub fn 仿原生标题栏(ui: &mut egui::Ui, 标题: &str, 关闭: &mut bool) {
         egui::Stroke::new(1.0, 分内线色(ui)),
     );
     ui.add_space(6.0);
+}
+
+/// **整行可点**的列表项（2026-10-20）：整行都是热区 + 悬停背景变色。
+///
+/// 返回 `(响应, 行矩形)`；调用方用 painter 往 `行` 里画文字。
+/// ⚠️ 别再用 `ui.horizontal` + `Button`/`label` —— 那两种**只有文字**是热区，
+/// 用户点空白处没反应（2026-10-20 的 bug）。
+pub fn 列表行(ui: &mut egui::Ui, 高: f32) -> (egui::Response, egui::Rect) {
+    let (rect, 回) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), 高),
+        egui::Sense::click(),
+    );
+    if 回.hovered() {
+        ui.painter()
+            .rect_filled(rect, 4.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    (回, rect)
 }

@@ -241,6 +241,10 @@ pub struct App {
     /// 用户定 2026-10-19：那两个圆是**拖拽把手**，同时也是滚动条的一部分。
     视起: usize,
     视止: usize,
+    /// 主窗口亚克力开关（用户 2026-10-20：推广到整个应用，但要能关）
+    亚克力: bool,
+    /// 亚克力应用过没有（窗口建出来才能设）
+    亚克力已应: bool,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -586,6 +590,8 @@ impl App {
             导出缩放: 0,
             视起: 0,
             视止: 0,
+            亚克力: std::env::var("ZT_NO_ACRYLIC").is_err(),
+            亚克力已应: false,
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -2061,7 +2067,20 @@ impl App {
                     if ui.checkbox(&mut self.dark, T::视图_深色主题).changed() {
                         let ctx = ui.ctx().clone();
                         crate::theme::应用(&ctx, self.dark);
+                        // 主题变了，亚克力跟着重设（标题栏深浅）
+                        if self.亚克力 {
+                            let _ = crate::acrylic::设亚克力(T::应用标题, self.dark, true);
+                        }
                         self.selftest.mark("浅色/深色主题切换", "已切换");
+                    }
+                    // 亚克力开关（用户 2026-10-20）
+                    if ui.checkbox(&mut self.亚克力, "窗口亚克力").changed() {
+                        if self.亚克力 {
+                            let _ =
+                                crate::acrylic::设亚克力(T::应用标题, self.dark, true);
+                        } else {
+                            let _ = crate::acrylic::取消亚克力(T::应用标题);
+                        }
                     }
                     crate::theme::内部分隔线(ui);
                     // 「按住标题栏拖动」这句操作说明走浮层，不占菜单里的版面
@@ -3906,25 +3925,8 @@ impl App {
             st.visuals.widgets.active.weak_bg_fill = 激;
         });
 
-        let mut 开自检 = true;
-        let 位5 = crate::theme::读窗口位置(ctx, T::自检_窗口标题);
-        let mut 子窗5 = egui::Window::new(T::自检_窗口标题)
-        .frame(crate::theme::子窗口框(self.dark))
-        .title_bar(false)
-        .movable(false)
-            .default_pos(egui::pos2(430.0, 90.0))
-            .default_size(egui::vec2(480.0, 540.0));
-        if let Some(p) = 位5 {
-            子窗5 = 子窗5.current_pos(p);
-        }
-        子窗5.show(ctx, |ui| {
-            crate::theme::仿原生标题栏(ui, T::自检_窗口标题, &mut 开自检);
-            self.selftest.show(ui);
-        });
-        if !开自检 {
-            self.show_selftest = false;
-        }
-        self.selftest.mark("浮窗 Window", "自检 / 关于×3 / 文件选择器");
+        // 自检窗口**已删除**（用户 2026-10-20：日志够用，别再弹窗）
+        // 自检逻辑本身还在（`selftest.mark(...)` 照旧），只是没有那个窗口了。
 
         // ── 关于：**三个独立窗**，都要能拖 ──
         //
@@ -5091,15 +5093,15 @@ impl App {
                     return;
                 }
                 1 => {
-                    // 创建
+                    // 创建（2026-10-20：**不强制要视频** —— 只有名字和源都空才拦）
                     g.动作 = 0;
                     let 源 = g.源.trim().to_string();
                     let mut 名 = g.名称.trim().to_string();
-                    if 源.is_empty() {
-                        g.错误 = T::新建_错_无源.into();
+                    if 名.is_empty() && 源.is_empty() {
+                        g.错误 = T::新建_错_都空.into();
                         return;
                     }
-                    if !std::path::Path::new(&源).exists() {
+                    if !源.is_empty() && !std::path::Path::new(&源).exists() {
                         g.错误 = T::新建_错_找不到(&源);
                         return;
                     }
@@ -5111,7 +5113,9 @@ impl App {
                     self.新建窗 = false;
                     ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
                     self.当前页 = 页面::工作;
-                    self.start_real(&源);
+                    if !源.is_empty() {
+                        self.start_real(&源);
+                    }
                     return;
                 }
                 _ => {}
@@ -5152,7 +5156,7 @@ impl App {
                 if !g.亚克力试过 {
                     g.亚克力试过 = true;
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
-                        match crate::acrylic::设亚克力(T::新建_标题, g.深色) {
+                        match crate::acrylic::设亚克力(T::新建_标题, g.深色, false) {
                             Ok(()) => eprintln!("[亚克力] 已开启（Win11 backdrop=Acrylic）"),
                             Err(e) => eprintln!("[亚克力] 没开成：{e}"),
                         }
@@ -5531,33 +5535,29 @@ impl App {
                             .collect();
                         清单.sort_by(|a, b| b.1.cmp(&a.1));
                         for (名, 时) in 清单 {
-                            ui.horizontal(|ui| {
-                                // 用户定（2026-10-19 三改）：子项**间距大一点**
-                                ui.set_min_height(26.0);
-                                ui.add_space(16.0);
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(&名).size(12.0),
-                                        )
-                                        .frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    self.打开存档(&名);
-                                }
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        ui.label(
-                                            egui::RichText::new(相对时间(时))
-                                                .size(10.0)
-                                                .color(弱),
-                                        );
-                                    },
+                            // 整行可点 + 悬停变色（2026-10-20）
+                            let (回, r) = crate::theme::列表行(ui, 26.0);
+                            {
+                                let p = ui.painter();
+                                p.text(
+                                    egui::pos2(r.left() + 16.0, r.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &名,
+                                    egui::FontId::proportional(12.0),
+                                    ui.visuals().text_color(),
                                 );
-                            });
+                                p.text(
+                                    egui::pos2(r.right() - 8.0, r.center().y),
+                                    egui::Align2::RIGHT_CENTER,
+                                    相对时间(时),
+                                    egui::FontId::proportional(10.0),
+                                    弱,
+                                );
+                            }
                             ui.add_space(6.0); // 子项之间的呼吸感
+                            if 回.clicked() {
+                                self.打开存档(&名);
+                            }
                         }
                     }
                 }
@@ -5642,24 +5642,31 @@ impl App {
                     .collect();
                 行.sort_by(|a, b| b.最后操作.cmp(&a.最后操作));
                 for e in 行 {
-                    // 用户定（2026-10-19 四改）：行高 **×2**（34 → 68，×3 太大）；
-                    // 「删 N / N 帧」两列先删掉，只留名称 + 最后操作
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(68.0);
-                        ui.label(egui::RichText::new(&e.名).size(14.0));
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.label(
-                                    egui::RichText::new(相对时间(e.最后操作))
-                                        .size(11.0)
-                                        .color(弱),
-                                );
-                            },
+                    // 行高 68；**整行可点 + 悬停变色**（2026-10-20 修：
+                    // 原来用 `ui.label`，压根点不动）
+                    let (回, r) = crate::theme::列表行(ui, 68.0);
+                    {
+                        let p = ui.painter();
+                        p.text(
+                            egui::pos2(r.left() + 8.0, r.center().y),
+                            egui::Align2::LEFT_CENTER,
+                            &e.名,
+                            egui::FontId::proportional(14.0),
+                            ui.visuals().text_color(),
                         );
-                    });
-                    // 用户定（2026-10-19 晚）：**每行底部分隔细线**（标题下面仍然不画）
+                        p.text(
+                            egui::pos2(r.right() - 8.0, r.center().y),
+                            egui::Align2::RIGHT_CENTER,
+                            相对时间(e.最后操作),
+                            egui::FontId::proportional(11.0),
+                            弱,
+                        );
+                    }
+                    // 每行底部分隔细线
                     crate::theme::内部分隔线(ui);
+                    if 回.clicked() {
+                        self.打开存档(&e.名);
+                    }
                 }
             }
         });
@@ -6561,6 +6568,15 @@ impl App {
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
+        // 主窗口亚克力：等窗口建出来（跑几帧）再设一次
+        if self.亚克力 && !self.亚克力已应 && self.frames_drawn >= 3 {
+            self.亚克力已应 = true;
+            match crate::acrylic::设亚克力(T::应用标题, self.dark, true) {
+                Ok(()) => eprintln!("[亚克力] 主窗口已开启（Mica）"),
+                Err(e) => eprintln!("[亚克力] 主窗口没开成：{e}"),
+            }
+        }
+
         // 不透明兜底底色（2026-10-19）：`clear_color` 已改成全透明
         // （给新建项目窗的原生亚克力让路），主窗口必须自己铺一层 ——
         // 否则窗口边缘那 1~2px 会露出桌面（老 bug：底边一条灰白横线）。
@@ -6595,7 +6611,7 @@ impl App {
             let 失败 = self.selftest.失败项();
             if !失败.is_empty() && std::env::var("ZT_NOSELFTEST").is_err() {
                 self.自检已因失败弹出 = true;
-                self.show_selftest = true;
+                // 自检窗口已删（2026-10-20）：不弹窗，日志记一笔就够
                 let 名单: Vec<&str> = 失败.iter().map(|i| i.name).collect();
                 eprintln!(
                     "[自检] {} 项不通过：{}（已自动打开自检面板）",

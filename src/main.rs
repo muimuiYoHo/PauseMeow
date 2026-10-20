@@ -227,6 +227,12 @@ fn main() -> eframe::Result<()> {
                 .with_inner_size(尺寸)
                 .with_min_inner_size([960.0, 640.0])
                 .with_title(ui_text::应用标题);
+            // 主窗口也开亚克力（2026-10-20 用户：推广至整个应用）——
+            // 前提是窗口透明；面板那边是半透明底（theme 里 alpha 228）。
+            // `ZT_NO_ACRYLIC=1` 时不透明，退回实色（老系统保险）。
+            if std::env::var("ZT_NO_ACRYLIC").is_err() {
+                v = v.with_transparent(true);
+            }
             // 打开位置 = **屏幕中心**（用户 2026-10-17 要求）。拿不到显示器
             // 信息就不设（交给系统默认位置）。
             if let Some(位置) = 屏幕居中位置(尺寸) {
