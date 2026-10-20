@@ -106,7 +106,7 @@ pub fn 待上传内容(邮箱: &str) -> String {
 /// 没配地址 / 请求失败都**只返回错误**，绝不阻塞启动（调用方记一条 Warn 就完事）。
 pub fn 上报地址() -> String {
     std::env::var("ZT_COLLECT_URL").unwrap_or_else(|_| {
-        "https://mui-d7gax0z2m2cc26e1a.service.tcloudbase.com/collect".to_string()
+        "https://mui-d7gax0z2m2cc26e1a-1503326486.ap-shanghai.app.tcloudbase.com/collect".to_string()
     })
 }
 
