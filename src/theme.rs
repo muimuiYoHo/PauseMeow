@@ -1664,9 +1664,9 @@ pub fn 面板透明度() -> u8 {
 /// `透明度.面板` 调小就会向这层靠拢，看上去就是"半透"。
 pub fn 背景(深色: bool) -> Color32 {
     if 深色 {
-        crate::palette::取("深.背景", Color32::from_rgb(0x1A, 0x1A, 0x1A))
+        crate::palette::取("深.背景", Color32::from_rgb(0x16, 0x16, 0x18))
     } else {
-        crate::palette::取("浅.背景", Color32::from_rgb(0xF5, 0xF5, 0xF5))
+        crate::palette::取("浅.背景", Color32::from_rgb(0xF2, 0xF2, 0xF4))
     }
 }
 
@@ -1835,11 +1835,14 @@ pub fn 磨砂底(ui: &mut egui::Ui, 深色: bool) {
     ui.painter().rect_filled(
         r,
         0.0,
-        if 深色 {
-            Color32::from_rgb(0x16, 0x16, 0x18)
-        } else {
-            Color32::from_rgb(0xF2, 0xF2, 0xF4)
-        },
+        crate::palette::取(
+            if 深色 { "深.背景" } else { "浅.背景" },
+            if 深色 {
+                Color32::from_rgb(0x16, 0x16, 0x18)
+            } else {
+                Color32::from_rgb(0xF2, 0xF2, 0xF4)
+            },
+        ),
     );
     // ② 噪点：64×64 的平铺纹理，alpha 很低（只是让底色"有颗粒"，不像纯色板）
     let 纹 = 噪点纹理(ui.ctx());
