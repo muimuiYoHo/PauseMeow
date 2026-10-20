@@ -468,6 +468,8 @@ pub struct App {
     export_rx: Option<std::sync::mpsc::Receiver<engine::export::结果>>,
     /// 导出结束后弹出的结果摘要
     export_report: Option<String>,
+    /// 导出结果窗：成功（绿）/ 失败（红）—— 报告首行是标题，颜色单独存
+    export_ok: bool,
     show_scores: bool,
     show_diffs: bool,
     dark: bool,
@@ -807,11 +809,14 @@ impl App {
                 std::sync::atomic::AtomicBool::new(false),
             ),
             export_rx: None,
+            export_ok: std::env::var("ZT_SHOW")
+                .map(|v| v == "export")
+                .unwrap_or(false),
             export_report: std::env::var("ZT_SHOW")
                 .ok()
                 .filter(|v| v == "export")
                 .map(|_| {
-                    "导出完成：D:/work/out.mp4\n编码：HEVC · 视觉无损\n用时：27.6 秒"
+                    "导出成功\n\nD:/work/out.mp4\n\n编码器：hvc1（视觉无损）\n用时：27.6 秒"
                         .to_string()
                 }),
             show_scores: true,
@@ -1379,6 +1384,7 @@ impl App {
             } else {
                 T::导出结果_标题(false)
             };
+            self.export_ok = r.成功;
             self.export_report = Some(format!(
                 "{}\n\n{}\n\n编码器：{}\n用时：{:.1} 秒",
                 标,
@@ -4887,6 +4893,7 @@ impl App {
                 self.export_report = None;
                 ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
             }
+            let 导出成功 = self.export_ok;
             if let Some(报告) = self.export_report.clone() {
                 if ctx
                     .data(|d| d.get_temp::<bool>(egui::Id::new("导出结果首次")))
@@ -4932,8 +4939,38 @@ impl App {
                             let 宽 = ui.available_width().min(760.0);
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
-                            // 导出结果的报告**不加框**（用户 2026-10-20）—— 直接正文
-                            ui.label(egui::RichText::new(&报告).size(13.5));
+                            // **层级**（用户 2026-10-20）：标题大字 + 成功绿/失败红，
+                            // 正文路径正常字号，编码器/耗时小字弱色。报告按空行分三段。
+                            let mut 段 = 报告.split("\n\n");
+                            let 标 = 段.next().unwrap_or_default();
+                            let 正文 = 段.next().unwrap_or_default();
+                            let 细节: Vec<&str> = 段.collect();
+
+                            let 色 = if 导出成功 {
+                                egui::Color32::from_rgb(80, 190, 110)
+                            } else {
+                                egui::Color32::from_rgb(230, 110, 90)
+                            };
+                            ui.label(
+                                egui::RichText::new(标)
+                                    .size(20.0)
+                                    .strong()
+                                    .color(色),
+                            );
+                            ui.add_space(12.0);
+                            if !正文.is_empty() {
+                                ui.label(egui::RichText::new(正文).size(13.5));
+                                ui.add_space(10.0);
+                            }
+                            for 块 in 细节 {
+                                for 行 in 块.lines() {
+                                    ui.label(
+                                        egui::RichText::new(行)
+                                            .size(12.0)
+                                            .color(crate::theme::弱文字色(ui)),
+                                    );
+                                }
+                            }
                             ui.add_space(22.0);
                             底部栏(ui, "", |ui| {
                                 if 主按钮(ui, T::导出结果_确定) {
