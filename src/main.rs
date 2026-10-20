@@ -83,10 +83,10 @@ fn main() -> eframe::Result<()> {
                 return run_matrix(p);
             }
             let r = run_bench(p);
-            crate::日志!("[计时] 启动→run_bench返回: {:.3}s", 启动以来());
+            crate::日志!("[Info-Core-002] 启动→run_bench返回: {:.3}s", 启动以来());
             return r;
         }
-        crate::日志!("用法: zanting-miao --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
+        crate::日志!("[Info-Core-003] 用法: --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
         std::process::exit(2);
     }
 
@@ -97,7 +97,7 @@ fn main() -> eframe::Result<()> {
         if let Some(p) = p {
             return run_grab(p, f);
         }
-        crate::日志!("用法: zanting-miao --grab <视频路径> <帧号>");
+        crate::日志!("[Info-Core-003] 用法: --grab <视频路径> <帧号>");
         std::process::exit(2);
     }
 
@@ -115,7 +115,7 @@ fn main() -> eframe::Result<()> {
         if let Some(p) = p {
             return run_hudbench(p);
         }
-        crate::日志!("用法: zanting-miao --hudbench <视频路径> [--帧数 N]");
+        crate::日志!("[Info-Core-003] 用法: --hudbench <视频路径> [--帧数 N]");
         std::process::exit(2);
     }
 
@@ -144,7 +144,7 @@ fn main() -> eframe::Result<()> {
     //    「不是忘了实现」，而是产品决策上砍掉了。
     if let Some(i) = args.iter().position(|a| a == "--export") {
         let Some(p) = args.get(i + 1) else {
-            crate::日志!("用法: zanting-miao --export <视频> [选项]");
+            crate::日志!("[Info-Core-003] 用法: --export <视频> [选项]");
             std::process::exit(2);
         };
         let 后 = &args[i + 2..];
@@ -432,7 +432,7 @@ fn 跑一次(
             break;
         }
         if t0.elapsed().as_secs() > 3600 {
-            crate::日志!("[超时] {名}");
+            crate::日志!("[Warn-Core-001] 超时: {名}");
             break;
         }
     }
@@ -489,7 +489,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::日志!("[错误] 未找到 ffmpeg");
+            crate::日志!("[Error-Core-001] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };
@@ -511,7 +511,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let 帧 = engine::decode::取hud帧(&ff, path, n, &[]);
     let 解码秒 = t0.elapsed().as_secs_f64();
     if 帧.is_empty() {
-        crate::日志!("[错误] 一帧都没取到");
+        crate::日志!("[Error-Core-002] 一帧都没取到");
         return Ok(());
     }
     let 实帧 = 帧.len();
@@ -581,7 +581,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::日志!("[错误] 未找到 ffmpeg");
+            crate::日志!("[Error-Core-001] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };
@@ -774,11 +774,11 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::日志!("[错误] 未找到 ffmpeg");
+            crate::日志!("[Error-Core-001] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };
-    crate::日志!("[计时] 启动→ffmpeg定位: {:.3}s", 启动以来());
+    crate::日志!("[Info-Core-002] 启动→ffmpeg定位: {:.3}s", 启动以来());
     println!("ffmpeg  = {}", ff);
     println!("video   = {}", path);
 
@@ -828,7 +828,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
 
     let t0 = Instant::now();
     engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg.clone());
-    crate::日志!("[计时] 启动→引擎线程派出: {:.3}s", 启动以来());
+    crate::日志!("[Info-Core-002] 启动→引擎线程派出: {:.3}s", 启动以来());
 
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -841,11 +841,11 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             break;
         }
         if t0.elapsed().as_secs() > 1800 {
-            crate::日志!("[超时]");
+            crate::日志!("[Warn-Core-001] 超时");
             break;
         }
     }
-    crate::日志!("[计时] 启动→轮询发现完成: {:.3}s", 启动以来());
+    crate::日志!("[Info-Core-002] 启动→轮询发现完成: {:.3}s", 启动以来());
 
     let g = sh.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return Ok(()) };
@@ -924,7 +924,7 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         let _ = f.flush();
         println!("\n  已导出: {}（{} 行）", out, st.frames);
     }
-    crate::日志!("[计时] 启动→CSV落盘: {:.3}s", 启动以来());
+    crate::日志!("[Info-Core-002] 启动→CSV落盘: {:.3}s", 启动以来());
     Ok(())
 }
 
@@ -955,7 +955,7 @@ fn run_export(
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::日志!("[错误] 未找到 ffmpeg");
+            crate::日志!("[Error-Core-001] 未找到 ffmpeg");
             std::process::exit(1);
         }
     };

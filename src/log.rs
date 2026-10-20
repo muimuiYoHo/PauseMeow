@@ -61,9 +61,22 @@ pub fn 记(码: &str, 参: &[&str], 显: bool) {
 
 /// 过渡用：既有自由文本（(file))。**仍然走完整出口**（落盘 + 显示）。
 pub fn 记文本(文本: String, 显: bool) {
-    // **所有消息都必须带码**（用户 2026-10-20）—— 还没细分的自由文本统一走兜底码，
-    // 以后逐条搬到具体码时再换掉。
-    输出(&文本, 码::自由文本, 显);
+    // **所有消息都必须带码**（用户 2026-10-20）。
+    //
+    // 两种写法都支持：
+    // 1. 文本**已经带码**：`"[Info-UI-007] 打开插件窗"` → 直接把码抽出来当信息码，
+    //    正文去掉 `[码] ` 前缀后再拼行（不然会出现 `[兜底码] [Info-…]` 双码）；
+    // 2. 文本不带码 → 统一兜底 `???-???-???`，以后逐条补。
+    if let Some(rest) = 文本.strip_prefix('[') {
+        if let Some((码, 正文)) = rest.split_once("] ") {
+            // 形如 `Info-UI-007` / `Warn-Core-001`（三段、带横杠）
+            if 码.len() <= 24 && 码.matches('-').count() == 2 {
+                输出(正文, 码, 显);
+                return;
+            }
+        }
+    }
+    输出(&文本, self::码::自由文本, 显);
 }
 
 /// 日志宏：`crate::日志!("xxx {}", y)` → `记文本(format!("xxx {}", y), true)`。
@@ -97,6 +110,30 @@ pub mod 码 {
     /// ★ 通知点：分析完成（走 `notify::通知`）
     pub const 分析_完成: &str = "Info-Data-012";
 
+    /// 关闭窗口超时
+    pub const 关闭超时: &str = "Warn-Core-001";
+
+    // ── Error-Core ──
+    pub const 未找到ffmpeg: &str = "Error-Core-001";
+    pub const 没取到帧: &str = "Error-Core-002";
+
+    // ── Info-UI（窗口 / 主题 / 亚克力 / 颜色 / 截图）──
+    /// 窗口亚克力开启成功
+    pub const 亚克力成功: &str = "Info-UI-001";
+    /// `颜色.ini` 热更新
+    pub const 颜色热更新: &str = "Info-UI-002";
+    /// 调试截图（已请求 / 已存）
+    pub const 截图: &str = "Info-UI-003";
+    pub const 窗口风格: &str = "Info-UI-004";
+
+    // ── Warn-UI ──
+    /// 亚克力开启失败
+    pub const 亚克力失败: &str = "Warn-UI-001";
+    /// 截图存盘失败
+    pub const 截图失败: &str = "Warn-UI-002";
+    /// 子窗口风格切换失败
+    pub const 窗口风格失败: &str = "Warn-UI-003";
+
     // ── Warn-Data ──
     pub const 分析_跳过去块滤波: &str = "Warn-Data-001";
     pub const 段版_失败行: &str = "Warn-Data-002";
@@ -109,8 +146,12 @@ pub mod 码 {
     /// ★ 通知点：导出完成（走 `notify::通知`）
     pub const 导出_完成: &str = "Info-Export-001";
 
-    // ── Info-Core ──
+    // ── Info-Core ──（启动/计时等通用）
     pub const 会话开始: &str = "Info-Core-001";
+    pub const 启动计时: &str = "Info-Core-002";
+    /// 命令行用法提示
+    pub const 用法提示: &str = "Info-Core-003";
+    pub const 调试帧: &str = "Info-Core-004";
     /// 兜底码：**尚未细分的自由文本**（保证每条日志都有码）。
 /// 用 `???-???-???` 是为了**一眼就能 grep 出还没分类的地方**，补完就换成真码。
     pub const 自由文本: &str = "???-???-???";
