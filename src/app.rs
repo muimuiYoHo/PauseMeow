@@ -243,6 +243,8 @@ pub struct App {
     视止: usize,
     /// 主窗口亚克力应用过没有（窗口建出来才能设）
     亚克力已应: bool,
+    /// 上次检查「颜色.ini」mtime 的时刻（1 秒节流）
+    上次查颜色: std::time::Instant,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -589,6 +591,7 @@ impl App {
             视起: 0,
             视止: 0,
             亚克力已应: false,
+            上次查颜色: std::time::Instant::now(),
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -6575,6 +6578,18 @@ impl App {
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
+        // 颜色热更新（2026-10-20）：`依赖/颜色.ini` 改过就重载 + 重设主题。
+        // 1 秒节流 —— 每帧 stat 一次文件不贵，但没必要。
+        if self.上次查颜色.elapsed().as_secs_f32() > 1.0 {
+            self.上次查颜色 = std::time::Instant::now();
+            if crate::palette::变了() {
+                crate::palette::重载();
+                let c = ui.ctx().clone();
+                crate::theme::应用(&c, self.dark);
+                eprintln!("[颜色] 颜色.ini 变了，已热更新");
+            }
+        }
+
         // 主窗口 Acrylic（2026-10-20 二次试：**不用 Mica**，它在 layered 窗口
         // 上不生效；Acrylic 可以）。窗口建出来跑几帧再设。
         if !self.亚克力已应 && self.frames_drawn >= 3 && std::env::var("ZT_NO_ACRYLIC").is_err() {

@@ -1,0 +1,142 @@
+//! 独立颜色管理（2026-10-20）：所有**可调颜色**集中在这里，支持**热更新**。
+//!
+//! # 用法
+//!
+//! 改 `喵干活的依赖/颜色.ini`（首次运行会自动生成带注释的模板）：
+//!
+//! ```ini
+//! ; 颜色都是 #RRGGBB
+//! 深.面板   = #232323
+//! 深.页底   = #1E1E1E
+//! 深.文字   = #E8E8E8
+//! 深.弱文字 = #8A8A8A
+//! 深.强调   = #2D8CFF
+//! 深.边框   = #3A3A3A
+//! 浅.面板   = #E4E4E6
+//! 浅.页底   = #FAFAFA
+//! 浅.文字   = #252528
+//! 浅.弱文字 = #6B6B70
+//! 浅.强调   = #1E6FD9
+//! 浅.边框   = #A9A9B0
+//! ```
+//!
+//! **改完 1 秒内自动生效**（`App` 每帧节流比 mtime），也可以 `Ctrl+Shift+R` 手动刷。
+//! 面板透明度不走这里（它是 `ZT_ALPHA` / `theme::面板透明度()` 管的）。
+//!
+//! # 为什么单独一个模块
+//!
+//! `theme.rs` 里的 `PR_*` / `LT_*` 是**默认值**（编译期常量，别处还在引用）；
+//! 这个模块只在 `theme::应用()` 组装 `Visuals` 时**覆盖**其中几个关键色。
+//! 这样改色不用重新编译，也不会把几十处常量引用全搅乱。
+
+use std::collections::HashMap;
+use std::sync::{OnceLock, RwLock};
+
+type 表 = HashMap<String, [u8; 3]>;
+
+fn 缓存() -> &'static RwLock<Option<表>> {
+    static 缓存: OnceLock<RwLock<Option<表>>> = OnceLock::new();
+    缓存.get_or_init(|| RwLock::new(None))
+}
+
+/// `依赖/颜色.ini`
+fn 文件() -> std::path::PathBuf {
+    crate::engine::ffmpeg_setup::依赖目录().join("颜色.ini")
+}
+
+/// 没有时先写一份模板（带注释）—— 用户照着改就行。
+fn 写模板() {
+    let 模板 = "; 暂停喵 · 颜色（改完 1 秒内自动生效，Ctrl+Shift+R 立即刷）\n\
+; 格式：键 = #RRGGBB 。不写的键用内置默认值。\n\
+; 面板透明度不在这里（`ZT_ALPHA` 环境变量 / theme::面板透明度()）\n\
+\n\
+深.面板   = #232323\n\
+深.页底   = #1E1E1E\n\
+深.文字   = #E8E8E8\n\
+深.弱文字 = #8A8A8A\n\
+深.强调   = #2D8CFF\n\
+深.边框   = #3A3A3A\n\
+\n\
+浅.面板   = #E4E4E6\n\
+浅.页底   = #FAFAFA\n\
+浅.文字   = #252528\n\
+浅.弱文字 = #6B6B70\n\
+浅.强调   = #1E6FD9\n\
+浅.边框   = #A9A9B0\n";
+    let _ = std::fs::write(文件(), 模板);
+}
+
+fn 解析(文本: &str) -> 表 {
+    let mut m = 表::new();
+    for 行 in 文本.lines() {
+        let 行 = 行.trim();
+        // `;` 和 `//` 是注释（颜色值本身以 `#` 开头，不能拿 `#` 当注释）
+        if 行.is_empty() || 行.starts_with(';') || 行.starts_with("//") {
+            continue;
+        }
+        let Some((k, v)) = 行.split_once('=') else {
+            continue;
+        };
+        let v = v.trim().trim_start_matches('#');
+        if v.len() < 6 {
+            continue;
+        }
+        let 取 = |i: usize| u8::from_str_radix(&v[i..i + 2], 16).ok();
+        if let (Some(r), Some(g), Some(b)) = (取(0), 取(2), 取(4)) {
+            m.insert(k.trim().to_string(), [r, g, b]);
+        }
+    }
+    m
+}
+
+fn 确保载入() {
+    {
+        let g = 缓存().read().unwrap_or_else(|e| e.into_inner());
+        if g.is_some() {
+            return;
+        }
+    }
+    if !文件().exists() {
+        写模板();
+    }
+    let t = std::fs::read_to_string(文件()).unwrap_or_default();
+    let m = 解析(&t);
+    let mut g = 缓存().write().unwrap_or_else(|e| e.into_inner());
+    *g = Some(m);
+}
+
+/// 丢掉缓存，下次 `取` 重新读文件。
+pub fn 重载() {
+    let mut g = 缓存().write().unwrap_or_else(|e| e.into_inner());
+    *g = None;
+}
+
+/// 文件改过没有（mtime 变了就算）。给 `App` 每帧节流调用。
+pub fn 变了() -> bool {
+    static 记录: OnceLock<RwLock<Option<std::time::SystemTime>>> = OnceLock::new();
+    let 上次 = 记录.get_or_init(|| RwLock::new(None));
+    let Ok(m) = std::fs::metadata(文件()).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let mut g = 上次.write().unwrap_or_else(|e| e.into_inner());
+    if *g == Some(m) {
+        return false;
+    }
+    *g = Some(m);
+    true
+}
+
+/// 取一个颜色（没有就用 `默认`）。
+pub fn 取(键: &str, 默认: eframe::egui::Color32) -> eframe::egui::Color32 {
+    确保载入();
+    let g = 缓存().read().unwrap_or_else(|e| e.into_inner());
+    match g.as_ref().and_then(|m| m.get(键)) {
+        Some([r, g, b]) => eframe::egui::Color32::from_rgb(*r, *g, *b),
+        None => 默认,
+    }
+}
+
+/// 取色 + 指定透明度（给面板底这种要跟 `面板透明度()` 走的场合）。
+pub fn 带透明(c: eframe::egui::Color32, a: u8) -> eframe::egui::Color32 {
+    eframe::egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
+}

@@ -336,16 +336,17 @@ pub fn pr_dark() -> egui::Visuals {
     v.dark_mode = true;
     // 半透明：主窗口 Acrylic 要能透上来（2026-10-20）
     // `ZT_ALPHA=200..255` 可调（越小越透，看不出模糊就往 200 走）
+    // 关键色走 `palette`（依赖/颜色.ini 可热改）
     v.panel_fill =
-        Color32::from_rgba_unmultiplied(0x23, 0x23, 0x23, 面板透明度());
-    v.window_fill = PR_标题栏;
+        crate::palette::带透明(crate::palette::取("深.面板", PR_面板), 面板透明度());
+    v.window_fill = crate::palette::取("深.标题栏", PR_标题栏);
     // 输入框 / 下拉弹层 / 代码块的底 —— **跟面板同色**，不再用更深的 `PR_底`。
     // 用户的规则：**只有面板之间的分割条是黑的**，面板内部一律不许出现黑底。
     v.extreme_bg_color = PR_面板;
     v.faint_bg_color = PR_交替; // 斑马纹
     v.code_bg_color = PR_面板;
-    v.override_text_color = Some(PR_文字);
-    v.hyperlink_color = PR_蓝;
+    v.override_text_color = Some(crate::palette::取("深.文字", PR_文字));
+    v.hyperlink_color = crate::palette::取("深.强调", PR_蓝);
     v.warn_fg_color = PR_红;
     v.error_fg_color = PR_红;
 
@@ -422,12 +423,14 @@ pub fn pr_light() -> egui::Visuals {
     let mut v = egui::Visuals::light();
 
     v.dark_mode = false;
-    v.panel_fill = Color32::from_rgba_unmultiplied(0xE4, 0xE4, 0xE6, 240);
-    v.window_fill = LT_标题栏;
+    // 关键色走 `palette`（依赖/颜色.ini 可热改）
+    v.panel_fill =
+        crate::palette::带透明(crate::palette::取("浅.面板", LT_面板), 面板透明度());
+    v.window_fill = crate::palette::取("浅.标题栏", LT_标题栏);
     v.extreme_bg_color = LT_控件;
     v.faint_bg_color = LT_交替;
     v.code_bg_color = LT_控件;
-    v.override_text_color = Some(LT_文字);
+    v.override_text_color = Some(crate::palette::取("浅.文字", LT_文字));
     v.hyperlink_color = PR_蓝;
     v.warn_fg_color = LT_红;
     v.error_fg_color = LT_红;
@@ -1641,8 +1644,12 @@ pub fn 面板透明度() -> u8 {
 
 pub fn 页底(深色: bool) -> Color32 {
     // 主窗口 Acrylic：页面底色留一点透明度（alpha 240）
-    let c = if 深色 { PR_底 } else { LT_页底 };
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 面板透明度())
+    let c = if 深色 {
+        crate::palette::取("深.页底", PR_底)
+    } else {
+        crate::palette::取("浅.页底", LT_页底)
+    };
+    crate::palette::带透明(c, 面板透明度())
 }
 
 /// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。
