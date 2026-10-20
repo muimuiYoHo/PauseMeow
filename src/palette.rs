@@ -206,6 +206,8 @@ pub fn 透明(层: &str, 默认: u8) -> u8 {
 /// * **alpha = 0** → 返回 `TRANSPARENT`（真不画，露出 Acrylic）；
 /// * **alpha = 255** → 原色；
 /// * **中间值** → 和基准色预混成实色（视觉等价半透明）。
+/// ⚠️ **已废弃**（2026-10-20）：主窗口不透明后不需要预混了，面板直接给实色。
+#[allow(dead_code)]
 pub fn 预混(前景: eframe::egui::Color32, 基准: eframe::egui::Color32) -> eframe::egui::Color32 {
     let a = 前景.a() as u32;
     // **alpha = 0 → 真透明（不画）**，露出 Acrylic 的模糊。

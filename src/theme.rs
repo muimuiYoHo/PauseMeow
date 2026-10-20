@@ -1657,7 +1657,9 @@ pub fn 面板透明度() -> u8 {
         .unwrap_or_else(|| crate::palette::透明("面板", 232))
 }
 
-/// **自绘背景层**（2026-10-20）：画在窗口与面板之间的一层底。
+/// **自绘背景层**（2026-10-20；⚠️ 目前**未使用** —— 面板铺满整个窗口，
+/// 不再需要中间层。留着备查）。
+#[allow(dead_code)]
 ///
 /// 主窗口的 Acrylic 实测不生效（layered 窗口），所以不指望系统模糊了 ——
 /// 自己铺一层可配的底色（`深.背景` / `浅.背景`），面板再按它预混，
@@ -1681,19 +1683,14 @@ pub fn 背景(深色: bool) -> Color32 {
 /// * **`ZT_CLEAR=1`**：面板**完全透明**（不铺底）—— Acrylic 的模糊能整块透出来，
 ///   但文字直接压在模糊背景上，读起来会飘。属于"想看看效果"的实验档。
 pub fn 面板底(c: Color32) -> Color32 {
-    if std::env::var("ZT_CLEAR").is_ok() {
-        return Color32::TRANSPARENT;
-    }
-    // **管线**：带 alpha 的面板色 → 和基准色预混成实色（2026-10-20）
-    crate::palette::预混(c, 背景(true))
+    // 2026-10-20 最终形态：主窗口**不透明**，面板直接渲染实色。
+    // （alpha 在无 alpha 通道的 framebuffer 上本来也没用，预混是多余的复杂度）
+    Color32::from_rgb(c.r(), c.g(), c.b())
 }
 
-/// 浅色的面板底管线（基准色不同）
+/// 浅色面板底（跟深色同一套：直接实色）
 pub fn 面板底浅(c: Color32) -> Color32 {
-    if std::env::var("ZT_CLEAR").is_ok() {
-        return Color32::TRANSPARENT;
-    }
-    crate::palette::预混(c, 背景(false))
+    Color32::from_rgb(c.r(), c.g(), c.b())
 }
 
 /// 页底透明度（页面整块底色）—— 略实一点，保住文字可读性
@@ -1711,11 +1708,8 @@ pub fn 页底(深色: bool) -> Color32 {
     } else {
         crate::palette::取("浅.页底", LT_页底)
     };
-    // ZT_CLEAR 时整页也透（否则页面底会把 Acrylic 盖回去）
-    if std::env::var("ZT_CLEAR").is_ok() {
-        return Color32::TRANSPARENT;
-    }
-    crate::palette::预混(crate::palette::带透明(c, 页底透明度()), 背景(深色))
+    // 2026-10-20：不透明窗口，直接实色（不再预混 / 不再响应 ZT_CLEAR）
+    Color32::from_rgb(c.r(), c.g(), c.b())
 }
 
 /// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。
@@ -1826,6 +1820,7 @@ pub fn 列表行(ui: &mut egui::Ui, 高: f32) -> (egui::Response, egui::Rect) {
 /// 所以干脆在"窗口底"和"面板"之间**自己叠一层假的磨砂**：
 /// 深/浅底色 + 一层很淡的噪点（模拟磨砂颗粒）。
 /// 面板透明（`透明度.面板 = 0`）时露出的就是这层，观感接近毛玻璃。
+#[allow(dead_code)]
 pub fn 磨砂底(ui: &mut egui::Ui, 深色: bool) {
     let r = ui.max_rect();
     if r.width() <= 0.0 || r.height() <= 0.0 {
