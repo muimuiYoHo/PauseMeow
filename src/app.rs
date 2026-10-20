@@ -217,6 +217,27 @@ impl Default for 新建窗态 {
     }
 }
 
+/// 插件窗口的共享态（2026-10-20：原生窗口用）。
+pub struct 插件窗态 {
+    /// 每项状态：0 就绪 / 1 缺失 / 2 下载中 / 3 筹备中
+    pub 态: [u8; 4],
+    pub 进度: [(u64, u64); 4],
+    pub 核心: bool,
+    /// 0 无 / 1 刷新 / 2 mui / 3 cuda / 4 dlss / 9 关闭 / 10+i 打开详情 i
+    pub 动作: u8,
+}
+
+impl Default for 插件窗态 {
+    fn default() -> Self {
+        Self {
+            态: [1, 1, 1, 3],
+            进度: [(0, 0); 4],
+            核心: false,
+            动作: 0,
+        }
+    }
+}
+
 /// 文件选择器的共享状态（2026-10-20：原生窗口用 —— 回调借不到 `&mut App`）。
 pub struct 选择器态 {
     pub dir: std::path::PathBuf,
@@ -267,6 +288,8 @@ pub struct App {
     窗口风格: u8,
     /// 文件选择器的共享态（原生窗口）
     picker_态: std::sync::Arc<std::sync::Mutex<选择器态>>,
+    /// 插件窗口的共享态（原生窗口）
+    插件态: std::sync::Arc<std::sync::Mutex<插件窗态>>,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -616,6 +639,7 @@ impl App {
             上次查颜色: std::time::Instant::now(),
             窗口风格: 0,
             picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
+            插件态: std::sync::Arc::new(std::sync::Mutex::new(插件窗态::default())),
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -1598,6 +1622,39 @@ impl App {
 
     /// 「插件」窗口内容（2026-10-17 由「额外组件」改造）：**按能力打包**的两大插件 ——
     /// mui（视频引擎）与 CUDA DLSS（工具 + 引擎全家桶）。各自状态 + 按需下载。
+    /// 把「组件快照 / 两个下载进度」压成 `插件窗态`（原生窗口每帧同步用）。
+    fn 同步插件态(&self, g: &mut 插件窗态) {
+        g.态[0] = if self.mui下载.is_some() {
+            2
+        } else if self.组件快照.mui {
+            0
+        } else {
+            1
+        };
+        g.进度[0] = self.mui下载.unwrap_or((0, 0));
+        g.态[3] = 3;
+        g.核心 = self.组件快照.核心;
+        for i in 1..=2usize {
+            let 组成 = if i == 1 {
+                engine::dlss::CUDA插件组成
+            } else {
+                engine::dlss::DLSS插件组成
+            };
+            let 缺 = engine::dlss::插件缺失项(组成);
+            let 进度 = self
+                .dlss下载
+                .as_ref()
+                .filter(|(n, _, _)| 组成.iter().any(|(_, f)| f == n))
+                .map(|(_, 已, 总)| (*已, *总));
+            g.态[i] = match 进度 {
+                Some(_) => 2,
+                None if 缺.is_empty() => 0,
+                None => 1,
+            };
+            g.进度[i] = 进度.unwrap_or((0, 0));
+        }
+    }
+
     fn 插件窗口内容(&mut self, ui: &mut egui::Ui) {
         ui.label(T::插件_说明);
         ui.add_space(6.0);
@@ -4058,55 +4115,120 @@ impl App {
         }
 
         // ── 插件（2026-10-17 由「额外组件」改造）──
+        // ── 插件：**原生窗口**（2026-10-20 改造）──
         if self.show_components {
-            let mut 开 = true;
-            let 位3 = crate::theme::读窗口位置(ctx, T::插件_窗口标题);
-            let mut 子窗3 = egui::Window::new(T::插件_窗口标题)
-            .frame(crate::theme::子窗口框(self.dark))
-            .title_bar(false)
-            .movable(false)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(600.0)
-                .default_pos(egui::pos2(430.0, 110.0))
-                ;
-            if let Some(p) = 位3 { 子窗3 = 子窗3.current_pos(p); }
-            子窗3.show(ctx, |ui| {
-                crate::theme::仿原生标题栏(ui, T::插件_窗口标题, &mut 开);
-                    egui::ScrollArea::vertical()
-                        .max_height(520.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.插件窗口内容(ui));
+            let 视口 = egui::ViewportId::from_hash_of("插件");
+            let 关id = egui::Id::new("插件关闭");
+            let 态 = self.插件态.clone();
+            let mut 要显示 = true;
+            let mut 要关 = false;
+            {
+                let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                if g.动作 == 9 {
+                    g.动作 = 0;
+                    self.show_components = false;
+                    要关 = true;
+                    要显示 = false;
+                } else {
+                    let 动作 = g.动作;
+                    g.动作 = 0;
+                    match 动作 {
+                        1 => self.刷新组件快照(),
+                        2 => self.开始下载mui(),
+                        3 => self.开始下载插件(engine::dlss::CUDA插件组成),
+                        4 => self.开始下载插件(engine::dlss::DLSS插件组成),
+                        10..=13 => {
+                            self.插件详情[(动作 - 10) as usize] = true;
+                        }
+                        _ => {}
+                    }
+                    self.同步插件态(&mut g);
+                }
+            }
+            if 要关 {
+                ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+            }
+            if 要显示 {
+                let 构 = egui::ViewportBuilder::default()
+                    .with_title(T::插件_窗口标题)
+                    .with_inner_size([600.0, 520.0])
+                    .with_min_inner_size([420.0, 300.0])
+                    .with_resizable(true)
+                    .with_minimize_button(true)
+                    .with_transparent(true);
+                ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
+                    if ui.ctx().input(|i| i.viewport().close_requested()) {
+                        ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                    }
+                    if ui
+                        .ctx()
+                        .data(|d| d.get_temp::<bool>(关id))
+                        .unwrap_or(false)
+                    {
+                        let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                        g.动作 = 9;
+                        return;
+                    }
+                    let 标 = egui::Id::new("插件亚克力");
+                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
+                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
+                        let _ = crate::acrylic::设亚克力(
+                            T::插件_窗口标题,
+                            ui.visuals().dark_mode,
+                            false,
+                            0,
+                        );
+                    }
+                    let 遮 = if ui.visuals().dark_mode {
+                        egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+                    } else {
+                        egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+                    };
+                    egui::CentralPanel::default()
+                        .frame(
+                            egui::Frame::NONE
+                                .inner_margin(egui::Margin::same(14))
+                                .fill(遮),
+                        )
+                        .show_inside(ui, |ui| {
+                            let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                            ui.label(T::插件_说明);
+                            ui.add_space(6.0);
+                            crate::theme::内部分隔线(ui);
+                            ui.add_space(6.0);
+                            for i in 0..4usize {
+                                let (当前, 按钮) = match g.态[i] {
+                                    0 => (插件态::就绪, None),
+                                    1 => (
+                                        插件态::缺失,
+                                        Some(if i == 0 {
+                                            T::组件_下载
+                                        } else {
+                                            T::插件_下载缺失
+                                        }),
+                                    ),
+                                    2 => (插件态::下载中(g.进度[i]), None),
+                                    _ => (插件态::筹备中, None),
+                                };
+                                let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 当前, 按钮);
+                                if 点名 {
+                                    g.动作 = 10 + i as u8;
+                                }
+                                if 点钮 {
+                                    g.动作 = if i == 0 { 2 } else { 1 + i as u8 };
+                                }
+                                ui.add_space(2.0);
+                                crate::theme::内部分隔线(ui);
+                                ui.add_space(4.0);
+                            }
+                            ui.add_space(2.0);
+                            组件子行(ui, "NGX 核心（驱动自带，无需下载）", g.核心, "");
+                            ui.add_space(6.0);
+                            if ui.small_button(T::组件_刷新).clicked() {
+                                g.动作 = 1;
+                            }
+                        });
                 });
-            if !开 {
-                self.show_components = false;
-            }
-        }
-
-        // ── 插件详情子窗 ×4（2026-10-17 用户要求：**子窗标题 = 项名称**）──
-        for i in 0..4usize {
-            if !self.插件详情[i] {
-                continue;
-            }
-            let mut 开 = true;
-            let 位6 = crate::theme::读窗口位置(ctx, T::插件_项名(i));
-            let mut 子窗6 = egui::Window::new(T::插件_项名(i))
-            .frame(crate::theme::子窗口框(self.dark))
-            .title_bar(false)
-            .movable(false)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(460.0)
-                .default_pos(egui::pos2(470.0 + 26.0 * i as f32, 150.0 + 26.0 * i as f32));
-            if let Some(p) = 位6 {
-                子窗6 = 子窗6.current_pos(p);
-            }
-            子窗6.show(ctx, |ui| {
-                crate::theme::仿原生标题栏(ui, T::插件_项名(i), &mut 开);
-                self.插件详情窗内容(ui, i);
-            });
-            if !开 {
-                self.插件详情[i] = false;
             }
         }
 
