@@ -241,10 +241,6 @@ pub struct App {
     /// 用户定 2026-10-19：那两个圆是**拖拽把手**，同时也是滚动条的一部分。
     视起: usize,
     视止: usize,
-    /// 主窗口亚克力开关（用户 2026-10-20：推广到整个应用，但要能关）
-    亚克力: bool,
-    /// 亚克力应用过没有（窗口建出来才能设）
-    亚克力已应: bool,
     /// 应用图标纹理（导航栏 logo 用，懒加载一次）
     应用图标: Option<egui::TextureHandle>,
     /// 图标加载**试过了**（失败也不每帧重试 —— 解 512×512 PNG 很贵）
@@ -590,8 +586,6 @@ impl App {
             导出缩放: 0,
             视起: 0,
             视止: 0,
-            亚克力: std::env::var("ZT_NO_ACRYLIC").is_err(),
-            亚克力已应: false,
             应用图标: None,
             图标已试: false,
             信息面板高: 96.0,
@@ -2067,21 +2061,9 @@ impl App {
                     if ui.checkbox(&mut self.dark, T::视图_深色主题).changed() {
                         let ctx = ui.ctx().clone();
                         crate::theme::应用(&ctx, self.dark);
-                        // 主题变了，亚克力跟着重设（标题栏深浅）
-                        if self.亚克力 {
-                            let _ = crate::acrylic::设亚克力(T::应用标题, self.dark, true);
-                        }
                         self.selftest.mark("浅色/深色主题切换", "已切换");
                     }
-                    // 亚克力开关（用户 2026-10-20）
-                    if ui.checkbox(&mut self.亚克力, "窗口亚克力").changed() {
-                        if self.亚克力 {
-                            let _ =
-                                crate::acrylic::设亚克力(T::应用标题, self.dark, true);
-                        } else {
-                            let _ = crate::acrylic::取消亚克力(T::应用标题);
-                        }
-                    }
+
                     crate::theme::内部分隔线(ui);
                     // 「按住标题栏拖动」这句操作说明走浮层，不占菜单里的版面
                     // ── 面板布局（2026-10-17 用户要求**暂时注释掉**，不占菜单版面；
@@ -6568,15 +6550,6 @@ impl App {
 
     // ── 总布局 ──
     fn 布局(&mut self, ui: &mut egui::Ui) {
-        // 主窗口亚克力：等窗口建出来（跑几帧）再设一次
-        if self.亚克力 && !self.亚克力已应 && self.frames_drawn >= 3 {
-            self.亚克力已应 = true;
-            match crate::acrylic::设亚克力(T::应用标题, self.dark, true) {
-                Ok(()) => eprintln!("[亚克力] 主窗口已开启（Mica）"),
-                Err(e) => eprintln!("[亚克力] 主窗口没开成：{e}"),
-            }
-        }
-
         // 不透明兜底底色（2026-10-19）：`clear_color` 已改成全透明
         // （给新建项目窗的原生亚克力让路），主窗口必须自己铺一层 ——
         // 否则窗口边缘那 1~2px 会露出桌面（老 bug：底边一条灰白横线）。

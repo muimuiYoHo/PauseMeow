@@ -227,10 +227,13 @@ fn main() -> eframe::Result<()> {
                 .with_inner_size(尺寸)
                 .with_min_inner_size([960.0, 640.0])
                 .with_title(ui_text::应用标题);
-            // 主窗口也开亚克力（2026-10-20 用户：推广至整个应用）——
-            // 前提是窗口透明；面板那边是半透明底（theme 里 alpha 228）。
-            // `ZT_NO_ACRYLIC=1` 时不透明，退回实色（老系统保险）。
-            if std::env::var("ZT_NO_ACRYLIC").is_err() {
+            // ⚠️ 主窗口**默认不透明**（2026-10-20 实测）：eframe/glow 的
+            // `transparent` 在 Windows 上是 **layered 窗口**，而 DWM 的
+            // **Mica（DWMSBT_MAINWINDOW）在 layered 窗口上不生效** ——
+            // 结果就是"背景干没了"：只透出未模糊的桌面，面板底色也带不住。
+            // 亚克力只在**原生子窗口**（新建项目 / 关于）上用 Acrylic，那边是好的。
+            // `ZT_MICA=1` 可强行试主窗口透明（调试用）。
+            if std::env::var("ZT_MICA").is_ok() {
                 v = v.with_transparent(true);
             }
             // 打开位置 = **屏幕中心**（用户 2026-10-17 要求）。拿不到显示器
