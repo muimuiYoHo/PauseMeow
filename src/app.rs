@@ -3859,6 +3859,7 @@ impl App {
     // ── 浮窗（Window 仍用 ctx）──────────────────────────
     fn windows(&mut self, ctx: &egui::Context) {
         egui::Window::new(T::自检_窗口标题)
+        .frame(crate::theme::子窗口框(self.dark))
             .open(&mut self.show_selftest)
             .default_pos(egui::pos2(430.0, 90.0))
             .default_size(egui::vec2(480.0, 540.0))
@@ -3881,6 +3882,7 @@ impl App {
             }
             let mut 开 = true;
             egui::Window::new(T::帮助_条目[i])
+            .frame(crate::theme::子窗口框(self.dark))
                 .open(&mut 开)
                 .collapsible(false)
                 .resizable(true)
@@ -3905,6 +3907,7 @@ impl App {
         if self.show_components {
             let mut 开 = true;
             egui::Window::new(T::插件_窗口标题)
+            .frame(crate::theme::子窗口框(self.dark))
                 .open(&mut 开)
                 .collapsible(false)
                 .resizable(true)
@@ -3928,6 +3931,7 @@ impl App {
             }
             let mut 开 = true;
             egui::Window::new(T::插件_项名(i))
+            .frame(crate::theme::子窗口框(self.dark))
                 .open(&mut 开)
                 .collapsible(false)
                 .resizable(true)
@@ -3942,6 +3946,7 @@ impl App {
         if self.show_picker {
             let mut open = true;
             egui::Window::new(T::选择器_窗口标题)
+            .frame(crate::theme::子窗口框(self.dark))
                 .open(&mut open)
                 .default_size(egui::vec2(620.0, 430.0))
                 .show(ctx, |ui| {
@@ -4028,6 +4033,7 @@ impl App {
         if let Some(报告) = self.export_report.clone() {
             let mut 开 = true;
             egui::Window::new(T::导出结果_窗口标题)
+            .frame(crate::theme::子窗口框(self.dark))
                 .collapsible(false)
                 .resizable(true)
                 .default_width(520.0)
@@ -4842,7 +4848,11 @@ impl App {
                     ui.painter().rect_filled(
                         ui.max_rect(),
                         0.0,
-                        egui::Color32::from_rgb(0x32, 0x32, 0x32),
+                        if self.dark {
+                            egui::Color32::from_rgb(0x32, 0x32, 0x32)
+                        } else {
+                            egui::Color32::from_rgb(0xE9, 0xE9, 0xE9)
+                        },
                     );
                 }
                 // 导航按钮：统一 padding（2026-10-19 用户定：别用固定尺寸，太长太扁）
@@ -5118,6 +5128,8 @@ impl App {
                                     //  用户要"长 ×1.5"：宽度 64 → 96）
                                     let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
                                     let (钮宽, 钮高) = (96.0, 36.0);
+                                    // 两个按钮之间拉开（用户 2026-10-20）
+                                    ui.spacing_mut().item_spacing.x = 14.0;
                                     if ui
                                         .add_sized(
                                             [钮宽, 钮高],
@@ -5314,7 +5326,7 @@ impl App {
             // 开始页**统一底色 #1E1E1E**（用户定；默认面板色是 #232323，会跟色带撞色）
             .frame(
                 egui::Frame::NONE
-                    .fill(crate::theme::PR_底)
+                    .fill(crate::theme::页底(self.dark))
                     .inner_margin(egui::Margin::symmetric(10, 8)),
             )
             .show(ui, |ui| {
@@ -5394,7 +5406,11 @@ impl App {
                         ui.painter().rect_filled(
                             行,
                             4.0,
-                            egui::Color32::from_rgb(0x2E, 0x2E, 0x2E),
+                            if self.dark {
+                                egui::Color32::from_rgb(0x2E, 0x2E, 0x2E)
+                            } else {
+                                egui::Color32::from_rgb(0xE2, 0xE2, 0xE2)
+                            },
                         );
                     }
                     ui.painter().text(
@@ -5473,14 +5489,14 @@ impl App {
             // 这 40px 就是纯留白（不再是一条"深色分隔条"）
             .frame(
                 egui::Frame::NONE
-                    .fill(crate::theme::PR_底),
+                    .fill(crate::theme::页底(self.dark)),
             )
             .show(ui, |_ui| {});
         // 中央区底色比面板深一档（PR_底 #1E1E1E）—— 左侧 40px #232323 色带才看得出来
         egui::CentralPanel::default_margins()
             .frame(
                 egui::Frame::NONE
-                    .fill(crate::theme::PR_底)
+                    .fill(crate::theme::页底(self.dark))
                     .inner_margin(egui::Margin::symmetric(20, 0)),
             )
             .show(ui, |ui| {
@@ -6452,7 +6468,11 @@ impl App {
         ui.painter().rect_filled(
             ui.max_rect(),
             0.0,
-            egui::Color32::from_rgb(0x1E, 0x1E, 0x1E),
+            if self.dark {
+                egui::Color32::from_rgb(0x1E, 0x1E, 0x1E)
+            } else {
+                egui::Color32::from_rgb(0xFA, 0xFA, 0xFA)
+            },
         );
         let ctx = ui.ctx().clone();
         // 调试入口：ZT_FOCUS=1 时每帧打印指针的点击/位置（只读，不改行为）

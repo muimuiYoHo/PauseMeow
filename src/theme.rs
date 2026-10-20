@@ -193,6 +193,8 @@ pub const 属性行高: f32 = 38.0;
 // ══════════════════════════════════════════════════════════
 /// 浅色 · 面板底（比控件底略深，PR 浅色也是这个层次）
 pub const LT_面板: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE6);
+/// 浅色的「整页底色」（开始页那种统一底）—— 比面板再浅一档
+pub const LT_页底: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFA);
 /// 浅色 · 面板标题栏 / 工具条（比面板底亮一档）
 pub const LT_标题栏: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEE);
 /// 浅色 · 控件底
@@ -1577,4 +1579,43 @@ mod 开关置灰测试 {
             "不禁用的行必须照常返回被点中的下标"
         );
     }
+}
+
+/// 应用内子窗口的统一外观（2026-10-20 用户：「所有子窗口换新外观」）。
+///
+/// 和「新建项目」那个原生窗口一个调子：深底 `#1A1A1A` / 浅底 `#F7F7F7`、
+/// 1px 描边、圆角 8、轻阴影。标题栏画在 frame 里，所以也会跟着这个底色。
+pub fn 子窗口框(深色: bool) -> egui::Frame {
+    let (底, 边, 影) = if 深色 {
+        (
+            Color32::from_rgb(0x1A, 0x1A, 0x1A),
+            Color32::from_rgb(0x32, 0x32, 0x32),
+            Color32::from_black_alpha(90),
+        )
+    } else {
+        (
+            Color32::from_rgb(0xF7, 0xF7, 0xF7),
+            Color32::from_rgb(0xDC, 0xDC, 0xDC),
+            Color32::from_black_alpha(28),
+        )
+    };
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::same(12))
+        .fill(底)
+        .stroke(egui::Stroke::new(1.0, 边))
+        .corner_radius(egui::CornerRadius::same(8))
+        .shadow(egui::epaint::Shadow {
+            offset: [0, 6],
+            blur: 18,
+            spread: 0,
+            color: 影,
+        })
+}
+
+/// 页面底色（开始页「整页统一底」用）：深色 `PR_底` / 浅色 `LT_页底`。
+///
+/// ⚠️ 页面底色**必须**跟主题走 —— 2026-10-20 修：开始页三个面板都写死
+/// `PR_底`，浅色主题下变成"深底 + 深字"，字全看不见。
+pub fn 页底(深色: bool) -> Color32 {
+    if 深色 { PR_底 } else { LT_页底 }
 }
