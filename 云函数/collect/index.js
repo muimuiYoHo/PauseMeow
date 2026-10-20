@@ -55,7 +55,7 @@ function 喵解密(s) {
 
 // ══════════════ 入口 ══════════════
 
-exports.main = async (event, context) => {
+async function handle(event, context) {
   // HTTP 触发时参数在 event.body（字符串）里；直接在云开发控制台测试时用 event.blob
   let blob = event.blob;
   let v = event.v || '';
@@ -93,14 +93,65 @@ exports.main = async (event, context) => {
     console.log('[collect] 本地模式收到：', 明文);
     return { ok: true, id: 'local' };
   }
+  // 集合可能还没建：第一次写失败就**自动建一次**再重试（省得手点控制台）
   try {
     const r = await db.collection('collect').add({ data: 记录 });
     return { ok: true, id: r._id };
   } catch (e) {
+    const 文 = String((e && e.message) || e);
+    if (文.includes('not found') || 文.includes('-501001') || 文.includes('RESOURCE_NOT_FOUND')) {
+      try {
+        await db.createCollection('collect');
+      } catch (_) {
+        /* 已存在 / 没权限建，都继续往下试 */
+      }
+      try {
+        const r = await db.collection('collect').add({ data: 记录 });
+        return { ok: true, id: r._id };
+      } catch (e2) {
+        return { ok: false, err: '自动建集合后仍失败: ' + ((e2 && e2.message) || e2) };
+      }
+    }
     // 数据库挂了也别让客户端重试风暴：照实返回
-    return { ok: false, err: '写库失败: ' + (e.message || e) };
+    return { ok: false, err: '写库失败: ' + 文 };
   }
 };
+
+// ══════════════ 两种运行模式 ══════════════
+//
+// 1. **云函数（event 模式）**：用 `exports.main`
+// 2. **Web 函数（scf_bootstrap 启动）**：自己起 HTTP server 监听 PORT
+
+exports.main = handle;
+
+if (process.env.PORT || process.env.SCF_FUNCTIONNAME) {
+  const http = require('http');
+  const 端口 = Number(process.env.PORT) || 9000;
+  http
+    .createServer((req, res) => {
+      if (req.method !== 'POST') {
+        res.writeHead(405, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ ok: false, err: '只接受 POST' }));
+      }
+      let 体 = '';
+      req.on('data', (c) => (体 += c));
+      req.on('end', async () => {
+        let r;
+        try {
+          const q = new URLSearchParams(体);
+          r = await handle(
+            { blob: q.get('blob'), v: q.get('v'), headers: req.headers },
+            { CLIENTIP: (req.headers['x-forwarded-for'] || '').split(',')[0] }
+          );
+        } catch (e) {
+          r = { ok: false, err: String(e && e.message ? e.message : e) };
+        }
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(r));
+      });
+    })
+    .listen(端口, () => console.log('[collect] web 模式监听', 端口));
+}
 
 // 供本地自测：node -e "const m=require('./index.js'); console.log(m.喵解密('...'))"
 exports.喵解密 = 喵解密;
