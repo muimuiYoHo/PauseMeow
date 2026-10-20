@@ -9,14 +9,13 @@
 //
 // 出参：{ ok: true, id: "..." }
 
-// 本地自测（没有 wx-server-sdk）时也不炸，只是不能写库
-let db = null;
+// 本地自测（没有 wx-server-sdk）时也不炸，只是不能落盘
+let cloud = null;
 try {
-  const cloud = require('wx-server-sdk');
+  cloud = require('wx-server-sdk');
   cloud.init({ env: cloud.DYNAMIC_CURRENT_ENV });
-  db = cloud.database();
 } catch (e) {
-  console.warn('[collect] 本地模式：没有 wx-server-sdk，跳过写库');
+  console.warn('[collect] 本地模式：没有 wx-server-sdk，只打印不落盘');
 }
 
 // ══════════════ 喵解密（与 Rust 端 collect.rs 一一对应）══════════════
@@ -88,34 +87,36 @@ async function handle(event, context) {
     ua: (event.headers && (event.headers['user-agent'] || event.headers['User-Agent'])) || '',
   };
 
-  if (!db) {
-    // 本地自测：把解密结果打出来就算了
-    console.log('[collect] 本地模式收到：', 明文);
-    return { ok: true, id: 'local' };
-  }
-  // 集合可能还没建：第一次写失败就**自动建一次**再重试（省得手点控制台）
-  try {
-    const r = await db.collection('collect').add({ data: 记录 });
-    return { ok: true, id: r._id };
-  } catch (e) {
-    const 文 = String((e && e.message) || e);
-    if (文.includes('not found') || 文.includes('-501001') || 文.includes('RESOURCE_NOT_FOUND')) {
-      try {
-        await db.createCollection('collect');
-      } catch (_) {
-        /* 已存在 / 没权限建，都继续往下试 */
-      }
-      try {
-        const r = await db.collection('collect').add({ data: 记录 });
-        return { ok: true, id: r._id };
-      } catch (e2) {
-        return { ok: false, err: '自动建集合后仍失败: ' + ((e2 && e2.message) || e2) };
-      }
+  // ── 落盘策略：**三级兜底**，保证数据一定留得下来 ──
+  //
+  // ① 云存储（collect/xxx.json）—— 控制台「云存储」里能直接看
+  // ② 数据库（SQL 型要连接串，共享集群不给，先跳过）
+  // ③ 云函数日志（console.log）—— 一定能成，"日志监控"里可查
+  //
+  // 任何一层成功就返回；全失败也会把明文打进日志。
+  if (cloud) {
+    const 名 =
+      'collect/' +
+      new Date().toISOString().replace(/[:.]/g, '-') +
+      '_' +
+      Math.random().toString(36).slice(2, 8) +
+      '.json';
+    try {
+      await cloud.uploadFile({
+        cloudPath: 名,
+        fileContent: Buffer.from(JSON.stringify(记录, null, 2), 'utf8'),
+      });
+      console.log('[collect] 已存云存储:', 名);
+      return { ok: true, path: 名 };
+    } catch (e) {
+      console.warn('[collect] 云存储失败，退回日志:', (e && e.message) || e);
     }
-    // 数据库挂了也别让客户端重试风暴：照实返回
-    return { ok: false, err: '写库失败: ' + 文 };
   }
-};
+
+  // 最后一道：写日志（`tcb fn log collect` 能查，控制台「日志监控」也能看）
+  console.log('[collect] 收到一条（仅日志）:', 明文);
+  return { ok: true, path: 'log' };
+}
 
 // ══════════════ 两种运行模式 ══════════════
 //
