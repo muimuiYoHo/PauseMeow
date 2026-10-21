@@ -585,4 +585,84 @@ impl App {
                     // CPU 分段 + 导出按钮）已整体搬到「导出」页 —— 编辑页只做剪辑。
 
     }
+
+    /// 属性子页：**元数据**（内容独立滚动 —— 2026-10-17）
+    pub(super) fn 属性_元数据列(&mut self, ui: &mut egui::Ui) {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if ui.button(T::参数_打开视频).clicked() {
+                            self.open_system_dialog();
+                        }
+                        if ui
+                            .add_enabled(self.video.is_some(), egui::Button::new(T::参数_重新分析))
+                            .on_hover_text(T::参数_重新分析_提示)
+                            .clicked()
+                        {
+                            if let Some(v) = self.video.clone() {
+                                self.start_real(&v);
+                            }
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui.button(T::参数_重置).clicked() {
+                            self.analysis = None;
+                            self.live = None;
+                            self.cur = 0;
+                            self.previewer = None;
+                        }
+                        match &self.video {
+                            Some(v) => {
+                                let name = std::path::Path::new(v)
+                                    .file_name()
+                                    .map(|s| s.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| v.clone());
+                                // 文件名**换行**显示（2026-10-17 用户反馈：名称过长
+                                // 会把面板撑大）——`wrap()` 让它按面板宽折行，
+                                // 一长条最多占几行，不再把横向尺寸顶出去。
+                                ui.add(
+                                    egui::Label::new(egui::RichText::new(name).weak()).wrap(),
+                                );
+                            }
+                            None => {
+                                ui.weak(T::参数_未打开视频);
+                            }
+                        }
+                    });
+                    self.selftest.mark("按钮 Button", "");
+
+                    // 进度条已移到底部状态栏（2026-10-17 用户要求：放信息栏中间、
+                    // 基本吃满剩余长度）—— 此面板不再重复显示。
+
+                    if let Some(a) = self.analysis.clone() {
+                        crate::theme::内部分隔线(ui);
+                        egui::Grid::new("stats").num_columns(2).striped(true).show(ui, |ui| {
+                            ui.label(T::统计_总帧数);
+                            ui.label(format!("{}", a.frames));
+                            ui.end_row();
+                            ui.label(T::统计_总时长);
+                            ui.label(T::统计_时长秒(a.duration()));
+                            ui.end_row();
+                            ui.label(T::统计_暂停段);
+                            ui.label(T::统计_段(a.segments.len()));
+                            ui.end_row();
+                            ui.label(T::统计_拟删除);
+                            ui.label(T::统计_帧与时长(a.deleted_frames(), a.seconds_saved()));
+                            ui.end_row();
+                            ui.label(T::统计_确定误删);
+                            ui.label(T::统计_帧(a.certain_misdelete()));
+                            ui.end_row();
+                            ui.label(T::统计_判据);
+                            ui.label(if a.used_hud { T::判据_全量 } else { T::判据_仅冻结 });
+                            ui.end_row();
+                            ui.label(T::统计_手动抢救);
+                            ui.label(T::统计_帧(a.kept_frames()));
+                            ui.end_row();
+                            ui.label(T::统计_分析耗时);
+                            ui.label(T::统计_耗时(a.elapsed_ms, a.frames));
+                            ui.end_row();
+                        });
+                        self.selftest.mark("网格 Grid", "统计表 + 段列表");
+                    }
+
+    }
 }
