@@ -48,7 +48,7 @@ fn 缓存() -> &'static RwLock<Option<表>> {
 
 /// `依赖/颜色.ini`
 fn 文件() -> std::path::PathBuf {
-    crate::engine::ffmpeg_setup::依赖目录().join("颜色.ini")
+    crate::paths::依赖目录().join("颜色.ini")
 }
 
 /// 没有时先写一份模板（带注释）—— 用户照着改就行。

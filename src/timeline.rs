@@ -699,7 +699,13 @@ pub fn show(
             let text = if 在条上(pos.y) {
                 crate::ui_text::时间轴_滚动条提示.to_owned()
             } else if 在音轨 {
-                crate::ui_text::悬停_音频行(f, sec, a.响度.get(f).copied())
+                crate::ui_text::悬停_音频行(
+            f,
+            sec,
+            a.响度.get(f).copied(),
+            crate::engine::decode::响度底dB,
+            crate::engine::decode::响度顶dB,
+        )
             } else if 在段条 {
                 match a.segments.iter().position(|s| f >= s.start && f < s.end) {
                     Some(i) => crate::ui_text::悬停_段条(

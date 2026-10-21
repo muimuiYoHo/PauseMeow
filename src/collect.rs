@@ -25,7 +25,7 @@ use std::path::PathBuf;
 
 /// `依赖/信息采集.ini`
 pub fn 读取采集配置路径() -> PathBuf {
-    crate::engine::ffmpeg_setup::依赖目录().join("信息采集.ini")
+    crate::paths::依赖目录().join("信息采集.ini")
 }
 
 /// 用户的选择。

@@ -92,7 +92,7 @@ const 图标PNG: &[u8] = include_bytes!("../assets/icon.png");
 /// 把图标写到 `依赖/图标/暂停喵.png`，返回路径。已有同尺寸就跳过写入。
 #[cfg(windows)]
 fn 确保通知图标已落盘() -> Result<String, String> {
-    let 图标目录 = crate::engine::ffmpeg_setup::依赖目录().join("图标");
+    let 图标目录 = crate::paths::依赖目录().join("图标");
     let 图标路径 = 图标目录.join("暂停喵.png");
     let 需要写入 = match std::fs::metadata(&图标路径) {
         Ok(元信息) => 元信息.len() != 图标PNG.len() as u64,

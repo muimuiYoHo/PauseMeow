@@ -10,7 +10,7 @@
 //! * CPU 型号（注册表 `ProcessorNameString`）+ 逻辑核心数
 //! * 物理内存（`GlobalMemoryStatusEx`）
 //! * 显卡名称（注册表 `DriverDesc`，取枚举到的第一块）
-//! * 系统 build（复用 [`crate::acrylic::系统build`]）
+//! * 系统 build（复用 [`crate::platform::系统build`]）
 //!
 //! 全部**只采一次**（`OnceLock` 缓存），之后 `采集设备信息()` 直接拿引用。
 
@@ -48,7 +48,7 @@ pub fn 采集设备信息() -> &'static 设备信息 {
         显存GB: 读取显存GB(),
         系统版本: 读取系统版本(),
         屏幕: 收集所有屏幕(),
-        系统build: crate::acrylic::系统build(),
+        系统build: crate::platform::系统build(),
     })
 }
 
@@ -130,7 +130,7 @@ pub fn 读取系统版本() -> String {
     let mut 名 = 读取注册表字符串(键, "ProductName");
     // ⚠️ Win11 的 `ProductName` 注册表里**仍然写着 "Windows 10"**（微软自己的遗留），
     // 按 build 号改回来。
-    if crate::acrylic::系统build() >= 22000 && 名.contains("Windows 10") {
+    if crate::platform::系统build() >= 22000 && 名.contains("Windows 10") {
         名 = 名.replace("Windows 10", "Windows 11");
     }
     let 版 = 读取注册表字符串(键, "DisplayVersion");

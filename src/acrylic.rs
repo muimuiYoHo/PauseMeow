@@ -87,7 +87,7 @@ pub fn 设亚克力(标题: &str, 深色: bool, 主窗口: bool, 强制: u8) -> 
     //   也用 Acrylic**（`主窗口` 参数只留给将来非 layered 的场景）。
     // Win10：没有 DWM backdrop，走老的 `SetWindowCompositionAttribute`（高斯）。
     // `强制`：0 = 按系统自动；1 = 强制 Win11 亚克力；2 = 强制 Win10 高斯
-    let 用高斯 = 强制 == 2 || (强制 == 0 && 系统build() < 22000);
+    let 用高斯 = 强制 == 2 || (强制 == 0 && crate::platform::系统build() < 22000);
     if 用高斯 {
         设高斯(hwnd, 深色)?;
         // 圆角/暗色 Win10 不认，直接返回
@@ -186,55 +186,6 @@ pub fn 取消亚克力(标题: &str) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn 取消亚克力(_标题: &str) -> Result<(), String> {
     Err("只有 Windows".into())
-}
-
-/// 系统 build 号（Win11 = 22000+）。读注册表 `CurrentBuildNumber`，缓一次。
-///
-/// 为什么不用 `GetVersionEx`：Win8.1 起没做兼容声明就返回 6.2（假的）；
-/// 注册表这个值最省事。
-#[cfg(windows)]
-pub fn 系统build() -> u32 {
-    use std::sync::OnceLock;
-    static 缓: OnceLock<u32> = OnceLock::new();
-    *缓.get_or_init(|| {
-        use windows::core::HSTRING;
-        use windows::Win32::System::Registry::*;
-        unsafe {
-            let mut h = HKEY::default();
-            if RegOpenKeyExW(
-                HKEY_LOCAL_MACHINE,
-                &HSTRING::from("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion"),
-                Some(0),
-                KEY_READ,
-                &mut h,
-            )
-            .is_err()
-            {
-                return 0;
-            }
-            let mut buf = [0u16; 64];
-            let mut 长 = (buf.len() * 2) as u32;
-            let mut 型 = REG_VALUE_TYPE::default();
-            let r = RegQueryValueExW(
-                h,
-                &HSTRING::from("CurrentBuildNumber"),
-                None,
-                Some(&mut 型),
-                Some(buf.as_mut_ptr() as *mut u8),
-                Some(&mut 长),
-            );
-            let _ = RegCloseKey(h);
-            if r.is_err() {
-                return 0;
-            }
-            let n = (长 as usize / 2).min(buf.len());
-            String::from_utf16_lossy(&buf[..n])
-                .trim_matches('\0')
-                .trim()
-                .parse()
-                .unwrap_or(0)
-        }
-    })
 }
 
 /// Win10 的「高斯模糊」：`SetWindowCompositionAttribute(ACCENT_ENABLE_BLURBEHIND)`。

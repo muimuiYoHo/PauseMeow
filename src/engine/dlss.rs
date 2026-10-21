@@ -107,7 +107,7 @@ pub fn 系统核心路径() -> Option<PathBuf> {
 
 /// 收纳目录里的引擎（部署目标位置）
 pub fn 本地引擎() -> PathBuf {
-    crate::engine::ffmpeg_setup::依赖目录().join(引擎名)
+    crate::paths::依赖目录().join(引擎名)
 }
 
 /// 引擎是否可用 —— **已就位** 或 **系统里有可复制的来源**。
@@ -124,7 +124,7 @@ pub fn 判断引擎是否可用() -> bool {
 /// * 缺失/损坏 → **按需从云端下载**（约 529KB，「CUDA DLSS」插件组件之一）；
 /// * 下载失败（离线等）→ Err（可解释消息，引导去「插件」窗口）。
 pub fn 确保工具() -> Result<PathBuf, String> {
-    let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(工具名);
+    let 目标 = crate::paths::依赖目录().join(工具名);
     if let Ok(m) = std::fs::metadata(&目标) {
         if m.len() == DLISR工具大小 {
             return Ok(目标);
@@ -146,9 +146,9 @@ pub fn 确保引擎() -> Result<bool, String> {
         return Ok(false);
     }
     let Some(源) = 系统引擎路径() else {
-        return Err(crate::ui_text::导出失败_引擎缺失.into());
+        return Err(crate::log_text::导出失败_引擎缺失.into());
     };
-    let 目录 = crate::engine::ffmpeg_setup::依赖目录();
+    let 目录 = crate::paths::依赖目录();
     std::fs::create_dir_all(&目录).map_err(|e| format!("创建收纳目录失败：{e}"))?;
     std::fs::copy(&源, 本地引擎()).map_err(|e| format!("复制引擎失败：{e}"))?;
     Ok(true)
@@ -182,7 +182,7 @@ pub const ZT工具源列表: &[&str] = &[
 
 /// 收纳目录里的帧生成引擎（部署目标位置）
 pub fn 本地帧生成引擎(名: &str) -> PathBuf {
-    crate::engine::ffmpeg_setup::依赖目录().join(名)
+    crate::paths::依赖目录().join(名)
 }
 
 /// 帧生成引擎（interp）是否可用（UI 引擎状态用）
@@ -199,7 +199,7 @@ pub fn 判断DLAA引擎是否可用() -> bool {
 
 /// 确保帧生成工具就位（内嵌字节释放到收纳目录；大小一致则跳过）。
 pub fn 确保帧生成工具() -> Result<PathBuf, String> {
-    let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(帧生成工具名);
+    let 目标 = crate::paths::依赖目录().join(帧生成工具名);
     if let Ok(m) = std::fs::metadata(&目标) {
         if m.len() == ZT工具大小 {
             return Ok(目标);
@@ -222,7 +222,7 @@ pub fn 下载工具(
     名: &str,
     报进度: crate::engine::ffmpeg_setup::进度回调,
 ) -> Result<PathBuf, String> {
-    let 目标 = crate::engine::ffmpeg_setup::依赖目录().join(名);
+    let 目标 = crate::paths::依赖目录().join(名);
     let (源列表, 大小, sha): (&[&str], u64, &str) = match 名 {
         帧生成工具名 => (ZT工具源列表, ZT工具大小, ZT工具_SHA256),
         工具名 => (DLISR源列表, DLISR工具大小, DLISR工具_SHA256),
@@ -466,7 +466,7 @@ pub fn 确保帧生成引擎(名: &str) -> Result<bool, String> {
         if let Ok(d) = std::env::var(变量) {
             let 源 = std::path::PathBuf::from(&d).join(名);
             if 源.is_file() {
-                let 目录 = crate::engine::ffmpeg_setup::依赖目录();
+                let 目录 = crate::paths::依赖目录();
                 std::fs::create_dir_all(&目录).map_err(|e| format!("创建收纳目录失败：{e}"))?;
                 std::fs::copy(&源, &目标).map_err(|e| format!("复制引擎失败：{e}"))?;
                 return Ok(true);
@@ -491,7 +491,7 @@ pub fn 确保帧生成引擎(名: &str) -> Result<bool, String> {
         尝(p, v);
     }
     if let Some((源, _)) = 最好 {
-        let 目录 = crate::engine::ffmpeg_setup::依赖目录();
+        let 目录 = crate::paths::依赖目录();
         std::fs::create_dir_all(&目录).map_err(|e| format!("创建收纳目录失败：{e}"))?;
         std::fs::copy(&源, &目标).map_err(|e| format!("复制引擎失败：{e}"))?;
         return Ok(true);
@@ -859,7 +859,7 @@ mod tests {
     fn 真插件下载_全通道抽查() {
         use crate::engine::ffmpeg_setup as F;
         let 校对 = |名: &str, 大小: u64, sha: &str| {
-            let p = F::依赖目录().join(名);
+            let p = crate::paths::依赖目录().join(名);
             assert_eq!(std::fs::metadata(&p).unwrap().len(), 大小, "{名} 大小不符");
             let mut h = F::Sha256::new();
             h.update(&std::fs::read(&p).unwrap());
@@ -886,7 +886,7 @@ mod tests {
 
         // 清场：测试落盘的 4 个文件删掉（分片缓存目录由核心自动清）
         for 名 in [工具名, 帧生成工具名, 帧生成引擎名, DLAA引擎名] {
-            let _ = std::fs::remove_file(F::依赖目录().join(名));
+            let _ = std::fs::remove_file(crate::paths::依赖目录().join(名));
         }
     }
 }

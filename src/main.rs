@@ -20,6 +20,9 @@ mod app;
 mod engine;
 mod log; // 日志系统（10-18）：统一出口 + 信息码 + 落盘
 mod log_codes; // 日志信息码表（唯一维护点）
+mod log_text;
+mod paths; // 程序目录（文件系统基础设施，2026-10-21 从 ffmpeg_setup 拆出）
+mod platform; // 操作系统/平台能力（系统 build 等） // 引擎的进度/日志/结果文案（2026-10-21 从 ui_text 拆出：业务层不再依赖界面文案）
 mod notify;
 mod palette; // 独立颜色管理（10-20）：依赖/颜色.ini + 热更新 // 系统通知（10-18）：同套信息码，只给"值得打断"的事件
 mod save; // 存档系统（10-19）：.MuiSave + 索引
@@ -113,7 +116,7 @@ fn 规范化路径(a: &str) -> String {
 
 fn main() -> eframe::Result<()> {
     // 日志目录注入（唯一入口；必须早于任何一条日志，panic 钩子也算）
-    let 日志目录路径 = engine::ffmpeg_setup::依赖目录().join("日志");
+    let 日志目录路径 = crate::paths::依赖目录().join("日志");
     log::初始化日志目录(日志目录路径.clone());
     安装崩溃钩子();
     let _ = 启动时刻.set(std::time::Instant::now());
@@ -1328,6 +1331,7 @@ fn run_export(
         实际编码器: "—".into(),
         直通: false,
         总帧: 0,
+        完成文案: String::new(),
     });
     println!("\n[导出结果]");
     println!("  成功    : {}", r.成功);
@@ -1335,10 +1339,11 @@ fn run_export(
     println!("  实际编码: {}", r.实际编码器);
     println!("  用时    : {:.1} 秒", r.用时秒);
     println!("  消息    : {}", r.消息);
-    // ★ 导出完成上报（与 GUI 同一条路）：指标 + 系统通知点（Info-Export-001）。
+    // ★ 导出完成：与 GUI 同一条「完成上报」文案（CLI 只写日志，不弹系统通知）。
     //    CLI 以前没有这一步（完成行只挂在 GUI 的 spawn 里）——顺手补上。
     if r.成功 {
-        engine::export::完成上报(&参, &r, 导始.elapsed().as_secs_f32());
+        let 完成文案 = engine::export::完成上报(&参, &r, 导始.elapsed().as_secs_f32());
+        码::记日志(码::导出完成, 完成文案);
     }
     // 引擎日志（关键帧判定 / 编码器回退 / 源无音频…）都进这里
     let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
@@ -1377,7 +1382,7 @@ fn run_ffcheck() -> eframe::Result<()> {
         Some(p) => {
             println!("\n最终采用：{p}");
             // 顺手验一下取帧链路真的通
-            let dir = F::exe旁();
+            let dir = crate::paths::exe旁();
             println!("程序目录：{}", dir.display());
             println!("目标路径：{}", F::目标路径().display());
         }

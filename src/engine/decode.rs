@@ -1326,7 +1326,7 @@ pub fn scan_small(
                 // 并行（混合档）时阶段文案由 `spawn_real` 统一写，两遍都不许动它 ——
                 // 否则两条线程会互相覆盖，进度条旁边那行字会来回闪。
                 if !g.并行中 {
-                    g.stage = crate::ui_text::阶段_帧差(n, total);
+                    g.stage = crate::log_text::阶段_帧差(n, total);
                 }
                 g.preview = Some(PreviewFrame {
                     w: PROC_W,
@@ -1686,7 +1686,7 @@ pub fn scan_合并(
                 g.tick += 1;
                 写进度(&mut g, n, total, 0.0, 1.0, 0);
                 if n % 30 == 0 {
-                    g.stage = crate::ui_text::阶段_合并分析(n, total);
+                    g.stage = crate::log_text::阶段_合并分析(n, total);
                     g.preview = Some(PreviewFrame {
                         w: PROC_W,
                         h: PROC_H,
@@ -1764,9 +1764,9 @@ pub fn scan_合并(
         g.帧哈希表 = 帧哈希;
     }
     if 表长 > 0 {
-        码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧哈希表(表长));
+        码::记日志(码::分析进度快照, crate::log_text::拼装日志_帧哈希表(表长));
     }
-    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_耗时分解("合并链", 读秒, 算秒, 读计数));
+    码::记日志(码::分析进度快照, crate::log_text::拼装日志_耗时分解("合并链", 读秒, 算秒, 读计数));
     out.diff = 差;
     out.掩码 = 掩码;
     out.hud = hud;
@@ -2564,7 +2564,7 @@ pub fn scan_hud(
             g.tick += 1;
             写进度(&mut g, n, total, 0.5, 0.99, 1);
             if n % 60 == 0 && !g.并行中 {
-                g.stage = crate::ui_text::阶段_HUD(n, total);
+                g.stage = crate::log_text::阶段_HUD(n, total);
             }
         }
     }
@@ -2674,7 +2674,7 @@ pub fn scan_hud_池(
                     g.tick += 1;
                     写进度(&mut g, i, total, 0.5, 0.99, 1);
                     if i % 60 == 0 && !g.并行中 {
-                        g.stage = crate::ui_text::阶段_HUD(i, total);
+                        g.stage = crate::log_text::阶段_HUD(i, total);
                     }
                 }
             }

@@ -36,7 +36,7 @@ const 版本: &str = "MuiSave 1";
 
 /// 存档目录：`喵干活的依赖/存档/`
 pub fn 存档目录() -> PathBuf {
-    crate::engine::ffmpeg_setup::依赖目录().join("存档")
+    crate::paths::依赖目录().join("存档")
 }
 
 /// 现在（unix 秒）—— 索引里的「最后操作」用它

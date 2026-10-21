@@ -539,8 +539,10 @@ pub struct 结果 {
     pub 用时秒: f32,
     pub 实际编码器: String,
     pub 直通: bool,
-    /// 成片帧数（保留区间总帧，吸附后口径）——性能指标用（见 `ui_text::指标行`）
+    /// 成片帧数（保留区间总帧，吸附后口径）——性能指标用（见 `log_text::指标行`）
     pub 总帧: usize,
+    /// 导出完成文案（含指标行；GUI 层用它发系统通知，CLI 层用它写日志）
+    pub 完成文案: String,
 }
 
 // ══════════════════════════ 区间 → 关键帧核对 ══════════════════════════
@@ -1119,7 +1121,7 @@ fn 快进锚定_带门槛(
     最少秒: f64,
 ) -> Option<(f64, usize)> {
     let 未果 = |原因: &str| {
-        码::记日志(码::快进锚定未果, crate::ui_text::拼装日志_v2锚定未果(路, 原因));
+        码::记日志(码::快进锚定未果, crate::log_text::拼装日志_v2锚定未果(路, 原因));
         None::<(f64, usize)>
     };
     if fps <= 0.0 || 表.len() < V2指纹帧数 * 2 {
@@ -1185,7 +1187,7 @@ fn 快进锚定_带门槛(
     if f0 == 0 {
         return None;
     }
-    码::记日志(码::快进锚定成功, crate::ui_text::拼装日志_v2锚定成功(路, t0, f0));
+    码::记日志(码::快进锚定成功, crate::log_text::拼装日志_v2锚定成功(路, t0, f0));
     Some((t0, f0))
 }
 
@@ -1529,7 +1531,7 @@ fn dlss_视频遍(
         )
     };
     let 核心 = crate::engine::dlss::系统核心路径()
-        .ok_or_else(|| crate::ui_text::导出失败_引擎缺失.to_owned())?;
+        .ok_or_else(|| crate::log_text::导出失败_引擎缺失.to_owned())?;
 
     // ── ④ 滤镜脚本：现有剪辑链 +（可选）插帧尾 ──
     let 脚本 = 目录.join(format!("{暂}.zfdlss.txt"));
@@ -1767,7 +1769,7 @@ fn dlss_视频遍(
                     if let Ok(n) = v.trim().parse::<usize>() {
                         计.store(n, std::sync::atomic::Ordering::Relaxed);
                         if let Ok(mut g) = 共享状态副本.lock() {
-                            g.stage = crate::ui_text::阶段_AI超分(n, 期望);
+                            g.stage = crate::log_text::阶段_AI超分(n, 期望);
                             g.progress = (n as f32 / 期望 as f32).min(1.0) * 0.95;
                         }
                     }
@@ -1870,7 +1872,7 @@ fn 音频复制流剪接(
     let mut 片段: Vec<PathBuf> = Vec::with_capacity(共);
     for (i, (s, e)) in 参.区间.iter().enumerate() {
         if let Ok(mut g) = 共享状态.lock() {
-            g.stage = crate::ui_text::阶段_导出剪音频(i + 1, 共);
+            g.stage = crate::log_text::阶段_导出剪音频(i + 1, 共);
         }
         let 时长 = (*e - *s) as f64 / 参.fps as f64;
         if 时长 <= 0.0 {
@@ -2052,11 +2054,11 @@ fn 剪切音频(
 ) -> Result<(PathBuf, bool), String> {
     match 音频复制流剪接(共享状态, ffmpeg, 参, 目录, 暂) {
         Ok(p) => {
-            码::记日志(码::音频链快照, crate::ui_text::日志_音频复制流);
+            码::记日志(码::音频链快照, crate::log_text::日志_音频复制流);
             Ok((p, true))
         }
         Err(e) => {
-            码::记日志(码::音频链降级, crate::ui_text::拼装日志_音频复制流回退(e));
+            码::记日志(码::音频链降级, crate::log_text::拼装日志_音频复制流回退(e));
             // 复制流会在半路留下残片，重编前先扫干净（同一个 `暂` 前缀）
             for i in 0..参.区间.len() {
                 let _ = std::fs::remove_file(目录.join(format!("{暂}.zca{i:04}.{音频中间容器}")));
@@ -2123,7 +2125,7 @@ fn 混流封装(
         return 运行命令(ffmpeg, &a, 共享状态, 1);
     };
     if let Ok(mut g) = 共享状态.lock() {
-        g.stage = crate::ui_text::阶段_导出混流.into();
+        g.stage = crate::log_text::阶段_导出混流.into();
     }
     let mut a: Vec<String> = vec![
         "-i".into(),
@@ -2191,15 +2193,15 @@ fn 导出完整音频(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: &选
         // 复制不挑编码器、只挑 muxer —— 直接用当前引擎试一把，失败再换/兜底。
         match 复制音轨(共享状态, ffmpeg, 参, &目标) {
             Ok(()) => {
-                码::记日志(码::音频链快照, crate::ui_text::拼装日志_完整音频复制(源编.as_deref().unwrap_or("?")));
+                码::记日志(码::音频链快照, crate::log_text::拼装日志_完整音频复制(源编.as_deref().unwrap_or("?")));
                 return Ok(目标);
             }
             Err(e) => {
-                码::记日志(码::音频链降级, crate::ui_text::拼装日志_完整音频复制回退(e));
+                码::记日志(码::音频链降级, crate::log_text::拼装日志_完整音频复制回退(e));
             }
         }
     } else if let Some(c) = &源编 {
-        码::记日志(码::音频链快照, crate::ui_text::拼装日志_完整音频转flac(c));
+        码::记日志(码::音频链快照, crate::log_text::拼装日志_完整音频转flac(c));
     }
 
     // FLAC 兜底（无损、PR 能用）
@@ -2221,7 +2223,7 @@ fn 复制音轨(
     目标: &Path,
 ) -> Result<(), String> {
     if let Ok(mut g) = 共享状态.lock() {
-        g.stage = crate::ui_text::阶段_导出完整音频.into();
+        g.stage = crate::log_text::阶段_导出完整音频.into();
     }
     运行命令(
         ffmpeg,
@@ -2248,7 +2250,7 @@ fn 转码音轨(
     目标: &Path,
 ) -> Result<(), String> {
     if let Ok(mut g) = 共享状态.lock() {
-        g.stage = crate::ui_text::阶段_导出完整音频.into();
+        g.stage = crate::log_text::阶段_导出完整音频.into();
     }
     let mut a: Vec<String> = vec![
         "-i".into(),
@@ -2281,11 +2283,11 @@ fn 收尾完整音频(
     }
     match 导出完整音频(共享状态, ffmpeg, 参) {
         Ok(p) => {
-            码::记日志(码::音频链快照, crate::ui_text::拼装日志_完整音频已导出(&p.to_string_lossy()));
+            码::记日志(码::音频链快照, crate::log_text::拼装日志_完整音频已导出(&p.to_string_lossy()));
             Some(p)
         }
         Err(e) => {
-            码::记日志(码::音频链降级, crate::ui_text::拼装日志_完整音频失败(e));
+            码::记日志(码::音频链降级, crate::log_text::拼装日志_完整音频失败(e));
             None
         }
     }
@@ -2306,7 +2308,7 @@ pub fn spawn(
             let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             g.running = true;
             g.progress = 0.0;
-            g.stage = crate::ui_text::阶段_导出准备.into();
+            g.stage = crate::log_text::阶段_导出准备.into();
         }
 
         let r = 实际运行导出(&共享状态, &ffmpeg, &参);
@@ -2317,35 +2319,41 @@ pub fn spawn(
             g.running = false;
             g.progress = if r.成功 { 1.0 } else { g.progress };
             g.stage = if r.成功 {
-                crate::ui_text::阶段_导出完成(用时).into()
+                crate::log_text::阶段_导出完成(用时).into()
             } else {
-                crate::ui_text::阶段_导出失败.to_owned()
+                crate::log_text::阶段_导出失败.to_owned()
             };
         }
+        let mut 完成文案 = String::new();
         if r.成功 {
-            完成上报(&参, &r, 用时);
+            完成文案 = 完成上报(&参, &r, 用时);
         } else {
             码::记日志(码::导出失败, &r.消息);
         }
         let _ = 回传.send(结果 {
             用时秒: 用时,
+            完成文案,
             ..r
         });
     });
 }
 
-/// 导出完成上报（两处共用：GUI 的 [`spawn`] 与 CLI 的 `--export`）：
-/// 地板缓存 + 指标行 + **★系统通知点**（`Info-Export-001`，同码同文案进日志与通知）。
-pub fn 完成上报(参: &选项, r: &结果, 用时: f32) {
+/// 导出完成「上报」：算好完成文案并返回（**不弹通知** —— 通知属展示层职责）。
+///
+/// 调用方：GUI 的 [`spawn`] 把文案塞进结果、由 app 轮询时发通知；
+/// CLI `--export` 直接把文案写进日志。
+pub fn 完成上报(参: &选项, r: &结果, 用时: f32) -> String {
     let 地板 = crate::engine::decode::读解码地板(&参.视频);
-    let 指标 = crate::ui_text::指标行(r.总帧, 用时, 参.fps, 地板);
+    let 指标 = crate::log_text::指标行(r.总帧, 用时, 参.fps, 地板);
     let 输出路径 = 参.输出.to_string_lossy();
-    let 导出完成文案 = if r.直通 {
+    if r.直通 {
         format!("导出完成（关键帧直通；{指标}）：{输出路径}")
     } else {
-        format!("导出完成（视觉无损重编码 · {}；{指标}）：{输出路径}", r.实际编码器)
-    };
-    crate::notify::发送系统通知(码::导出完成, 导出完成文案);
+        format!(
+            "导出完成（视觉无损重编码 · {}；{指标}）：{输出路径}",
+            r.实际编码器
+        )
+    }
 }
 
 /// 主流程。**pub** 是为了让 `main.rs --export` 这条无头通路能直接调用它
@@ -2362,17 +2370,18 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
         实际编码器: "—".into(),
         直通: false,
         总帧: 0,
+        完成文案: String::new(),
     };
 
     // ★ DLSS 档但系统没有超分引擎（未装 NVIDIA App、也未复制到收纳目录）——
     //   干净拒绝（下拉里会置灰，这里兜旧设置 / CLI 传进来的情况；
     //   绝不静默换成别的档跑，宁停勿错）。
     if !参.硬件().判断是否可用() {
-        return 失败(crate::ui_text::导出失败_引擎缺失.into());
+        return 失败(crate::log_text::导出失败_引擎缺失.into());
     }
 
     if 参.区间.is_empty() {
-        return 失败(crate::ui_text::导出失败_无保留区间.into());
+        return 失败(crate::log_text::导出失败_无保留区间.into());
     }
     // ★ 进度归零 —— 分析刚跑完时 `progress` 还是 1.0，导出前几个阶段
     //   （查关键帧、读源参数）又没有进度可报，于是进度条会**顶着 100% 干半天活**。
@@ -2408,14 +2417,14 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
     // 源参数探测（编码家族 → 编码器选型；码率 → 展示）：**只探一次**，所有块共用。
     // 探不到就 `None` —— 编码家族缺失时按 H.264 兜底（`编码器名` 已处理）。
     if let Ok(mut g) = 共享状态.lock() {
-        g.stage = crate::ui_text::阶段_导出读源参数.into();
+        g.stage = crate::log_text::阶段_导出读源参数.into();
     }
     let 源 = crate::engine::decode::probe_source_video(ffmpeg, &参.视频);
     if let Ok(mut g) = 共享状态.lock() {
         g.源编码 = 源.编码.clone();
         g.源码率_kbps = 源.码率_kbps;
     }
-    码::记日志(码::导出准备快照, crate::ui_text::拼装日志_源码参数(源.编码.as_deref(), 源.码率_kbps));
+    码::记日志(码::导出准备快照, crate::log_text::拼装日志_源码参数(源.编码.as_deref(), 源.码率_kbps));
 
     // 编码器能力实测：`ffmpeg -encoders` 里没有就沿着回退链往下走（不猜）。
     // 合成出来的名字只反映"用户想要什么"，机器上有没有得实测过才算数。
@@ -2449,7 +2458,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
         ),
     );
     if 实际名 != 期望名 {
-        码::记日志(码::编码器不可用, crate::ui_text::拼装日志_编码器不可用(期望名, 实际名));
+        码::记日志(码::编码器不可用, crate::log_text::拼装日志_编码器不可用(期望名, 实际名));
     }
     // 硬解留痕（「必须留痕」哲学）：CUDA 档只有在编码**实际**落在 NVENC 上时
     // 才会给 `-hwaccel cuda`；回退成软编时这行不出现（也就没吃白往返）。
@@ -2484,14 +2493,14 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
     };
     if let Some(g) = &直通用ffmpeg {
         if let Ok(mut gg) = 共享状态.lock() {
-            gg.stage = crate::ui_text::阶段_导出查关键帧.into();
+            gg.stage = crate::log_text::阶段_导出查关键帧.into();
         }
         键 = 关键帧时刻(g, &参.视频);
         let 原数 = 参.区间.len();
         let (吸好, 多留, 合并) = 吸附到关键帧(&参.区间, 参.fps, &键);
         有效区间 = 吸好;
         总帧 = 有效区间.iter().map(|(s, e)| e - s).sum();
-        码::记日志(码::导出准备快照, crate::ui_text::拼装日志_吸附结果(原数, 有效区间.len(), 多留, 合并));
+        码::记日志(码::导出准备快照, crate::log_text::拼装日志_吸附结果(原数, 有效区间.len(), 多留, 合并));
     } else if 走直通档 {
         码::记日志(码::直通无引擎, "");
     }
@@ -2525,7 +2534,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
                         let 地板 = crate::engine::decode::读解码地板(&参.视频);
                         let mp3 = 收尾完整音频(共享状态, ffmpeg, 参, 源有音频);
                         let mut 消息 =
-                            crate::ui_text::导出成功_直通(总帧, 用时, 参.fps, 地板);
+                            crate::log_text::导出成功_直通(总帧, 用时, 参.fps, 地板);
                         if let Some(p) = &mp3 {
                             消息.push_str(&format!("\n完整音频：{}", p.display()));
                         }
@@ -2536,10 +2545,11 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
                             实际编码器: 实际,
                             直通: true,
                             总帧,
+                            完成文案: String::new(),
                         }
                     }
                     Err(e) => {
-                        码::记日志(码::直通回退, crate::ui_text::拼装日志_直通失败回退(e));
+                        码::记日志(码::直通回退, crate::log_text::拼装日志_直通失败回退(e));
                     }
                 }
             } else {
@@ -2556,7 +2566,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
     //   显式化（x264 原本会直接报 not compiled、x265 会隐式转换，行为不一）。
     //   无损直通全链 `-c copy`，不经过这里、不受影响。
     if 源.位深 > 8 {
-        码::记日志(码::高位深降位, crate::ui_text::拼装日志_高位深降位(源.位深));
+        码::记日志(码::高位深降位, crate::log_text::拼装日志_高位深降位(源.位深));
     }
 
     let 暂 = 生成暂存名(&参.输出);
@@ -2624,7 +2634,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
     if 组数 == 1 {
         // 单路：与老路径等价（无 -threads、无并行进度槽）
         if let Ok(mut gg) = 共享状态.lock() {
-            gg.stage = crate::ui_text::阶段_导出编码块(1, 1);
+            gg.stage = crate::log_text::阶段_导出编码块(1, 1);
         }
         let 脚本 = 目录.join(format!("{暂}.zf00.txt"));
         let r = 导出一块(共享状态, ffmpeg, 参, &组们[0], &脚本, &无声, 实际名, None, 0, 源8bit, None);
@@ -2637,9 +2647,9 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
         let 每路线程 = (crate::engine::hw::默认线程() * 2 / 组数).max(2);
         if let Ok(mut gg) = 共享状态.lock() {
             gg.stage = if 并行 {
-                crate::ui_text::阶段_导出编码并行(组数)
+                crate::log_text::阶段_导出编码并行(组数)
             } else {
-                crate::ui_text::阶段_导出编码块(1, 组数)
+                crate::log_text::阶段_导出编码块(1, 组数)
             };
             if 并行 {
                 gg.并行进度 = [0.0; 4]; // 清槽（各路存“已完成帧数”，总进度=求和÷总帧）
@@ -2710,7 +2720,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
                             // 调试取证（2026-10-17）：失败时把滤镜脚本转存到收纳目录
                             if let Ok(内容) = std::fs::read_to_string(&脚本) {
                                 let _ = std::fs::write(
-                                    crate::engine::ffmpeg_setup::依赖目录()
+                                    crate::paths::依赖目录()
                                         .join(format!("debug-失败脚本-{i:02}.txt")),
                                     内容,
                                 );
@@ -2730,7 +2740,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
             // 非 CPU（nvenc）的多次切分：按老语义**串行**跑（并发会话限制）
             for (i, 组) in 组们.iter().enumerate() {
                 if let Ok(mut gg) = 共享状态.lock() {
-                    gg.stage = crate::ui_text::阶段_导出编码块(i + 1, 组数);
+                    gg.stage = crate::log_text::阶段_导出编码块(i + 1, 组数);
                 }
                 let 脚本 = 目录.join(format!("{暂}.zf{i:02}.txt"));
                 let 目标 = 目录.join(format!("{暂}.part{i:02}.mkv"));
@@ -2815,12 +2825,12 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
     }
 
     if !参.输出.exists() {
-        return 失败(crate::ui_text::导出失败_无产出.into());
+        return 失败(crate::log_text::导出失败_无产出.into());
     }
     let 用时 = t0.elapsed().as_secs_f32();
     let 地板 = crate::engine::decode::读解码地板(&参.视频);
     let mp3 = 收尾完整音频(共享状态, ffmpeg, 参, 源有音频);
-    let mut 消息 = crate::ui_text::导出成功_重编码(总帧, 实际名, 用时, 参.fps, 地板);
+    let mut 消息 = crate::log_text::导出成功_重编码(总帧, 实际名, 用时, 参.fps, 地板);
     if let Some(p) = &mp3 {
         消息.push_str(&format!("\n完整音频：{}", p.display()));
     }
@@ -2831,6 +2841,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
         实际编码器: 实际名.to_owned(),
         直通: false,
         总帧,
+        完成文案: String::new(),
     }
 }
 
@@ -3091,7 +3102,7 @@ fn 直通导出(
     let mut 片段: Vec<PathBuf> = Vec::new();
     for (i, (s, e)) in 参.区间.iter().enumerate() {
         if let Ok(mut g) = 共享状态.lock() {
-            g.stage = crate::ui_text::阶段_导出抽片段(i + 1, 参.区间.len());
+            g.stage = crate::log_text::阶段_导出抽片段(i + 1, 参.区间.len());
             g.progress = i as f32 / 参.区间.len() as f32 * 0.5;
         }
         let p = 目录.join(format!("{}.zcp{:04}.mkv", 暂, i));
@@ -3412,7 +3423,7 @@ mod tests {
     /// 环境感知：文件不存在就跳过（不污染陌生环境）。
     #[test]
     fn 导出滤镜能力_本机引擎标定() {
-        let mui = crate::engine::ffmpeg_setup::依赖目录().join("ffmpeg_mui.exe");
+        let mui = crate::paths::依赖目录().join("ffmpeg_mui.exe");
         if mui.is_file() {
             assert!(
                 !有导出滤镜能力(&mui.to_string_lossy()),
@@ -3421,7 +3432,7 @@ mod tests {
         }
         for p in [
             std::path::PathBuf::from(r"D://work//MeowZanting//cat-ffmpeg//ffmpeg.exe"),
-            crate::engine::ffmpeg_setup::依赖目录().join("ffmpeg.exe"),
+            crate::paths::依赖目录().join("ffmpeg.exe"),
         ] {
             if p.is_file() {
                 assert!(

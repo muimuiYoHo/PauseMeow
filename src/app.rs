@@ -621,6 +621,8 @@ pub struct App {
     上次子窗: Vec<&'static str>,
     /// 上次各下载任务的进度档（0..=10，每 10% 一条）
     上次下载档: std::collections::HashMap<String, u8>,
+    /// 这次结果来自真分析（分析完成要发系统通知；打开存档置 false）
+    待通知分析完成: bool,
 }
 
 /// 时间码（PR 风）：`HH:MM:SS:FF`。
@@ -929,6 +931,7 @@ impl App {
             已记关闭请求: false,
             上次子窗: Vec::new(),
             上次下载档: std::collections::HashMap::new(),
+            待通知分析完成: false,
         };
         // ── 恢复持久化的性能设置（2026-10-15）──
         // 顺序在最后：清缓存/迁移旧位文件等启动动作都在各字段就绪之后。
@@ -1332,7 +1335,7 @@ impl App {
         码::记日志(码::启动参数快照, T::拼装日志_ffmpeg路径(&ff));
         match engine::hud::Detector::load() {
             Ok(d) => 码::记日志(码::启动参数快照, T::拼装日志_模板清单(&d.describe_templates())),
-            Err(e) => 码::记日志(码::模板加载失败, format!("{}: {e}", T::日志_模板加载失败)),
+            Err(e) => 码::记日志(码::模板加载失败, format!("{}: {e}", crate::log_text::日志_模板加载失败)),
         }
         // ⚠️ 这个 30 只是**占位值**（探测失败时的兜底）——引擎会用 `ffmpeg -i`
         //    探到的**真帧率**覆盖它（2026-10-17「非 30fps 素材分析只有 1k」的
@@ -1406,8 +1409,8 @@ impl App {
                 .collect();
         }
         if 区间.is_empty() {
-            码::记日志(码::导出失败, format!("{}", T::导出失败_无保留区间));
-            码::记日志(码::导出失败, T::导出失败_无保留区间);
+            码::记日志(码::导出失败, format!("{}", crate::log_text::导出失败_无保留区间));
+            码::记日志(码::导出失败, crate::log_text::导出失败_无保留区间);
             return;
         }
 
@@ -1450,7 +1453,7 @@ impl App {
         {
             let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             g.progress = 0.0;
-            g.stage = T::阶段_导出准备.into();
+            g.stage = crate::log_text::阶段_导出准备.into();
         }
         engine::export::spawn(共享状态, 参, ff, tx);
         self.selftest.mark("导出（trim+concat）", "已启动后台导出");
@@ -1477,6 +1480,10 @@ impl App {
                 T::导出结果_标题(false)
             };
             self.export_ok = r.成功;
+            // 导出完成的系统通知属展示层（引擎只产完成文案）
+            if r.成功 {
+                crate::notify::发送系统通知(码::导出完成, r.完成文案.clone());
+            }
             self.export_report = Some(format!(
                 "{}\n\n{}\n\n编码器：{}\n用时：{:.1} 秒",
                 标,
@@ -1538,7 +1545,7 @@ impl App {
                 Ok((源, 路径)) => {
                     let 摘要 = engine::ffmpeg_setup::核查缓存(&路径.to_string_lossy())
                         .map(|a| a.摘要())
-                        .unwrap_or_else(|| T::核查_齐备.to_string());
+                        .unwrap_or_else(|| crate::engine::ffmpeg_setup::核查_齐备.to_string());
                     let _ = tx2.send(T::下载消息::完成(源, 摘要));
                 }
                 Err(e) => {
@@ -1858,7 +1865,7 @@ impl App {
             dlisr: dlss::本地引擎().is_file(),
             核心: dlss::系统核心路径().is_some(),
             工具zt: dlss::本地帧生成引擎(dlss::帧生成工具名).is_file(),
-            工具超分: engine::ffmpeg_setup::依赖目录()
+            工具超分: crate::paths::依赖目录()
                 .join(dlss::工具名)
                 .is_file(),
         };
@@ -2218,6 +2225,21 @@ impl App {
             }
             if 取了 {
                 码::记日志(码::分析结果已回传, "");
+                if self.待通知分析完成 {
+                    self.待通知分析完成 = false;
+                    if let Some(r) = &self.analysis {
+                        let 指标 = crate::log_text::指标行(
+                            r.frames,
+                            (r.elapsed_ms / 1000.0) as f32,
+                            r.fps,
+                            engine::decode::读解码地板(&r.source),
+                        );
+                        crate::notify::发送系统通知(
+                            码::分析完成,
+                            format!("{} 帧 / {:.0} ms · {指标}", r.frames, r.elapsed_ms),
+                        );
+                    }
+                }
                 // 分析完成即存盘（用户定）；刚打开存档的那一次跳过
                 self.分析后存盘();
             }

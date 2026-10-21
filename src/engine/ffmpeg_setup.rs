@@ -40,7 +40,7 @@
 //! 解压**完全流式**：zip 的每个条目边读边写，不落任何临时文件，
 //! 内存里只留 256 KB 缓冲区。既不会碰 `%TEMP%`，也不会碰 `%LOCALAPPDATA%`。
 
-#![allow(non_snake_case)]
+#![allow(non_snake_case, non_upper_case_globals)]
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -48,7 +48,8 @@ use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use crate::ui_text as T;
+use crate::paths::{依赖目录, exe旁};
+
 
 pub struct 源 {
     pub 说明: &'static str,
@@ -175,23 +176,23 @@ impl 能力 {
     pub fn 缺什么(&self) -> String {
         let mut v = Vec::new();
         if !self.有滤镜 {
-            v.push(T::核查_缺滤镜);
+            v.push(核查_缺滤镜);
         }
         if !self.有灰度 {
-            v.push(T::核查_缺灰度);
+            v.push(核查_缺灰度);
         }
         if !self.有h264 {
-            v.push(T::核查_缺h264);
+            v.push(核查_缺h264);
         }
         if v.is_empty() {
-            T::核查_齐备.to_string()
+            核查_齐备.to_string()
         } else {
             v.join("、")
         }
     }
 
     pub fn 摘要(&self) -> String {
-        T::核查_摘要(
+        核查_摘要(
             &self.版本行,
             self.判断是否可用(),
             self.有滤镜,
@@ -386,24 +387,6 @@ pub fn 清理缓存() {
 }
 
 // ══════════════════════════ 路径查找 ══════════════════════════
-
-/// exe 所在目录（拿不到时退化为当前目录）
-pub fn exe旁() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
-}
-
-/// 收纳目录名（exe 旁）—— 下载物 / 设置 / 缓存统一收进这里，exe 旁保持干净
-pub const 依赖目录名: &str = "喵干活的依赖";
-
-/// 收纳目录（`exe 旁/喵干活的依赖`）—— 所有"干活的家伙"的家。
-///
-/// 用户视角：exe 旁边只有一个文件夹，装什么都在里面，桌面上不散落。
-pub fn 依赖目录() -> PathBuf {
-    exe旁().join(依赖目录名)
-}
 
 /// 按优先级给出**候选**路径（不含能力核查）。
 ///
@@ -648,7 +631,7 @@ fn 读取键值(键名: &str) -> String {
 /// 不该因为存不下来就让用户没法用 ffmpeg。
 pub fn 记住路径(路径: &str) -> Result<(), String> {
     let 值 = 路径.trim().replace('"', "");
-    写配置键们(&[(键, 值)]).map_err(|e| T::下载_写失败(e))
+    写配置键们(&[(键, 值)]).map_err(|e| 下载_写失败(e))
 }
 
 /// 逐个候选做能力核查，返回**第一个通过的**。
@@ -819,7 +802,7 @@ pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
             Err(e) => 错误集.push(format!("{源} → {e}")),
         }
     }
-    Err(T::下载_全部失败(错误集.join("；")))
+    Err(下载_全部失败(错误集.join("；")))
 }
 
 /// mui 单文件兜底（单源版）：先按「.gz 自身」下载 + 强校验（复用 [`直链下载`] 的 Range 续传），
@@ -880,13 +863,13 @@ pub fn 直链下载文件(
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(180))
-        .user_agent(T::下载_UA)
+        .user_agent(下载_UA)
         .build();
     let mut req = agent.get(源);
     if 已有 > 0 {
         req = req.set("Range", &format!("bytes={已有}-"));
     }
-    let resp = req.call().map_err(|e| T::下载_请求失败(e.to_string()))?;
+    let resp = req.call().map_err(|e| 下载_请求失败(e.to_string()))?;
     let 状态 = resp.status();
     let 续传 = 状态 == 206 && 已有 > 0;
     if 状态 != 200 && 状态 != 206 {
@@ -1031,7 +1014,7 @@ pub fn 下载文件(目标: &Path, 报进度: 进度回调) -> Result<(String, P
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
     let 目录 = 目标.parent().unwrap_or(Path::new(".")).to_path_buf();
     if !目录.exists() {
-        std::fs::create_dir_all(&目录).map_err(|e| T::下载_建目录失败(e.to_string()))?;
+        std::fs::create_dir_all(&目录).map_err(|e| 下载_建目录失败(e.to_string()))?;
     }
 
     let mut 错误集: Vec<String> = Vec::new();
@@ -1052,7 +1035,7 @@ pub fn 下载文件(目标: &Path, 报进度: 进度回调) -> Result<(String, P
                 }
                 std::fs::rename(&临时, 目标).map_err(|e| {
                     let _ = std::fs::remove_file(&临时);
-                    T::下载_改名失败(e.to_string())
+                    下载_改名失败(e.to_string())
                 })?;
                 清理缓存();
                 return Ok((s.说明.to_string(), 目标.to_path_buf()));
@@ -1064,7 +1047,7 @@ pub fn 下载文件(目标: &Path, 报进度: 进度回调) -> Result<(String, P
         }
     }
     清理残留();
-    Err(T::下载_全部失败(错误集.join("；")))
+    Err(下载_全部失败(错误集.join("；")))
 }
 
 // ── 分片并行下载核心（原版 / mui 共用；带片级断点续传）─────────────
@@ -1352,7 +1335,7 @@ fn 拉取分片(
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(120))
-        .user_agent(T::下载_UA)
+        .user_agent(下载_UA)
         .build();
     let resp = agent.get(url).call().map_err(|e| format!("请求失败：{e}"))?;
     let cl = resp
@@ -1399,13 +1382,13 @@ fn 试一个源(s: &源, 临时: &Path, 报进度: 进度回调) -> Result<(), S
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(15))
         .timeout_read(Duration::from_secs(180))
-        .user_agent(T::下载_UA)
+        .user_agent(下载_UA)
         .build();
 
     let resp = agent
         .get(s.url)
         .call()
-        .map_err(|e| T::下载_请求失败(e.to_string()))?;
+        .map_err(|e| 下载_请求失败(e.to_string()))?;
 
     let 总长 = resp
         .header("Content-Length")
@@ -1422,9 +1405,9 @@ fn 试一个源(s: &源, 临时: &Path, 报进度: 进度回调) -> Result<(), S
     //    开始解析 local file header 的，少了这 4 字节就一定报
     //    "Invalid local file header"（实测复现过）。
     let mut 头 = [0u8; 4];
-    let n = 读满缓冲(&mut rdr, &mut 头).map_err(|e| T::下载_读流失败(e.to_string()))?;
+    let n = 读满缓冲(&mut rdr, &mut 头).map_err(|e| 下载_读流失败(e.to_string()))?;
     if n < 4 {
-        return Err(T::下载_流太短.into());
+        return Err(下载_流太短.into());
     }
     let 是zip = 头[0] == b'P' && 头[1] == b'K';
     // 用 chain 把"头 + 剩下的流"重新接成一条完整的流
@@ -1434,35 +1417,35 @@ fn 试一个源(s: &源, 临时: &Path, 报进度: 进度回调) -> Result<(), S
         解压zip(&mut 全流, 临时, 总长, 报进度)?
     } else {
         let mut f =
-            std::fs::File::create(临时).map_err(|e| T::下载_建文件失败(e.to_string()))?;
+            std::fs::File::create(临时).map_err(|e| 下载_建文件失败(e.to_string()))?;
         let mut hasher = Sha256::new();
         let mut 已 = 0u64;
         let mut buf = vec![0u8; 262144];
         loop {
-            let k = 全流.read(&mut buf).map_err(|e| T::下载_读流失败(e.to_string()))?;
+            let k = 全流.read(&mut buf).map_err(|e| 下载_读流失败(e.to_string()))?;
             if k == 0 {
                 break;
             }
-            f.write_all(&buf[..k]).map_err(|e| T::下载_写失败(e.to_string()))?;
+            f.write_all(&buf[..k]).map_err(|e| 下载_写失败(e.to_string()))?;
             hasher.update(&buf[..k]);
             已 += k as u64;
             报进度(已, 总长);
         }
-        f.flush().map_err(|e| T::下载_写失败(e.to_string()))?;
+        f.flush().map_err(|e| 下载_写失败(e.to_string()))?;
         (已, hasher.finish())
     };
 
     // 尺寸下限：定制 build 也有 ~8 MB，小得离谱的一定不是 ffmpeg
     if 实际大小 < 1_048_576 {
-        return Err(T::下载_太小(实际大小));
+        return Err(下载_太小(实际大小));
     }
     if !s.sha256.is_empty() {
         let got = 十六进制(&摘要);
         if !got.eq_ignore_ascii_case(s.sha256) {
-            return Err(T::下载_校验失败(&got, s.sha256));
+            return Err(下载_校验失败(&got, s.sha256));
         }
     } else if !ALLOW_UNVERIFIED {
-        return Err(T::下载_未提供校验值.into());
+        return Err(下载_未提供校验值.into());
     }
     Ok(())
 }
@@ -1474,7 +1457,7 @@ fn 解压zip(
     总长: u64,
     报进度: 进度回调,
 ) -> Result<(u64, [u8; 32]), String> {
-    let mut f = std::fs::File::create(目标).map_err(|e| T::下载_建文件失败(e.to_string()))?;
+    let mut f = std::fs::File::create(目标).map_err(|e| 下载_建文件失败(e.to_string()))?;
     let mut hasher = Sha256::new();
     let mut 找到 = false;
     let mut 已 = 0u64;
@@ -1497,10 +1480,10 @@ fn 解压zip(
         true // 抽到就停
     })?;
 
-    f.flush().map_err(|e| T::下载_写失败(e.to_string()))?;
+    f.flush().map_err(|e| 下载_写失败(e.to_string()))?;
     let 大小 = f.metadata().map(|m| m.len()).unwrap_or(0);
     if !找到 || 大小 < 1_048_576 {
-        return Err(T::下载_压缩包里没有ffmpeg.into());
+        return Err(下载_压缩包里没有ffmpeg.into());
     }
     Ok((大小, hasher.finish()))
 }
@@ -1551,7 +1534,7 @@ where
         let 条目 = match zip::read::read_zipfile_from_stream(&mut 读入) {
             Ok(Some(e)) => e,
             Ok(None) => return Ok(()),
-            Err(e) => return Err(T::下载_解压失败(e.to_string())),
+            Err(e) => return Err(下载_解压失败(e.to_string())),
         };
         let 是目标 = 条目.name().to_lowercase().ends_with("ffmpeg.exe");
         if 是目标 {
@@ -1946,4 +1929,81 @@ mod tests {
         assert_eq!(键, "ffmpeg_path");
         assert!(!配置名.is_empty());
     }
+}
+
+// ── ffmpeg 下载/核查文案（原在 ui_text；属本服务自己的用户可见消息）──
+/// 截断过长串（版本行/SHA 摘要展示用）
+fn 短(s: &str) -> &str {
+    if s.len() > 12 {
+        &s[..12]
+    } else {
+        s
+    }
+}
+
+pub const 核查_缺滤镜: &str = "缺少滤镜 crop/scale/format";
+
+pub const 核查_缺灰度: &str = "缺少像素格式 gray";
+
+pub const 核查_缺h264: &str = "缺少 h264 解码器";
+
+pub const 核查_齐备: &str = "兵装齐备";
+
+pub fn 核查_摘要(版本行: &str, 可用: bool, 滤镜: bool, 灰度: bool, h264: bool) -> String {
+    format!(
+        "{} ｜ {} ｜ 滤镜{} 灰度{} h264{}",
+        版本行,
+        if 可用 { "可用" } else { "不可用" },
+        if 滤镜 { "✓" } else { "✗" },
+        if 灰度 { "✓" } else { "✗" },
+        if h264 { "✓" } else { "✗" },
+    )
+}
+
+pub const 下载_UA: &str = "zanting-miao/0.1 (ffmpeg bootstrap)";
+
+pub const 下载_流太短: &str = "响应过短，不是可识别的文件";
+
+pub const 下载_未提供校验值: &str = "该源未提供 SHA256，拒绝使用";
+
+pub const 下载_压缩包里没有ffmpeg: &str = "压缩包里没有 ffmpeg.exe";
+
+pub fn 下载_建目录失败(e: String) -> String {
+    format!("建目录失败：{e}")
+}
+
+pub fn 下载_建文件失败(e: String) -> String {
+    format!("建文件失败：{e}")
+}
+
+pub fn 下载_写失败(e: String) -> String {
+    format!("写文件失败：{e}")
+}
+
+pub fn 下载_改名失败(e: String) -> String {
+    format!("改名失败：{e}")
+}
+
+pub fn 下载_请求失败(e: String) -> String {
+    format!("请求失败：{e}")
+}
+
+pub fn 下载_读流失败(e: String) -> String {
+    format!("读取失败：{e}")
+}
+
+pub fn 下载_解压失败(e: String) -> String {
+    format!("解压失败：{e}")
+}
+
+pub fn 下载_太小(字节: u64) -> String {
+    format!("文件只有 {} 字节，太小，不是 ffmpeg", 字节)
+}
+
+pub fn 下载_校验失败(实际: &str, 期望: &str) -> String {
+    format!("SHA256 不匹配（期望 {}…，实际 {}…）", 短(期望), 短(实际))
+}
+
+pub fn 下载_全部失败(明细: String) -> String {
+    format!("所有下载源都失败：{明细}")
 }

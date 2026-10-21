@@ -48,27 +48,27 @@ impl HudState {
     pub fn has_speed(&self, t: f32) -> bool {
         self.spd1.max(self.spd2) >= t
     }
-    pub fn speed_name(&self, t: f32) -> &'static str {
-        use crate::ui_text as T;
+    /// 倍速名：识别到 1×/2× 才返回 `Some`；「没识别到倍速」用 `None` 表达
+    /// （界面/日志自己决定怎么显示，域层不再返回"无"这种展示文案）。
+    pub fn speed_name(&self, t: f32) -> Option<&'static str> {
         if self.spd1 >= t && self.spd1 >= self.spd2 {
-            T::HUD_倍速1
+            Some(HUD_倍速1)
         } else if self.spd2 >= t {
-            T::HUD_倍速2
+            Some(HUD_倍速2)
         } else {
-            T::HUD_倍速无
+            None
         }
     }
     /// 一句话状态描述（给 UI / 悬停提示用）
     pub fn describe(&self, t: f32) -> &'static str {
-        use crate::ui_text as T;
-        if self.paused(t) && self.has_speed(t) {
-            T::HUD_暂停未操作
+                if self.paused(t) && self.has_speed(t) {
+            HUD_暂停未操作
         } else if self.paused(t) {
-            T::HUD_暂停操作中
+            HUD_暂停操作中
         } else if self.running(t) {
-            T::HUD_运行中
+            HUD_运行中
         } else {
-            T::HUD_非战斗
+            HUD_非战斗
         }
     }
 }
@@ -178,10 +178,10 @@ impl Detector {
             .iter()
             .map(|p| {
                 let n = match p.slot {
-                    Slot::BtnPause => crate::ui_text::模板名_暂停,
-                    Slot::BtnRun => crate::ui_text::模板名_继续,
-                    Slot::Spd1 => crate::ui_text::模板名_1倍,
-                    Slot::Spd2 => crate::ui_text::模板名_2倍,
+                    Slot::BtnPause => 模板名_暂停,
+                    Slot::BtnRun => 模板名_继续,
+                    Slot::Spd1 => 模板名_1倍,
+                    Slot::Spd2 => 模板名_2倍,
                 };
                 format!("{} {}×{}@({},{})", n, p.tpl.w, p.tpl.h, p.ax, p.ay)
             })
@@ -838,3 +838,26 @@ mod simd_tests {
         eprintln!("8 线程并行单次等效: {并行:.3} ms（加速比 {:.1}×）", 单次 / 并行);
     }
 }
+
+// ── HUD 文案/模板名（原在 ui_text；域内常量，2026-10-21 架构整理移入域模块）──
+pub const HUD_暂停未操作: &str = "暂停（冻结）";
+
+pub const HUD_暂停操作中: &str = "暂停（操作中）";
+
+pub const HUD_运行中: &str = "运行中";
+
+/// 既不是暂停界面、也不是运行图标 —— 就是普通画面/其它界面
+/// （2026-10-17 从「非战斗ui」改名：旧名混排大小写、读着奇怪，用户点名）
+pub const HUD_非战斗: &str = "非暂停界面";
+
+pub const HUD_倍速1: &str = "1×";
+
+pub const HUD_倍速2: &str = "2×";
+
+pub const 模板名_暂停: &str = "暂停▶";
+
+pub const 模板名_继续: &str = "继续‖";
+
+pub const 模板名_1倍: &str = "1×";
+
+pub const 模板名_2倍: &str = "2×";
