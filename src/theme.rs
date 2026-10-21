@@ -1416,6 +1416,18 @@ pub fn 应用(ctx: &egui::Context, 深色: bool) {
         //    做到「悬停即见」。
         style.interaction.tooltip_delay = 0.0;
         style.interaction.show_tooltips_only_when_still = false;
+
+        // ── **控件外观统一**（2026-10-21 用户要求）──
+        // 按钮 / 输入框 / 下拉 / 滑块……全部走同一套：圆角 4、内边距 9×4、交互高 26。
+        // 以前各控件用的是 egui 默认值，圆角/密度不一致，看起来"东一块西一块"。
+        let 圆角 = egui::CornerRadius::same(4);
+        style.visuals.widgets.noninteractive.corner_radius = 圆角;
+        style.visuals.widgets.inactive.corner_radius = 圆角;
+        style.visuals.widgets.hovered.corner_radius = 圆角;
+        style.visuals.widgets.active.corner_radius = 圆角;
+        style.visuals.widgets.open.corner_radius = 圆角;
+        style.spacing.button_padding = egui::vec2(9.0, 4.0);
+        style.spacing.interact_size.y = 26.0;
     });
 }
 
