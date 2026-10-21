@@ -685,7 +685,9 @@ fn 绘制底部栏(ui: &mut egui::Ui, 提示: &str, 预留: f32, 按钮: impl Fn
     });
 }
 
-/// 采集窗里的「详情框」：浅底 + 细边，放服务端回复 / 失败原因这类等宽文本。
+/// ⚠️ 目前**没有调用点**（2026-10-21 用户要求"不给用户看后端返回了什么"）——
+/// 留着备查：以后要展示技术细节（比如日志面板）可以直接用。
+#[allow(dead_code)]
 fn 绘制详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
     let 底 = if 深 {
         egui::Color32::from_white_alpha(8)
@@ -4437,7 +4439,8 @@ impl App {
                     .with_min_inner_size([560.0, 200.0])
                     .with_resizable(true)
                     .with_minimize_button(true)
-                    .with_transparent(false);
+                    // 透明窗口 + 遮罩 178 → DWM 的 Acrylic 透上来
+                    .with_transparent(true);
                 ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
                         ui.ctx().data_mut(|d| d.insert_temp(关id, true));
@@ -4591,9 +4594,10 @@ impl App {
                                 }
                                 // ── 成功 ──
                                 2 => {
+                                    // 用户不关心服务端回了什么（技术细节只进日志）
                                     ui.heading("上传好了，谢谢喵");
-                                    ui.add_space(12.0);
-                                    绘制详情框(ui, ui.visuals().dark_mode, &g.结果);
+                                    ui.add_space(14.0);
+                                    ui.label("我们收到你的设备信息了，谢谢喵");
                                     ui.add_space(22.0);
                                     绘制底部栏(ui, "这条已经存进数据库了", 112.0, |ui| {
                                         if 绘制主按钮(ui, "完成") {
@@ -4608,9 +4612,10 @@ impl App {
                                 }
                                 // ── 失败 ──
                                 _ => {
+                                    // 技术原因只进日志（Warn-Core-002），界面只说人话
                                     ui.heading("没传上去");
-                                    ui.add_space(12.0);
-                                    绘制详情框(ui, ui.visuals().dark_mode, &g.结果);
+                                    ui.add_space(14.0);
+                                    ui.label("大概是网络不太顺，改天再试也行");
                                     ui.add_space(10.0);
                                     ui.weak(
                                         "不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。",
