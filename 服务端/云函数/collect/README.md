@@ -1,5 +1,8 @@
 # collect · 信息采集上报
 
+> 本目录随客户端一起开源。密钥策略见 [`服务端/README.md`](../../README.md)：
+> API Key 只放云函数环境变量 `MUI_API_KEY`，`cloudbaserc.json` / `.tcbkey` 不入库。
+
 客户端「同意并上传」后，把**喵加密**的内容 POST 到这里；云函数解密，然后
 **写进云开发的 PostgreSQL（走 HTTP 网关 / PostgREST）**。
 
@@ -9,7 +12,7 @@
 
 一条都不会丢：入库失败退云存储，再失败退云函数日志。
 
-## 环境（已配好，供对照）
+## 本项目使用的环境（供对照；开源复现请换成你自己的环境）
 
 | 项 | 值 |
 |---|---|
@@ -77,7 +80,7 @@ HTTP 路由（`/collect`）**只能在控制台加**：
 
 `tcb routes add` 对系统域名会报 `system internal domain`，加不了。
 
-## 喵解密（服务端实现，和 `src/collect.rs` 一一对应）
+## 喵解密（服务端实现，和 `src/collect/codec.rs` 一一对应）
 
 ```
 四进制解码（喵=0 M=1 u=2 i=3，4 字符 = 1 字节，高位在前）
@@ -104,7 +107,7 @@ curl "https://mui-d7gax0z2m2cc26e1a.api.tcloudbasegateway.com/v1/rdb/rest/collec
 ## 本地自测
 
 ```bash
-cd 云函数/collect
+cd 服务端/云函数/collect
 node -e "const m=require('./index.js'); console.log(m.喵解密('喵M喵uMu喵MuMiuu'))"
 ```
 

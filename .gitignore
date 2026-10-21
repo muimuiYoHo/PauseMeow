@@ -19,6 +19,11 @@ rust_bench.csv
 # 信息采集测试产物
 collect_cipher.txt
 _posted.txt
+# 服务端依赖与本地配置（含 key，绝不入库）
+node_modules/
+服务端/**/cloudbaserc.json
+服务端/**/.env
+
 # 云开发部署配置（含服务端 API Key）
 cloudbaserc.json
 .tcbkey
