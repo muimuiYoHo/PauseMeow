@@ -1608,50 +1608,6 @@ mod 开关置灰测试 {
         );
     }
 }
-
-/// 应用内子窗口的统一外观（2026-10-20 用户：「所有子窗口换新外观」）。
-///
-/// 和「新建项目」那个原生窗口一个调子：深底 `#1A1A1A` / 浅底 `#F7F7F7`、
-/// 1px 描边、圆角 8、轻阴影。标题栏画在 frame 里，所以也会跟着这个底色。
-pub fn 子窗口框(深色: bool) -> egui::Frame {
-    // 底色**半透明**（2026-10-20 用户：试试浅色下不要背景、看可读性）——
-    // 留着 86% 不透明：能透出一点下面的内容，文字仍然读得清。
-    // `ZT_SUB_CLEAR=1` 可以彻底去掉背景（纯实验口）。
-    let 全透 = std::env::var("ZT_SUB_CLEAR").is_ok();
-    let (底, 边, 影) = if 深色 {
-        (
-            if 全透 {
-                Color32::TRANSPARENT
-            } else {
-                Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 220)
-            },
-            Color32::from_rgb(0x32, 0x32, 0x32),
-            Color32::from_black_alpha(90),
-        )
-    } else {
-        (
-            if 全透 {
-                Color32::TRANSPARENT
-            } else {
-                Color32::from_rgba_unmultiplied(0xF7, 0xF7, 0xF7, 220)
-            },
-            Color32::from_rgb(0xDC, 0xDC, 0xDC),
-            Color32::from_black_alpha(28),
-        )
-    };
-    egui::Frame::NONE
-        .inner_margin(egui::Margin::same(12))
-        .fill(底)
-        .stroke(egui::Stroke::new(1.0, 边))
-        .corner_radius(egui::CornerRadius::same(8))
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 6],
-            blur: 18,
-            spread: 0,
-            color: 影,
-        })
-}
-
 /// 页面底色（开始页「整页统一底」用）：深色 `PR_底` / 浅色 `LT_页底`。
 ///
 /// ⚠️ 页面底色**必须**跟主题走 —— 2026-10-20 修：开始页三个面板都写死
@@ -1704,15 +1660,6 @@ pub fn 面板底(c: Color32) -> Color32 {
 pub fn 面板底浅(c: Color32) -> Color32 {
     Color32::from_rgb(c.r(), c.g(), c.b())
 }
-
-/// 页底透明度（页面整块底色）—— 略实一点，保住文字可读性
-pub fn 页底透明度() -> u8 {
-    std::env::var("ZT_ALPHA")
-        .ok()
-        .and_then(|v| v.parse::<u8>().ok())
-        .unwrap_or_else(|| crate::palette::透明("页底", 240))
-}
-
 pub fn 页底(深色: bool) -> Color32 {
     // 主窗口 Acrylic：页面底色留一点透明度（alpha 240）
     let c = if 深色 {
@@ -1723,91 +1670,6 @@ pub fn 页底(深色: bool) -> Color32 {
     // 2026-10-20：不透明窗口，直接实色（不再预混 / 不再响应 ZT_CLEAR）
     Color32::from_rgb(c.r(), c.g(), c.b())
 }
-
-/// 子窗口的**位置记忆 id**（拖动时用它存 `ctx.data`，不给每个窗口加字段）。
-pub fn 窗口位置id(标题: &str) -> egui::Id {
-    egui::Id::new(("子窗口位置", 标题))
-}
-
-/// 读窗口记住的位置（没有就返回 `None`，交给 egui 自己摆）。
-pub fn 读窗口位置(ctx: &egui::Context, 标题: &str) -> Option<egui::Pos2> {
-    ctx.data(|d| d.get_temp::<egui::Pos2>(窗口位置id(标题)))
-}
-
-/// **仿 Win11 的窗口标题栏**（2026-10-20）：
-/// 标题左对齐 + 右侧一个 ✕；`title_bar(false)` 之后 egui 自己不画标题栏、
-/// 也**拖不动**了 —— 拖动在这里自己实现（`drag_delta` 累加进 `ctx.data`）。
-///
-/// 用法：
-/// ```ignore
-/// let 位 = theme::读窗口位置(ctx, 标题).unwrap_or(默认);
-/// egui::Window::new(标题).title_bar(false).movable(false).current_pos(位)
-///     .show(ctx, |ui| {
-///         theme::仿原生标题栏(ui, 标题, &mut 开);
-///         ...
-///     });
-/// ```
-pub fn 仿原生标题栏(ui: &mut egui::Ui, 标题: &str, 关闭: &mut bool) {
-    let 宽 = ui.available_width();
-    let (条, 回) = ui.allocate_exact_size(
-        egui::vec2(宽, 30.0),
-        egui::Sense::click_and_drag(),
-    );
-    // 拖动：累加进 ctx.data（下一帧 `current_pos` 生效，滞后一帧无感）
-    if 回.dragged() {
-        let d = 回.drag_delta();
-        let id = 窗口位置id(标题);
-        let 旧 = ui
-            .ctx()
-            .data(|m| m.get_temp::<egui::Pos2>(id))
-            .unwrap_or(条.min);
-        ui.ctx().data_mut(|m| m.insert_temp(id, 旧 + d));
-    }
-    // 标题（左对齐，像 Win11）
-    ui.painter().text(
-        egui::pos2(条.left() + 10.0, 条.center().y),
-        egui::Align2::LEFT_CENTER,
-        标题,
-        egui::FontId::proportional(13.0),
-        文字色(ui),
-    );
-    // 右侧 ✕（悬停变红）
-    let 钮 = egui::Rect::from_center_size(
-        egui::pos2(条.right() - 16.0, 条.center().y),
-        egui::vec2(24.0, 22.0),
-    );
-    let 响应 = ui.interact(钮, egui::Id::new(("子窗口关闭", 标题)), egui::Sense::click());
-    if 响应.hovered() {
-        ui.painter()
-            .rect_filled(钮, 4.0, egui::Color32::from_rgb(0xC4, 0x2B, 0x1C));
-    }
-    let 叉色 = if 响应.hovered() {
-        egui::Color32::WHITE
-    } else {
-        弱文字色(ui)
-    };
-    let c = 钮.center();
-    for s in [-3.5_f32, 3.5] {
-        ui.painter().line_segment(
-            [
-                egui::pos2(c.x - 4.0, c.y + s),
-                egui::pos2(c.x + 4.0, c.y - s),
-            ],
-            egui::Stroke::new(1.4, 叉色),
-        );
-    }
-    if 响应.clicked() {
-        *关闭 = false;
-    }
-    // 标题栏下一条细分隔（跟着主题）
-    ui.painter().hline(
-        条.x_range(),
-        条.bottom() + 2.0,
-        egui::Stroke::new(1.0, 分内线色(ui)),
-    );
-    ui.add_space(6.0);
-}
-
 /// **整行可点**的列表项（2026-10-20）：整行都是热区 + 悬停背景变色。
 ///
 /// 返回 `(响应, 行矩形)`；调用方用 painter 往 `行` 里画文字。
@@ -1825,71 +1687,6 @@ pub fn 列表行(ui: &mut egui::Ui, 高: f32) -> (egui::Response, egui::Rect) {
     }
     (回, rect)
 }
-
-/// **磨砂底**（2026-10-20）：窗口透明时，glow 的 clear 会落成**纯黑**，
-/// 把 DWM 的 Acrylic 整个挡住（帧缓冲没有 alpha 通道，透不出去）。
-///
-/// 所以干脆在"窗口底"和"面板"之间**自己叠一层假的磨砂**：
-/// 深/浅底色 + 一层很淡的噪点（模拟磨砂颗粒）。
-/// 面板透明（`透明度.面板 = 0`）时露出的就是这层，观感接近毛玻璃。
-#[allow(dead_code)]
-pub fn 磨砂底(ui: &mut egui::Ui, 深色: bool) {
-    let r = ui.max_rect();
-    if r.width() <= 0.0 || r.height() <= 0.0 {
-        return;
-    }
-    // ① 底色（比面板深一档，才是"玻璃后面"的感觉）
-    ui.painter().rect_filled(
-        r,
-        0.0,
-        crate::palette::取(
-            if 深色 { "深.背景" } else { "浅.背景" },
-            if 深色 {
-                Color32::from_rgb(0x16, 0x16, 0x18)
-            } else {
-                Color32::from_rgb(0xF2, 0xF2, 0xF4)
-            },
-        ),
-    );
-    // ② 噪点：64×64 的平铺纹理，alpha 很低（只是让底色"有颗粒"，不像纯色板）
-    let 纹 = 噪点纹理(ui.ctx());
-    let 格 = 64.0;
-    let uv = egui::Rect::from_min_max(
-        egui::pos2(0.0, 0.0),
-        egui::pos2(r.width() / 格, r.height() / 格),
-    );
-    ui.painter().image(
-        纹.id(),
-        r,
-        uv,
-        if 深色 {
-            Color32::from_white_alpha(10)
-        } else {
-            Color32::from_black_alpha(10)
-        },
-    );
-}
-
-/// 64×64 的噪点纹理（第一次用时生成，之后复用）
-fn 噪点纹理(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::new("主题_磨砂噪点");
-    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
-        return t;
-    }
-    let mut 种: u32 = 0x9E37_79B9;
-    // egui 0.36 的 `ColorImage::new` 收 `Vec<Color32>`（不再是闭包）
-    let mut 像素 = Vec::with_capacity(64 * 64);
-    for _ in 0..(64 * 64) {
-        种 = 种.wrapping_mul(1664525).wrapping_add(1013904223);
-        let v = (种 >> 24) as u8;
-        像素.push(Color32::from_rgba_unmultiplied(v, v, v, 255));
-    }
-    let img = egui::ColorImage::new([64, 64], 像素);
-    let t = ctx.load_texture("磨砂噪点", img, egui::TextureOptions::NEAREST);
-    ctx.data_mut(|d| d.insert_temp(id, t.clone()));
-    t
-}
-
 /// **原生子窗口：按内容高度自适应**（2026-10-20 用户要求）。
 ///
 /// `内容高` 用 `egui::Frame::show(...).response.rect.height()` 取

@@ -162,16 +162,6 @@ pub enum 页面 {
 pub enum 区 {
     编辑,
 }
-
-impl 区 {
-    pub fn 取名称(self) -> &'static str {
-        match self {
-            Self::编辑 => "编辑",
-        }
-    }
-    pub const 全部: [区; 1] = [区::编辑];
-}
-
 impl 页面 {
     pub fn 取名称(self) -> &'static str {
         match self {
@@ -307,7 +297,6 @@ pub struct App {
     视起: usize,
     视止: usize,
     /// 主窗口亚克力应用过没有（窗口建出来才能设）
-    亚克力已应: bool,
     /// 上次检查「颜色.ini」mtime 的时刻（1 秒节流）
     上次查颜色: std::time::Instant,
     /// 设备信息记过了没（只记一次）
@@ -684,27 +673,6 @@ fn 绘制底部栏(ui: &mut egui::Ui, 提示: &str, 预留: f32, 按钮: impl Fn
         按钮(ui);
     });
 }
-
-/// ⚠️ 目前**没有调用点**（2026-10-21 用户要求"不给用户看后端返回了什么"）——
-/// 留着备查：以后要展示技术细节（比如日志面板）可以直接用。
-#[allow(dead_code)]
-fn 绘制详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
-    let 底 = if 深 {
-        egui::Color32::from_white_alpha(8)
-    } else {
-        egui::Color32::from_black_alpha(8)
-    };
-    egui::Frame::NONE
-        .fill(底)
-        .inner_margin(egui::Margin::symmetric(10, 8))
-        .corner_radius(4)
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            ui.label(egui::RichText::new(文本).size(13.5));
-        });
-}
-
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>, dump: bool, open_path: Option<String>) -> Self {
         // 默认深色（PR 风格）；用户可在「视图」里切浅色。
@@ -772,7 +740,6 @@ impl App {
             导出缩放: 0,
             视起: 0,
             视止: 0,
-            亚克力已应: false,
             上次查颜色: std::time::Instant::now(),
             设备已记: false,
             窗口风格: 0,
@@ -1243,7 +1210,7 @@ impl App {
     }
 
     /// 把界面上的滑块打包成引擎参数
-    fn 构建引擎配置(&self, fps: f32) -> engine::Cfg {
+    fn 构建引擎配置(&self, _fps: f32) -> engine::Cfg {
         engine::Cfg {
             freeze_diff: self.freeze_diff,
             hud_thresh: self.hud_thresh,
@@ -2418,7 +2385,6 @@ impl App {
                     //     }
                     //     crate::theme::内部分隔线(ui);
                     //     if ui.button(T::布局_恢复默认).clicked() {
-                    //         self.恢复默认布局();
                     //         ui.close();
                     //     }
                     // })
@@ -4295,7 +4261,7 @@ impl App {
                             .inner_margin(egui::Margin::same(14))
                             .fill(遮罩),
                     )
-                    .show_inside(ui, |ui| {
+                    .show(ui, |ui| {
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| match i {
@@ -4670,7 +4636,7 @@ impl App {
                             let 宽 = ui.available_width().min(760.0);
                             ui.set_min_width(宽);
                             ui.set_max_width(宽);
-                            let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                            let g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             // 顶栏：说明（小字弱色）+ 右侧「刷新」
                             ui.horizontal(|ui| {
                                 ui.set_min_height(30.0);
@@ -4773,8 +4739,7 @@ impl App {
         //
         // ⚠️ 同样**不用 `anchor`**（那会让它拖不动，见上面「关于」那段）。用 `default_pos`
         //    给一个居中偏上的初始位置即可，之后位置由 egui 记住。
-        if let Some(报告) = self.export_report.clone() {
-            let mut 开 = true;
+        if self.export_report.is_some() {
             // ── 导出结果：**原生窗口**（2026-10-20 改造）──
             let 视口 = egui::ViewportId::from_hash_of("导出结果");
             let 关id = egui::Id::new("导出结果关闭");
@@ -5366,15 +5331,6 @@ impl App {
                 .sum(),
         }
     }
-
-    fn 恢复默认布局(&mut self) {
-        self.停靠 = 默认停靠;
-        self.顺序 = 面板::全部.to_vec();
-        self.面板尺寸 = 面板::全部.map(|p| p.默认尺寸());
-        // 让 egui 丢掉所有记住的尺寸，重新按默认值起算
-        self.尺寸需重置 = [true; 4];
-    }
-
     // ── 面板标题栏：**只有抓手**能拖动面板 ──
     //
     // ## 为什么又收回小把手（曾经的两种做法都不对）
@@ -6811,20 +6767,6 @@ impl App {
                 });
             });
             ui.add_space(6.0);
-            // 范围内会留下的帧数（= 保留区间与 [入点,出点) 的交）——
-            // 一次算好，别在下面每帧 clone states
-            let 范围保留: usize = match self.analysis.as_ref() {
-                Some(a) => engine::export::保留区间(&a.states, a.frames)
-                    .iter()
-                    .map(|(s, e)| {
-                        let s = (*s).max(范围起);
-                        let e = (*e).min(范围止);
-                        e.saturating_sub(s)
-                    })
-                    .sum(),
-                None => 0,
-            };
-
             // 预览画面（**彩色**：暗示导出的是正常视频）
             // 预览吃掉剩余高度（下面：时间码行 + 范围条 30 + 工具行 26 + 间距）
             let 高 = (ui.available_height() - 122.0).max(120.0);
@@ -6843,7 +6785,6 @@ impl App {
                 有帧 = true;
             }
             let p = ui.painter_at(rect);
-            let mut 图区 = egui::Rect::NOTHING;
             // 宽高比取**实际帧**的（预览 640×360 / 抽样帧 400×225，都按帧自己算）
             let ar = self
                 .live
@@ -6855,7 +6796,6 @@ impl App {
                     // ×0.93：左右留白**减少一半**（用户 2026-10-19 二次调）
                     let w = (rect.width().min(rect.height() * ar) * 0.93).max(1.0);
                     let r = egui::Rect::from_center_size(rect.center(), egui::vec2(w, w / ar));
-                    图区 = r;
                     p.image(
                         t.id(),
                         r,
@@ -8151,15 +8091,6 @@ fn 组件子行(ui: &mut egui::Ui, 名: &str, 就绪: bool, 版本: &str) {
         }
     });
 }
-
-fn 关于窗默认位(i: usize) -> egui::Pos2 {
-    // 错开得**比窗宽的一半还多**：窗默认 560 pt 宽，只错 60 pt 的话三个窗几乎全叠住，
-    // 用户得自己一个个拖开才知道有三个。对角排开一眼就见得到。
-    const 位: [(f32, f32); 3] = [(170.0, 110.0), (390.0, 230.0), (610.0, 350.0)];
-    let (x, y) = 位[i.min(位.len() - 1)];
-    egui::pos2(x, y)
-}
-
 /// 两个硬件下拉（解码 / 计算）的**联动** —— 纯函数，便于单测。
 ///
 /// ## 为什么必须有这条约束

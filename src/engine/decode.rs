@@ -748,27 +748,6 @@ pub fn 签名相邻差(签名: &[u8], i: usize) -> Option<f32> {
     }
     Some(acc as f32 / bs as f32)
 }
-
-/// **两帧签名的 MAD**（0..255 域，144 字节）。签名不可用返回 None。
-///
-/// 用于「段内某帧与段首/段尾的距离」——比相邻帧差更稳：暂停屏的物理特征是
-/// **画面完全不变**（与段首差≈0），战斗画面每帧都在动（差会累积）。相邻帧差
-/// 则会被单帧噪声打断（16×9 太粗，实测 3.6% 的冻结帧仍被误判为活动）。
-pub fn 签名帧距(签名: &[u8], i: usize, j: usize) -> Option<f32> {
-    let bs = 签名字节;
-    let m = i.max(j);
-    if 签名.len() < (m + 1) * bs {
-        return None;
-    }
-    let a = &签名[i * bs..(i + 1) * bs];
-    let b = &签名[j * bs..(j + 1) * bs];
-    let mut acc = 0u32;
-    for k in 0..bs {
-        acc += (a[k] as i32 - b[k] as i32).unsigned_abs();
-    }
-    Some(acc as f32 / bs as f32)
-}
-
 /// 响度可视化的 dB 区间：**底 → 0（不画），顶 → 1（满格）**。
 ///
 /// ⚠️ 2026-10-17 底从 −50 放宽到 **−65**——用户反馈「一些地方有声音但太小
@@ -1919,6 +1898,7 @@ fn 取缩略图(p1: &[u8]) -> Vec<f32> {
 }
 
 /// 在缓冲缩略图里为锚缩略图找最近邻（MAD）。返回 `(位置, MAD)`。
+#[cfg_attr(not(test), allow(dead_code))] // 生产路径用 寻找锚点对；单测直接验它的单锚实现
 fn 寻找锚点(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
     let mut 最佳 = (0usize, f32::MAX);
     for (j, fr) in 缓冲缩.iter().enumerate() {

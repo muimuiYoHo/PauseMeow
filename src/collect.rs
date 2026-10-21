@@ -228,7 +228,8 @@ pub fn 喵加密(明文: &[u8]) -> String {
     喵字编码(&密)
 }
 
-/// 喵解密（开发端 / 自测用）。
+/// 喵解密（开发端 / 自测用；bin 构建没有调用点，测试里验回环）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn 喵解密(密文: &str) -> Vec<u8> {
     let 密 = 喵字解码(密文);
     密.iter()
@@ -255,6 +256,7 @@ pub fn 喵字编码(数据: &[u8]) -> String {
 }
 
 /// 喵字 → 字节（不认识的字符按 `喵` 处理，绝不 panic）。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn 喵字解码(文本: &str) -> Vec<u8> {
     fn 值(c: char) -> u8 {
         match c {
@@ -272,66 +274,6 @@ pub fn 喵字解码(文本: &str) -> Vec<u8> {
             b |= v << (6 - i * 2);
         }
         出.push(b);
-    }
-    出
-}
-
-/// 旧的 base64（**已不用**，留着给别的场景备查）。
-#[allow(dead_code)]
-const B64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-#[allow(dead_code)]
-fn b64(v: &[u8]) -> String {
-    let mut s = String::with_capacity((v.len() + 2) / 3 * 4);
-    for c in v.chunks(3) {
-        let b1 = *c.get(1).unwrap_or(&0);
-        let b2 = *c.get(2).unwrap_or(&0);
-        let n = ((c[0] as u32) << 16) | ((b1 as u32) << 8) | b2 as u32;
-        s.push(B64[(n >> 18) as usize & 63] as char);
-        s.push(B64[(n >> 12) as usize & 63] as char);
-        s.push(if c.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        s.push(if c.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    s
-}
-
-#[allow(dead_code)]
-fn b64解(s: &str) -> Vec<u8> {
-    let 值 = |b: u8| -> u8 {
-        match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => 0,
-        }
-    };
-    let 字: Vec<u8> = s.bytes().filter(|b| *b != b'=').collect();
-    let mut 出 = Vec::with_capacity(字.len() / 4 * 3);
-    for c in 字.chunks(4) {
-        if c.len() < 2 {
-            break;
-        }
-        let n = ((值(c[0]) as u32) << 18)
-            | ((值(c[1]) as u32) << 12)
-            | ((c.get(2).map(|b| 值(*b)).unwrap_or(0) as u32) << 6)
-            | c.get(3).map(|b| 值(*b)).unwrap_or(0) as u32;
-        出.push((n >> 16) as u8);
-        if c.len() > 2 {
-            出.push((n >> 8) as u8);
-        }
-        if c.len() > 3 {
-            出.push(n as u8);
-        }
     }
     出
 }

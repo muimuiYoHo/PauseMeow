@@ -423,3 +423,88 @@ pub fn 拼装日志_分析硬件(解码方案: &str, 计算方案: &str, 备注:
         format!("分析硬件：解码 {解码方案} · 计算 {计算方案} —— {备注}")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 阶段_帧差_含总数与不含总数() {
+        assert_eq!(阶段_帧差(3, Some(10)), "① 帧差 3 / 10 帧");
+        assert_eq!(阶段_帧差(3, None), "① 帧差 3 帧");
+    }
+
+    #[test]
+    fn 阶段_完成耗时_两位小数() {
+        assert_eq!(阶段_完成耗时(12.5), "完成 · 12.50 ms/帧");
+        assert_eq!(阶段_完成耗时(0.0), "完成 · 0.00 ms/帧");
+    }
+
+    #[test]
+    fn 指标行_基本口径含实时倍率() {
+        // 60 帧 / 30fps = 2 秒素材；用时 1 秒 → 2× 实时
+        let s = 指标行(60, 1.0, 30.0, None);
+        assert!(s.contains("1.0s"), "{s}");
+        assert!(s.contains("2.0× 实时"), "{s}");
+        assert!(!s.contains("帧效率"), "没有地板数据时不该出现帧效率：{s}");
+    }
+
+    #[test]
+    fn 指标行_地板给帧效率() {
+        // 实际 60 帧/秒，地板 120 帧/秒 → 50%
+        let s = 指标行(60, 1.0, 30.0, Some(120.0));
+        assert!(s.contains("帧效率 50.0%"), "{s}");
+        assert!(s.contains("纯解码 120 帧/秒"), "{s}");
+    }
+
+    #[test]
+    fn 指标行_极端输入不除零不崩溃() {
+        for (帧, 用, fps, 地) in [
+            (0usize, 0.0f32, 0.0f32, None),
+            (1, 0.0, 0.0, Some(0.0)),
+            (60, 1.0, 30.0, Some(f64::NAN)),
+            (60, 1.0, 30.0, Some(f64::INFINITY)),
+        ] {
+            let s = 指标行(帧, 用, fps, 地);
+            assert!(!s.is_empty());
+            assert!(s.contains("× 实时"), "{s}");
+        }
+    }
+
+    #[test]
+    fn 导出成功_直通_带帧数与指标() {
+        let s = 导出成功_直通(120, 2.0, 60.0, None);
+        assert!(s.contains("共 120 帧"), "{s}");
+        assert!(s.contains("零重编码"), "{s}");
+        assert!(s.contains("× 实时"), "{s}");
+    }
+
+    #[test]
+    fn 拼装日志_单遍耗时_格式稳定() {
+        assert_eq!(拼装日志_单遍耗时("帧差", 1.26), "帧差 用时 1.3 s");
+    }
+
+    #[test]
+    fn 阶段_导出编码_块与并行() {
+        assert_eq!(阶段_导出编码块(2, 4), "重编码 第 2/4 块…");
+        assert_eq!(阶段_导出编码并行(4), "重编码（4 路并行）…");
+    }
+
+    #[test]
+    fn 导出失败文案_非空且互不重复() {
+        let 全部 = [导出失败_无保留区间, 导出失败_无产出, 导出失败_引擎缺失];
+        for s in 全部 {
+            assert!(!s.is_empty());
+        }
+        let mut 集 = std::collections::HashSet::new();
+        for s in 全部 {
+            assert!(集.insert(s), "失败文案重复：{s}");
+        }
+    }
+
+    #[test]
+    fn 阶段_HUD_含总数与不含总数() {
+        assert_eq!(阶段_HUD(5, Some(20)), "② HUD 识别 5 / 20 帧");
+        assert_eq!(阶段_HUD(5, None), "② HUD 识别 5 帧");
+    }
+}

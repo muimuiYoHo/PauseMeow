@@ -229,18 +229,6 @@ pub fn 转分析(s: &存档) -> Analysis {
         响度: Vec::new(),
     }
 }
-
-/// 删掉一条存档（本体 + 索引）。
-pub fn 删(名: &str) -> Result<(), String> {
-    let p = 存档目录().join(format!("{名}.{扩展名}"));
-    if p.exists() {
-        std::fs::remove_file(&p).map_err(|e| format!("删存档失败：{e}"))?;
-    }
-    let mut v = 读索引();
-    v.retain(|x| x.名 != 名);
-    写索引(&v)
-}
-
 /// exe 里直接双击 `xxx.MuiSave` 也能用：`--open <存档>` 时转回源视频路径。
 pub fn 是存档路径(p: &str) -> bool {
     Path::new(p)

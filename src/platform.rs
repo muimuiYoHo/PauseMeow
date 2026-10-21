@@ -54,3 +54,13 @@ pub fn 系统build() -> u32 {
     })
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 系统build_可调用不崩溃() {
+        // 真实值随机器不同（Win10=19045 / Win11=22000+），这里只保证接口可调用、不崩。
+        let _: u32 = 系统build();
+    }
+}

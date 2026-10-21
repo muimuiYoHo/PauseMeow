@@ -3016,40 +3016,6 @@ fn 有直通能力(ffmpeg: &str) -> bool {
     }
     有
 }
-
-/// DLSS **插帧链**的专用能力：`minterpolate`（光流插帧滤镜）。
-///
-/// mui（min 构建）**没有**编这个滤镜（B106 实测 `No such filter: 'minterpolate'`）
-/// —— 开了插帧就沿候选链找完整版（与「直通引擎」同款机制；用户定案
-/// 「开发中先用原版」）。
-#[allow(dead_code)]
-fn 有插帧能力(ffmpeg: &str) -> bool {
-    static 记: std::sync::OnceLock<Mutex<std::collections::HashMap<String, bool>>> =
-        std::sync::OnceLock::new();
-    let 缓存 = 记.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
-    if let Ok(g) = 缓存.lock() {
-        if let Some(v) = g.get(ffmpeg) {
-            return *v;
-        }
-    }
-    // `-filters` 输出行第二列 = 名字（与 `有直通能力` 同解析口径）。
-    let 有 = match Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-filters"])
-        .output()
-    {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).lines().any(|l| {
-            let mut it = l.split_whitespace();
-            it.next();
-            it.next() == Some("minterpolate")
-        }),
-        Err(_) => false,
-    };
-    if let Ok(mut g) = 缓存.lock() {
-        g.insert(ffmpeg.to_owned(), 有);
-    }
-    有
-}
-
 /// 在「当前引擎 + 候选链」（ffmpeg_setup，mui 优先序、完整版在后）里找第一个
 /// 满足能力的引擎；返回 `None` = 全都没有。各能力探测自带缓存（同机多引擎不串味）。
 fn 寻找引擎<F: Fn(&str) -> bool>(ffmpeg: &str, 会: F) -> Option<String> {
@@ -3415,8 +3381,6 @@ mod tests {
     }
 
     /// 编码参数**全链路无损**（2026-10-16 定案）：三个编码器族都出无损参数、
-    /// 都不再有码率档（"码率照抄源"的有损档已整体退役）。
-    #[test]
     /// 导出滤镜能力（2026-10-17）：本机引擎的实测标定——
     /// * mui（min 构建）：**必须没有**导出滤镜（否则本修复的前提失效，需重核）
     /// * 完整版（cat / 收纳 ffmpeg.exe）：**必须有**（否则它也不该被选中）

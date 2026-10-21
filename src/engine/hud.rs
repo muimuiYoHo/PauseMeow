@@ -20,10 +20,6 @@
 //!   · 倍速图标**不在** → 正在操作中 → 不可剪
 
 use std::cell::RefCell;
-
-/// HUD 裁剪窗口（1080p 原生坐标）：一次解码覆盖两个功能区
-pub const HUD_CROP: [usize; 4] = [1560, 0, 360, 150];
-
 /// 逐帧 HUD 状态：四路匹配分（0..1）
 #[derive(Clone, Copy, Default, Debug)]
 pub struct HudState {

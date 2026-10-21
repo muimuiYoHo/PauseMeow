@@ -13,6 +13,10 @@
 //! ⚠️ 以前还有个「模拟分析」（`engine::sim` 造 2400 帧假数据）能让空界面看起来有内容，
 //!    已整条删除；`--dump` 想点亮时间轴/曲线那几项自检，必须一起给 `--open <视频>`。
 
+#![allow(non_snake_case, non_upper_case_globals)]
+// 项目命名约定（见 文档/架构与代码规范）：标识符用中文 + GPU/URL/QWORD/MB 等缩写；
+// snake_case / UPPER_CASE 的 rustc 提示对中文命名没有意义，统一在 crate 级关掉。
+
 mod acrylic;
 mod collect; // 信息采集（10-20）：首次启动询问 + 喵加密
 mod device; // 设备信息采集（10-20）：注册表 + Win32，不起进程 // 原生窗口效果（10-19）：新建项目窗的系统亚克力

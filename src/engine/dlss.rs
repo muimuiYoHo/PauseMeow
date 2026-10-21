@@ -184,7 +184,6 @@ pub const ZT工具源列表: &[&str] = &[
 pub fn 本地帧生成引擎(名: &str) -> PathBuf {
     crate::paths::依赖目录().join(名)
 }
-
 /// 帧生成引擎（interp）是否可用（UI 引擎状态用）
 #[allow(dead_code)]
 pub fn 判断帧生成引擎是否可用() -> bool {
@@ -622,6 +621,7 @@ pub fn 扫描本机引擎(名: &str) -> Vec<(std::path::PathBuf, Option<(u16, u1
 
 /// nvngx_dlssg.dll 直链源（**已退役**：2026-10-17 深夜起服务器只放分片，
 /// 改走 `dlss/parts/nvngx_dlssg.partNN.gz` 两片；常量留档）
+#[allow(dead_code)] // 已退役直链，留档：服务器只放分片（2026-10-17）
 pub const DLSSG直链源: &str =
     "https://mui-d7gax0z2m2cc26e1a-1503326486.tcloudbaseapp.com/dlss/nvngx_dlssg.dll";
 pub const DLSSG大小: u64 = 7_499_376;
@@ -629,6 +629,7 @@ pub const DLSSG_SHA256: &str =
     "17e00fc66d32f348fa16d387d635ac1b994aa7317b3e6d968867d1ee77af3564";
 
 /// nvngx_dlss.dll（解压后 58,830,448 = 310.6.0 引擎；分片 = 整包 gzip 切半）
+#[cfg_attr(not(test), allow(dead_code))] // 下载校验/测试自洽用（生产路径只按分片下载）
 pub const DLSS大小: u64 = 58_830_448;
 pub const DLSS分片数: usize = 2;
 /// 压缩片 00（整包 gzip 前半，15,407,311）
@@ -679,11 +680,6 @@ pub fn 下载引擎(
             crate::engine::ffmpeg_setup::分片下载核心(&目标, &规, 报进度)?;
         }
         DLAA引擎名 => {
-            // 分片常量自洽（防「改一半」；测试 `dlss下载常量自洽` 同覆盖）
-            debug_assert!(
-                DLSS分片大小 + DLSS末片大小 < DLSS大小,
-                "压缩分片总长应小于原始大小（整包 gzip）"
-            );
             let mut 片们 = vec![DLSS分片大小; DLSS分片数 - 1];
             片们.push(DLSS末片大小);
             let 规 = crate::engine::ffmpeg_setup::分片规格 {
@@ -708,6 +704,7 @@ mod tests {
 
     /// 工具下载常量自洽：大小正数、SHA 为 64 位 hex、源以 .exe 结尾
     #[test]
+    #[allow(clippy::assertions_on_constants)] // 故意断言编译期常量：改常量忘了同步关系时测试要红
     fn 工具下载常量自洽() {
         assert!(ZT工具大小 > 50_000, "zt 工具大小异常：{}", ZT工具大小);
         assert!(DLISR工具大小 > 100_000, "dlisr 工具大小异常：{}", DLISR工具大小);
@@ -791,6 +788,7 @@ mod tests {
 
     /// 下载常量自洽：压缩分片算术关系、原始大小锚点、SHA 格式（防「改一半」回归）
     #[test]
+    #[allow(clippy::assertions_on_constants)] // 同上：常量之间的大小关系就是被测对象
     fn dlss下载常量自洽() {
         assert_eq!(DLSS分片数, 2);
         assert_eq!(DLSSG分片数, 2);

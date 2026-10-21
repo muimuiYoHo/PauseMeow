@@ -11,7 +11,7 @@
 //!   · `per_frame = true`（默认，用户选定）—— 只看逐帧条件，暂停片段里"纯暂停"的那部分才剪
 //!   · `per_frame = false` —— 段级最保守：整个暂停片段里只要出现过"操作中"，整段不剪
 
-use crate::engine::decode::{签名帧距, 签名相邻差};
+use crate::engine::decode::签名相邻差;
 use crate::engine::{hud::HudState, Cfg, Segment, FRAME_AUTO_DEL, FRAME_NORMAL};
 
 /// 逐帧判定，返回四态掩码（只有 NORMAL / AUTO_DEL 两种）
