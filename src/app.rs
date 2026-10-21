@@ -4498,7 +4498,11 @@ impl App {
                             match g.阶段 {
                                 // ── 询问 ──
                                 0 => {
-                                    ui.heading("要不要让我们看看你的设备？");
+                                    ui.label(
+                                        egui::RichText::new("要不要让我们看看你的设备？")
+                                            .size(24.0)
+                                            .strong(),
+                                    );
                                     ui.add_space(10.0);
                                     ui.label(
                                         "只采集：CPU 型号 · 显卡 · 内存 · 屏幕分辨率 · 系统版本 · 程序版本。",
@@ -4575,7 +4579,9 @@ impl App {
                                 }
                                 // ── 上传中 ──
                                 1 => {
-                                    ui.heading("正在上传…");
+                                    ui.label(
+                                        egui::RichText::new("正在上传…").size(24.0).strong(),
+                                    );
                                     ui.add_space(16.0);
                                     ui.horizontal(|ui| {
                                         ui.add(egui::Spinner::new());
@@ -4595,7 +4601,9 @@ impl App {
                                 // ── 成功 ──
                                 2 => {
                                     // 用户不关心服务端回了什么（技术细节只进日志）
-                                    ui.heading("上传好了，谢谢喵");
+                                    ui.label(
+                                        egui::RichText::new("上传好了，谢谢喵").size(24.0).strong(),
+                                    );
                                     ui.add_space(14.0);
                                     ui.label("我们收到你的设备信息了，谢谢喵");
                                     ui.add_space(22.0);
@@ -4613,7 +4621,9 @@ impl App {
                                 // ── 失败 ──
                                 _ => {
                                     // 技术原因只进日志（Warn-Core-002），界面只说人话
-                                    ui.heading("没传上去");
+                                    ui.label(
+                                        egui::RichText::new("没传上去").size(24.0).strong(),
+                                    );
                                     ui.add_space(14.0);
                                     ui.label("大概是网络不太顺，改天再试也行");
                                     ui.add_space(10.0);
