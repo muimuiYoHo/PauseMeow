@@ -134,7 +134,10 @@ fn worker(
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            g.take().unwrap()
+            match g.take() {
+                Some(目标) => 目标,
+                None => return, // 循环保证 Some；异常时安静退出，不 panic
+            }
         };
 
         // 每单读一次当前帧率（分析完成后可能已被校准为真帧率）

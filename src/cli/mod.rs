@@ -24,6 +24,12 @@ use self::export::run_export;
 use self::ffmpeg::{run_ffcheck, run_ffget, run_ffget_mui};
 use self::grab::run_grab;
 
+/// 无头模式致命错误：打印 + 退出码 1（不 panic，输出干净）。
+pub(crate) fn 退出错误(文: impl std::fmt::Display) -> ! {
+    eprintln!("✗ {文}");
+    std::process::exit(1);
+}
+
 /// 尝试无头模式：处理了返回 Some(结果)，否则 None（继续 GUI）。
 pub(crate) fn 跑无头模式(args: &[String]) -> Option<eframe::Result<()>> {
     // `--collect-test [邮箱]`：信息采集上报自检（真发一次 HTTP，打印服务端回复）

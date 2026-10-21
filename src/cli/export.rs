@@ -2,6 +2,7 @@
 
 use crate::engine;
 use super::bench::应用分析参数;
+use super::退出错误;
 use std::sync::{Arc, Mutex};
 use crate::log_codes as 码;
 
@@ -104,7 +105,9 @@ pub(crate) fn run_export(
     }
     let (区间, 统计, 分析毫秒, 真fps) = {
         let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
-        let r = g.result.as_ref().expect("无分析结果");
+        let Some(r) = g.result.as_ref() else {
+            退出错误("--export 需要先完成分析（当前无分析结果）");
+        };
         let iv = engine::export::保留区间(&r.states, r.frames);
         let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &r.签名, &cfg);
         (iv, st, r.elapsed_ms, r.fps)

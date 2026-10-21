@@ -34,6 +34,48 @@ pub const 索引文件名: &str = "索引.muiidx";
 /// 当前格式版本（写入；读取时只做「能读就升级」的宽松解析）
 const 版本: &str = "MuiSave 1";
 
+/// 存档服务的类型化错误（展示层 `to_string()` 进日志；带路径上下文）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum 存档错误 {
+    /// 项目名不合法（空、含分隔符等）——不落盘
+    名称非法 { 原因: String },
+    建目录 { 路径: String, 原因: String },
+    读写 { 路径: String, 原因: String },
+    /// 文件读到了，但版本头/结构不对（旧格式或损坏）
+    格式 { 路径: String, 原因: String },
+}
+
+impl 存档错误 {
+    fn 名称非法(原因: impl std::fmt::Display) -> Self {
+        Self::名称非法 { 原因: 原因.to_string() }
+    }
+
+    fn 建目录(路径: &Path, 原因: impl std::fmt::Display) -> Self {
+        Self::建目录 { 路径: 路径.display().to_string(), 原因: 原因.to_string() }
+    }
+
+    fn 读写(路径: &Path, 原因: impl std::fmt::Display) -> Self {
+        Self::读写 { 路径: 路径.display().to_string(), 原因: 原因.to_string() }
+    }
+
+    fn 格式(路径: &Path, 原因: impl std::fmt::Display) -> Self {
+        Self::格式 { 路径: 路径.display().to_string(), 原因: 原因.to_string() }
+    }
+}
+
+impl std::fmt::Display for 存档错误 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::名称非法 { 原因 } => write!(f, "项目名不合法：{原因}"),
+            Self::建目录 { 路径, 原因 } => write!(f, "建存档目录失败（{路径}）：{原因}"),
+            Self::读写 { 路径, 原因 } => write!(f, "读写存档失败（{路径}）：{原因}"),
+            Self::格式 { 路径, 原因 } => write!(f, "存档格式不对（{路径}）：{原因}"),
+        }
+    }
+}
+
+impl std::error::Error for 存档错误 {}
+
 /// 存档目录：`喵干活的依赖/存档/`
 pub fn 存档目录() -> PathBuf {
     crate::paths::依赖目录().join("存档")
@@ -97,9 +139,9 @@ fn 计(行: &str, 到: &mut Vec<索引条>) {
 }
 
 /// 写索引（整表覆盖）。名字里带 `|` 会让格式裂开 —— 保存入口已过滤。
-pub fn 写索引(v: &[索引条]) -> Result<(), String> {
+pub fn 写索引(v: &[索引条]) -> Result<(), 存档错误> {
     let 目录 = 存档目录();
-    std::fs::create_dir_all(&目录).map_err(|e| format!("建存档目录失败：{e}"))?;
+    std::fs::create_dir_all(&目录).map_err(|e| 存档错误::建目录(&目录, e))?;
     let mut s = String::from("# 暂停喵 存档索引（名|源|最后操作|工作区|帧数|删除）\n");
     for e in v {
         s.push_str(&format!(
@@ -107,11 +149,12 @@ pub fn 写索引(v: &[索引条]) -> Result<(), String> {
             e.名, e.源, e.最后操作, e.工作区, e.帧数, e.删除
         ));
     }
-    std::fs::write(目录.join(索引文件名), s).map_err(|e| format!("写索引失败：{e}"))
+    let 路径 = 目录.join(索引文件名);
+    std::fs::write(&路径, s).map_err(|e| 存档错误::读写(&路径, e))
 }
 
 /// 登记（同名覆盖，其余保留）—— 存盘/翻处置后调用。
-pub fn 登记(e: 索引条) -> Result<(), String> {
+pub fn 登记(e: 索引条) -> Result<(), 存档错误> {
     let mut v = 读索引();
     match v.iter_mut().find(|x| x.名 == e.名) {
         Some(x) => *x = e,
@@ -139,16 +182,16 @@ pub struct 存档 {
 }
 
 /// 保存一次分析结果。返回落盘路径。
-pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, String> {
+pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, 存档错误> {
     let 名 = 名.trim();
     if 名.is_empty() {
-        return Err("项目名为空".to_string());
+        return Err(存档错误::名称非法("项目名为空"));
     }
     if 名.contains(['|', '\\', '/', ':', '*', '?', '"', '<', '>', '\n', '\r']) {
-        return Err(format!("项目名含非法字符：{名}"));
+        return Err(存档错误::名称非法(format!("含非法字符：{名}")));
     }
     let 目录 = 存档目录();
-    std::fs::create_dir_all(&目录).map_err(|e| format!("建存档目录失败：{e}"))?;
+    std::fs::create_dir_all(&目录).map_err(|e| 存档错误::建目录(&目录, e))?;
 
     let mut s = String::new();
     s.push_str(版本);
@@ -165,7 +208,7 @@ pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, String> 
     s.push_str(&format!("hud={}\n", b64编码(&量hud(&a.hud))));
 
     let 路径 = 目录.join(format!("{名}.{扩展名}"));
-    std::fs::write(&路径, s).map_err(|e| format!("写存档失败：{e}"))?;
+    std::fs::write(&路径, s).map_err(|e| 存档错误::读写(&路径, e))?;
     // 存档写成功才登记索引 —— 免得索引里出现读不到的条目
     let _ = 登记(索引条 {
         名: 名.to_string(),
@@ -179,14 +222,23 @@ pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, String> 
 }
 
 /// 读存档本体。
-pub fn 读(名: &str) -> Result<存档, String> {
+pub fn 读(名: &str) -> Result<存档, 存档错误> {
     let p = 存档目录().join(format!("{名}.{扩展名}"));
-    let 文本 = std::fs::read_to_string(&p).map_err(|e| format!("读存档失败：{e}"))?;
+    let 文本 = std::fs::read_to_string(&p).map_err(|e| 存档错误::读写(&p, e))?;
+    解析(名, &文本, &p)
+}
+
+/// 把存档文本解析成结构（纯函数：不碰文件系统，便于单测）。
+fn 解析(名: &str, 文本: &str, 路径: &Path) -> Result<存档, 存档错误> {
+    let mut 行们 = 文本.lines();
+    if 行们.next() != Some(版本) {
+        return Err(存档错误::格式(路径, format!("版本头不是「{版本}」")));
+    }
     let mut 出 = 存档 {
         名: 名.to_string(),
         ..Default::default()
     };
-    for 行 in 文本.lines() {
+    for 行 in 行们 {
         let Some((k, v)) = 行.split_once('=') else {
             continue;
         };
@@ -477,4 +529,47 @@ mod tests {
             assert!((a - b).abs() < 0.2, "{a} vs {b}");
         }
     }
+    #[test]
+    fn 解析_版本头不对_返回格式错误() {
+        let e = match 解析("x", "这不是存档\n名=a\n", Path::new("C:/tmp/x.MuiSave")) {
+            Err(e) => e,
+            Ok(_) => panic!("应格式错误"),
+        };
+        assert!(matches!(e, 存档错误::格式 { .. }), "{e:?}");
+        assert!(e.to_string().contains("版本头"), "{e}");
+    }
+
+    #[test]
+    fn 解析_缺帧数_用状态条数回填() {
+        let 文本 = format!("{版本}\n名=a\n状态=0:3\n");
+        let s = 解析("a", &文本, Path::new("x")).expect("解析");
+        assert_eq!(s.帧数, 3, "状态 RLE 0:3 应回填 3 帧");
+    }
+
+    #[test]
+    fn 读取不存在的存档_返回读写错误带路径() {
+        let e = match 读("绝对不存在的存档名_单元测试") {
+            Err(e) => e,
+            Ok(_) => panic!("应失败"),
+        };
+        assert!(matches!(e, 存档错误::读写 { .. }), "{e:?}");
+        assert!(e.to_string().contains(".MuiSave"), "{e}");
+    }
+
+    #[test]
+    fn 是存档路径_扩展名大小写不敏感() {
+        assert!(是存档路径("a.MuiSave"));
+        assert!(是存档路径("a.MUISAVE"));
+        assert!(!是存档路径("a.mp4"));
+        assert!(!是存档路径("没有扩展名"));
+    }
+
+    #[test]
+    fn 转分析_帧率0回落30() {
+        let mut s = 存档::default();
+        s.帧率 = 0.0;
+        let a = 转分析(&s);
+        assert_eq!(a.fps, 30.0);
+    }
+
 }

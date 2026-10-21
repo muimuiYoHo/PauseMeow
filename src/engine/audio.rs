@@ -280,10 +280,12 @@ impl rodio::Source for 流源 {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        std::num::NonZeroU16::new(声道).unwrap()
+        // 声道数理论上由解码器保证 ≥1；万一上游给 0，退回 1 而不是 panic。
+        std::num::NonZeroU16::new(声道).unwrap_or(std::num::NonZeroU16::MIN)
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        std::num::NonZeroU32::new(采样率).unwrap()
+        // 同上：0 采样率属上游异常，退回最小非零值，避免在音频回调里 panic。
+        std::num::NonZeroU32::new(采样率).unwrap_or(std::num::NonZeroU32::MIN)
     }
     fn total_duration(&self) -> Option<Duration> {
         None

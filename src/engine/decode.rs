@@ -1547,9 +1547,15 @@ pub fn scan_合并(
     std::thread::scope(|s| {
         if 池化 {
             for _ in 0..池线程 {
-                let rx任务 = Arc::clone(rx任务.as_ref().unwrap());
-                let tx果 = tx果.as_ref().unwrap().clone();
-                let ncc纳秒 = Arc::clone(ncc纳秒.as_ref().unwrap());
+                let (Some(rx池), Some(tx果池), Some(ncc纳秒池)) =
+                    (rx任务.as_ref(), tx果.as_ref(), ncc纳秒.as_ref())
+                else {
+                    // 池化 = true 时上面一定建好了；真出现 None 就少一个 worker，不 panic。
+                    continue;
+                };
+                let rx任务 = Arc::clone(rx池);
+                let tx果 = tx果池.clone();
+                let ncc纳秒 = Arc::clone(ncc纳秒池);
                 s.spawn(move || {
                     let det = match Detector::载入检测器(ncc档) {
                         Ok(d) => d,
@@ -2121,8 +2127,12 @@ pub fn scan_合并_段(
     std::thread::scope(|s| {
         if 池化 {
             for _ in 0..池线程 {
-                let rx任务 = Arc::clone(rx任务.as_ref().unwrap());
-                let tx果 = tx果.as_ref().unwrap().clone();
+                let (Some(rx池), Some(tx果池)) = (rx任务.as_ref(), tx果.as_ref()) else {
+                    // 池化 = true 时上面一定建好了；真出现 None 就少一个 worker，不 panic。
+                    continue;
+                };
+                let rx任务 = Arc::clone(rx池);
+                let tx果 = tx果池.clone();
                 s.spawn(move || {
                     let det = match Detector::载入检测器(ncc档) {
                         Ok(d) => d,

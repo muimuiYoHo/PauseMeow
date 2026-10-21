@@ -2,6 +2,7 @@
 
 use crate::engine;
 use crate::{命令行参数, 计算启动以来秒数};
+use super::退出错误;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use crate::log_codes as 码;
@@ -490,7 +491,9 @@ pub(crate) fn run_hudbench(path: &str) -> eframe::Result<()> {
         "  Detector::load() 单份 = {:.0} ms（每个线程都要一份）\n",
         {
             let t = Instant::now();
-            let _ = engine::hud::Detector::load().expect("模板加载失败");
+            if engine::hud::Detector::load().is_err() {
+        退出错误("HUD 模板加载失败");
+    }
             t.elapsed().as_secs_f64() * 1000.0
         }
     );
@@ -507,7 +510,10 @@ pub(crate) fn run_hudbench(path: &str) -> eframe::Result<()> {
             for 块 in 帧.chunks(每块) {
                 s.spawn(move || {
                     // 每个 worker 一份 Detector（RefCell → 不是 Sync）
-                    let det = engine::hud::Detector::load().expect("模板加载失败");
+                    let det = match engine::hud::Detector::load() {
+        Ok(d) => d,
+        Err(e) => 退出错误(format!("HUD 模板加载失败：{e}")),
+    };
                     let mut 累 = 0.0f32;
                     for f in 块 {
                         let h = det.detect(f, 360, 150);

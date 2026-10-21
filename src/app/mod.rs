@@ -2278,11 +2278,8 @@ impl App {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    match p {
-                        面板::参数 => self.参数面板内容(ui),
-                        面板::时间 => self.时间面板内容(ui),
-                        面板::操作 | 面板::预览 => unreachable!(),
-                    }
+                    // 进入本分支的只可能是「时间」（其余三块上面已分流）
+                    self.时间面板内容(ui);
                 });
         }
     }

@@ -1276,7 +1276,10 @@ impl Read for 链读 {
                     None => return Ok(0),
                 }
             }
-            let k = self.当前.as_mut().expect("刚补上").read(buf)?;
+            let Some(当前) = self.当前.as_mut() else {
+                continue; // 理论上刚补上；保持不 panic
+            };
+            let k = 当前.read(buf)?;
             if k == 0 {
                 self.当前 = None; // 本片读完，换下一片
                 continue;

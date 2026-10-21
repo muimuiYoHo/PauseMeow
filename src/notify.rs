@@ -233,3 +233,18 @@ fn 转义通知正文(通知正文: &str) -> String {
         .replace('>', "&gt;")
         .replace('"', "&quot;")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 转义通知正文_XML特殊字符() {
+        assert_eq!(
+            转义通知正文("路径 a&b<c>d\"e"),
+            "路径 a&amp;b&lt;c&gt;d&quot;e"
+        );
+        assert_eq!(转义通知正文(""), "");
+        assert_eq!(转义通知正文("没有特殊字符"), "没有特殊字符");
+    }
+}

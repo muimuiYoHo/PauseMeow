@@ -285,3 +285,44 @@ fn 读取注册表字符串(_路径: &str, _值名: &str) -> String {
 fn 读取物理内存MB() -> u64 {
     0
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn 样例设备() -> 设备信息 {
+        设备信息 {
+            cpu型号: "Intel Core i9-14900HX".into(),
+            cpu核心: 24,
+            内存MB: 32 * 1024,
+            gpu名称: "NVIDIA GeForce RTX 4060 Laptop GPU".into(),
+            显存GB: 8,
+            系统build: 22631,
+            系统版本: "Windows 11 Pro 24H2".into(),
+            屏幕: "2560x1600 + 1920x1080".into(),
+        }
+    }
+
+    #[test]
+    fn 拼装设备信息行_含关键字段() {
+        let 行 = 拼装设备信息行(&样例设备());
+        assert!(行.contains("i9-14900HX"), "{行}");
+        assert!(行.contains("24 核"), "{行}");
+        assert!(行.contains("32 GB"), "{行}");
+        assert!(行.contains("RTX 4060"), "{行}");
+        assert!(行.contains("（8 GB）"), "显存应带括号标注：{行}");
+        assert!(行.contains("2560x1600"), "{行}");
+        assert!(行.contains("Windows 11 Pro 24H2"), "{行}");
+        assert!(行.contains("Build 22631"), "{行}");
+    }
+
+    #[test]
+    fn 拼装设备信息行_缺数据用占位符不崩溃() {
+        let 行 = 拼装设备信息行(&设备信息::default());
+        assert!(行.contains("? 核"), "{行}");
+        assert!(行.contains("内存 ?"), "{行}");
+        assert!(行.contains("GPU ?"), "{行}");
+        assert!(行.contains("屏幕 ?"), "{行}");
+        assert!(!行.contains("（0 GB）"), "显存 0 不该显示：{行}");
+    }
+}
