@@ -738,13 +738,11 @@ pub fn 完成上报(参: &选项, r: &结果, 用时: f32) -> String {
     let 地板 = crate::engine::decode::读解码地板(&参.视频);
     let 指标 = crate::log_text::指标行(r.总帧, 用时, 参.fps, 地板);
     let 输出路径 = 参.输出.to_string_lossy();
+    // 文案统一由 log_text 维护（i18n 时只翻这一层；引擎不拼用户可见文案）
     if r.直通 {
-        format!("导出完成（关键帧直通；{指标}）：{输出路径}")
+        crate::log_text::完成文案_直通(&输出路径, &指标)
     } else {
-        format!(
-            "导出完成（视觉无损重编码 · {}；{指标}）：{输出路径}",
-            r.实际编码器
-        )
+        crate::log_text::完成文案_重编码(&输出路径, &r.实际编码器, &指标)
     }
 }
 

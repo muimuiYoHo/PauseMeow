@@ -223,6 +223,18 @@ pub fn 导出成功_重编码(
     )
 }
 
+/// 导出完成的「完成文案」（系统通知 / 日志用）：关键帧直通。
+///
+/// 放在本模块 = 引擎对用户可见文本的单一维护点；引擎只算指标，不拼通知文案。
+pub fn 完成文案_直通(输出路径: &str, 指标: &str) -> String {
+    format!("导出完成（关键帧直通；{指标}）：{输出路径}")
+}
+
+/// 导出完成的「完成文案」：视觉无损重编码。
+pub fn 完成文案_重编码(输出路径: &str, 编码器: &str, 指标: &str) -> String {
+    format!("导出完成（视觉无损重编码 · {编码器}；{指标}）：{输出路径}")
+}
+
 pub const 日志_模板加载失败: &str = "游戏 HUD 模板加载失败";
 
 pub fn 拼装日志_帧差完成(帧: usize) -> String {
@@ -506,5 +518,26 @@ mod tests {
     fn 阶段_HUD_含总数与不含总数() {
         assert_eq!(阶段_HUD(5, Some(20)), "② HUD 识别 5 / 20 帧");
         assert_eq!(阶段_HUD(5, None), "② HUD 识别 5 帧");
+    }
+}
+
+#[cfg(test)]
+mod 完成文案测试 {
+    use super::*;
+
+    #[test]
+    fn 完成文案_直通_含路径与指标() {
+        let s = 完成文案_直通("D:/out.mp4", "1.0s · 2.0× 实时");
+        assert!(s.contains("关键帧直通"), "{s}");
+        assert!(s.contains("D:/out.mp4"), "{s}");
+        assert!(s.contains("2.0× 实时"), "{s}");
+    }
+
+    #[test]
+    fn 完成文案_重编码_含编码器() {
+        let s = 完成文案_重编码("D:/out.mp4", "hevc_nvenc", "0.5s · 4.0× 实时");
+        assert!(s.contains("视觉无损重编码"), "{s}");
+        assert!(s.contains("hevc_nvenc"), "{s}");
+        assert!(s.contains("4.0× 实时"), "{s}");
     }
 }
