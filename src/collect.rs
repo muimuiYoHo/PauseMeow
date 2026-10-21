@@ -20,6 +20,7 @@
 //!
 //! 密钥流 = 固定种子 + 位置扰动，所以开发端能用 [`喵解密`] 原样解回来。
 
+use crate::log_codes as 码;
 use std::path::PathBuf;
 
 /// `依赖/信息采集.ini`
@@ -44,7 +45,12 @@ pub fn 检查是否需要询问() -> bool {
 
 /// 读（文件不在 / 读坏了都返回默认值）。
 pub fn 读取采集设置() -> 采集设置 {
-    let Ok(t) = std::fs::read_to_string(读取采集配置路径()) else {
+    let 配置路径 = 读取采集配置路径();
+    let Ok(t) = std::fs::read_to_string(&配置路径) else {
+        码::记日志(
+            码::采集配置读取失败,
+            format!("{} 读不出来，按默认值（未询问）处理", 配置路径.display()),
+        );
         return 采集设置::default();
     };
     let mut 设 = 采集设置::default();
@@ -82,7 +88,18 @@ pub fn 写入采集设置(设: &采集设置) -> std::io::Result<()> {
     let 路 = 读取采集配置路径();
     let 临 = 路.with_extension("ini.tmp");
     std::fs::write(&临, 文)?;
-    std::fs::rename(&临, &路)
+    std::fs::rename(&临, &路)?;
+    码::记日志(
+        码::采集配置写入,
+        format!(
+            "{} · 同意={} · 邮箱={} · 已上传={}",
+            路.display(),
+            设.同意,
+            if 设.邮箱.trim().is_empty() { "未填" } else { "已填" },
+            设.已上传 as u8,
+        ),
+    );
+    Ok(())
 }
 
 /// 组装"要上传的内容"（明文，交给 [`喵加密`] 之前的样子）。
@@ -116,10 +133,22 @@ pub fn 读取上报地址() -> String {
 /// * `blob` = [`喵加密`] 的结果
 /// * `v`    = 程序版本（方便服务端分桶）
 pub fn 上报采集信息(邮箱: &str) -> Result<String, String> {
+    let 起 = std::time::Instant::now();
     let 明文 = 拼装待上传内容(邮箱);
     let 密 = 喵加密(明文.as_bytes());
+    码::记日志(
+        码::采集加密,
+        format!("明文 {} 字节 → 密文 {} 字符（不落明文）", 明文.len(), 密.chars().count()),
+    );
     let 体 = format!("v={}&blob={}", 读取程序版本(), 编码URL参数(&密));
     let 址 = 读取上报地址();
+    码::记日志(
+        码::采集请求,
+        format!(
+            "POST {址} · 请求体 {} 字符 · 连接超时 8s / 总超时 20s",
+            体.chars().count()
+        ),
+    );
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(8))
@@ -133,11 +162,20 @@ pub fn 上报采集信息(邮箱: &str) -> Result<String, String> {
         .send_string(&体)
         .map_err(|e| format!("POST {址}：{e}"))?;
 
+    let 状态码 = 回.status();
     let 文 = 回
         .into_string()
         .map_err(|e| format!("读响应：{e}"))?
         .trim()
         .to_string();
+    码::记日志(
+        码::采集响应,
+        format!(
+            "HTTP {状态码} · 响应 {} 字节 · 耗时 {} ms",
+            文.len(),
+            起.elapsed().as_millis()
+        ),
+    );
     Ok(format!(
         "{} 字符 → {} 回复：{}",
         密.chars().count(),
@@ -146,7 +184,7 @@ pub fn 上报采集信息(邮箱: &str) -> Result<String, String> {
     ))
 }
 
-/// 程序版本（`0.2.2`）。
+/// 程序版本（`0.3.0`）。
 pub fn 读取程序版本() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
@@ -335,7 +373,7 @@ mod tests {
     /// 肉眼看一下输出长什么样：`cargo test 喵加密_示例 -- --nocapture`
     #[test]
     fn 喵加密_示例() {
-        let 密 = 喵加密("版本=0.2.2 设备=i9-14900HX + RTX 4060".as_bytes());
+        let 密 = 喵加密("版本=0.3.0 设备=i9-14900HX + RTX 4060".as_bytes());
         println!("喵加密示例（{} 字符）：{密}", 密.chars().count());
     }
 

@@ -275,24 +275,6 @@ impl Default for 插件窗态 {
     }
 }
 
-/// 文件选择器的共享状态（2026-10-20：原生窗口用 —— 回调借不到 `&mut App`）。
-pub struct 选择器态 {
-    pub dir: std::path::PathBuf,
-    pub sel: Option<std::path::PathBuf>,
-    /// 0 无 / 1 分析 / 2 关闭
-    pub 动作: u8,
-}
-
-impl Default for 选择器态 {
-    fn default() -> Self {
-        Self {
-            dir: std::env::current_dir().unwrap_or_default(),
-            sel: None,
-            动作: 0,
-        }
-    }
-}
-
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 当前页面（路由）
@@ -325,12 +307,10 @@ pub struct App {
     设备已记: bool,
     /// 窗口风格：0 自动 / 1 Win11 亚克力 / 2 Win10 高斯 / 3 关
     窗口风格: u8,
-    /// 文件选择器的共享态（原生窗口）
-    /// ⚠️ 已无入口（2026-10-21 用户：系统文件选择更好，不要两个一样的功能）
-    #[allow(dead_code)]
-    picker_态: std::sync::Arc<std::sync::Mutex<选择器态>>,
     /// 插件窗口的共享态（原生窗口）
     插件态: std::sync::Arc<std::sync::Mutex<插件窗态>>,
+    /// 插件详情窗的共享态（原生窗口用）：0 无 / 1 请求下载 / 2 关窗
+    插件详情态: [std::sync::Arc<std::sync::Mutex<u8>>; 4],
     /// 信息采集窗（首次启动询问；`采集态` 是它的共享态）
     采集窗: bool,
     采集态: std::sync::Arc<std::sync::Mutex<采集窗态>>,
@@ -491,7 +471,6 @@ pub struct App {
     /// 插件详情子窗各自的开合（索引 = 插件列表项；窗口标题 = 项名称 —— 2026-10-17 用户要求）
     插件详情: [bool; 4],
     #[allow(dead_code)]
-    show_picker: bool,
     #[allow(dead_code)]
     picker_dir: std::path::PathBuf,
     #[allow(dead_code)]
@@ -631,6 +610,10 @@ pub struct App {
     上次进度档: u8,
     /// 关闭请求记过没
     已记关闭请求: bool,
+    /// 上次打开的子窗口名单（UI 日志：对比出开/关）
+    上次子窗: Vec<&'static str>,
+    /// 上次各下载任务的进度档（0..=10，每 10% 一条）
+    上次下载档: std::collections::HashMap<String, u8>,
 }
 
 /// 时间码（PR 风）：`HH:MM:SS:FF`。
@@ -784,8 +767,10 @@ impl App {
             上次查颜色: std::time::Instant::now(),
             设备已记: false,
             窗口风格: 0,
-            picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
             插件态: std::sync::Arc::new(std::sync::Mutex::new(插件窗态::default())),
+            插件详情态: std::array::from_fn(|_| {
+                std::sync::Arc::new(std::sync::Mutex::new(0u8))
+            }),
             采集窗: 要显示窗("collect") || crate::collect::检查是否需要询问(),
             采集态: std::sync::Arc::new(std::sync::Mutex::new(采集窗态::default())),
             应用图标: None,
@@ -874,7 +859,6 @@ impl App {
                 || std::env::var("ZT_SHOW").map(|v| v == "selftest").unwrap_or(false),
             show_about: [要显示窗("about"), false, false],
             插件详情: [false; 4],
-            show_picker: 要显示窗("picker"),
             picker_dir: std::env::current_dir().unwrap_or_else(|_| ".".into()),
             picker_sel: None,
             log_filter: String::new(),
@@ -936,6 +920,8 @@ impl App {
             上次阶段: String::new(),
             上次进度档: 0,
             已记关闭请求: false,
+            上次子窗: Vec::new(),
+            上次下载档: std::collections::HashMap::new(),
         };
         // ── 恢复持久化的性能设置（2026-10-15）──
         // 顺序在最后：清缓存/迁移旧位文件等启动动作都在各字段就绪之后。
@@ -944,6 +930,51 @@ impl App {
         if std::env::var_os("ZT_NEW").is_some() || 要显示窗("new") {
             app.新建项目();
         }
+        // 调试/自动化：ZT_SHOW=details（或 all）一次打开 4 个插件详情窗
+        if 要显示窗("details") {
+            app.插件详情 = [true; 4];
+        }
+
+        // ── Core：信息采集询问判定（ini 状态 + 是否弹窗 + 环境覆盖）──
+        let 采集设 = crate::collect::读取采集设置();
+        let 采集ini存在 = crate::collect::读取采集配置路径().exists();
+        码::记日志(
+            码::采集询问判定,
+            format!(
+                "ini {} · 同意={} · 邮箱={} · 已上传={}",
+                if 采集ini存在 { "存在" } else { "不存在（首次询问）" },
+                match 采集设.同意 {
+                    0 => "未选择",
+                    1 => "同意",
+                    2 => "拒绝",
+                    _ => "未知",
+                },
+                if 采集设.邮箱.trim().is_empty() { "未填" } else { "已填" },
+                采集设.已上传 as u8,
+            ),
+        );
+        if app.采集窗 {
+            码::记日志(
+                码::采集窗口打开,
+                format!(
+                    "原因：{} · 上报地址：{}",
+                    if !采集ini存在 {
+                        "首次启动（ini 不存在）"
+                    } else {
+                        "ZT_SHOW=collect 调试打开"
+                    },
+                    if std::env::var("ZT_COLLECT_URL").is_ok() {
+                        "ZT_COLLECT_URL 覆盖"
+                    } else {
+                        "默认开发云"
+                    },
+                ),
+            );
+            if let Ok(阶段) = std::env::var("ZT_COLLECT_STAGE") {
+                码::记日志(码::采集窗口阶段, format!("ZT_COLLECT_STAGE={阶段}（排版预览）"));
+            }
+        }
+
         // ── Core：界面构造完成（启动链最后一条，带关键状态）──
         码::记日志(
             码::界面初始化,
@@ -1572,6 +1603,7 @@ impl App {
         for m in 消息集 {
             match m {
                 T::下载消息::进度(已, 总) => {
+                    self.记下载进度("ffmpeg", 已, 总);
                     let t = self
                         .下载
                         .as_ref()
@@ -1581,6 +1613,7 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::下载消息::完成(源, 摘要) => {
+                    self.上次下载档.remove("ffmpeg");
                     码::记日志(码::插件下载完成, format!("{源}（{摘要}）"));
                     码::记日志(码::组件下载进度, T::拼装日志_下载开始(&源));
                     码::记日志(码::组件下载进度, T::拼装日志_下载完成(
@@ -1661,10 +1694,12 @@ impl App {
         for m in 消息集 {
             match m {
                 T::MUI下载消息::进度(已, 总) => {
+                    self.记下载进度("ffmpeg_mui", 已, 总);
                     self.mui下载 = Some((已, 总));
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::MUI下载消息::完成(p) => {
+                    self.上次下载档.remove("ffmpeg_mui");
                     码::记日志(码::组件下载进度, format!(
                             "ffmpeg_mui 下载完成：{}（已自动开启 GPU 混合）",
                             p.display()
@@ -1757,10 +1792,12 @@ impl App {
         for m in 消息集 {
             match m {
                 T::DLSS下载消息::进度(名, 已, 总) => {
+                    self.记下载进度(&名, 已, 总);
                     self.dlss下载 = Some((名, 已, 总));
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::DLSS下载消息::完成(名, p) => {
+                    self.上次下载档.remove(&名);
                     码::记日志(码::组件下载进度, format!("组件 {名} 就位：{}", p.display()));
                     self.dlss下载 = None;
                     if self.show_components {
@@ -1768,6 +1805,7 @@ impl App {
                     }
                 }
                 T::DLSS下载消息::失败(名, e) => {
+                    self.上次下载档.remove(&名);
                     码::记日志(码::组件下载失败, format!("组件 {名} 下载/就位失败：{e}"));
                     self.dlss下载 = None;
                 }
@@ -1839,188 +1877,6 @@ impl App {
                 None => 1,
             };
             g.进度[i] = 进度.unwrap_or((0, 0));
-        }
-    }
-
-    fn 插件窗口内容(&mut self, ui: &mut egui::Ui) {
-        ui.label(T::插件_说明);
-        ui.add_space(6.0);
-        crate::theme::内部分隔线(ui);
-        ui.add_space(6.0);
-
-        // ── 四个插件项（2026-10-17 用户要求「列表放 4 个项」，预增「音频提纯」）──
-        // 列表一行一项：**项名可点 → 该项自己的详情子窗**（子窗标题 = 项名称）；
-        // 行右侧只留一枚状态徽章（就绪 / 缺失 / 下载中 / 筹备中），明细都在子窗里。
-        for i in 0..4usize {
-            let (态, 按钮) = match i {
-                0 => {
-                    let 进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
-                    match 进度 {
-                        Some(p) => (插件态::下载中(p), None),
-                        None if self.组件快照.mui => (插件态::就绪, None),
-                        None => (插件态::缺失, Some(T::组件_下载)),
-                    }
-                }
-                3 => (插件态::筹备中, None),
-                _ => {
-                    let 组成 = if i == 1 {
-                        engine::dlss::CUDA插件组成
-                    } else {
-                        engine::dlss::DLSS插件组成
-                    };
-                    let 缺 = engine::dlss::插件缺失项(组成);
-                    let 进度 = self
-                        .dlss下载
-                        .as_ref()
-                        .filter(|(n, _, _)| 组成.iter().any(|(_, f)| f == n))
-                        .map(|(_, 已, 总)| (*已, *总));
-                    match 进度 {
-                        Some(p) => (插件态::下载中(p), None),
-                        None if 缺.is_empty() => (插件态::就绪, None),
-                        None => (插件态::缺失, Some(T::插件_下载缺失)),
-                    }
-                }
-            };
-            let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 态, 按钮);
-            if 点名 {
-                self.插件详情[i] = true;
-            }
-            if 点钮 {
-                match i {
-                    0 => self.开始下载mui(),
-                    1 => self.开始下载插件(engine::dlss::CUDA插件组成),
-                    2 => self.开始下载插件(engine::dlss::DLSS插件组成),
-                    _ => {}
-                }
-            }
-            ui.add_space(2.0);
-            crate::theme::内部分隔线(ui);
-            ui.add_space(4.0);
-        }
-
-        ui.add_space(2.0);
-        组件子行(ui, "NGX 核心（驱动自带，无需下载）", self.组件快照.核心, "");
-        ui.add_space(6.0);
-        if ui.small_button(T::组件_刷新).clicked() {
-            self.刷新组件快照();
-        }
-    }
-
-    /// 插件详情子窗内容（索引：0=mui / 1=CUDA / 2=DLSS / 3=音频提纯）。
-    /// 由 `windows()` 以**项名称**为标题打开 —— 2026-10-17 用户要求。
-    fn 插件详情窗内容(&mut self, ui: &mut egui::Ui, i: usize) {
-        match i {
-            0 => {
-                ui.label(T::插件_mui说明);
-                ui.add_space(6.0);
-                let 进度 = self.mui下载.as_ref().map(|(已, 总)| (*已, *总));
-                match 进度 {
-                    Some((已, 总)) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            if 总 > 0 {
-                                crate::theme::下载进度条(ui, 已, 总);
-                            } else {
-                                ui.label(T::组件_下载中);
-                            }
-                        });
-                    }
-                    None if self.组件快照.mui => {
-                        ui.colored_label(egui::Color32::from_rgb(80, 190, 110), T::组件_就绪);
-                    }
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(egui::Color32::from_rgb(230, 170, 70), T::组件_缺失);
-                            if ui.button(T::组件_下载).clicked() {
-                                self.开始下载mui();
-                            }
-                        });
-                    }
-                }
-            }
-            1 | 2 => {
-                if i == 1 {
-                    ui.label(T::插件_cuda说明);
-                } else {
-                    ui.label(T::插件_dlss说明);
-                }
-                ui.add_space(6.0);
-                if i == 1 {
-                    组件子行(
-                        ui,
-                        &format!("超分工具 {}", engine::dlss::工具名),
-                        self.组件快照.工具超分,
-                        "",
-                    );
-                    组件子行(
-                        ui,
-                        &format!("DLISR 引擎 {}", engine::dlss::引擎名),
-                        self.组件快照.dlisr,
-                        "",
-                    );
-                } else {
-                    组件子行(
-                        ui,
-                        &format!("帧生成工具 {}", engine::dlss::帧生成工具名),
-                        self.组件快照.工具zt,
-                        "",
-                    );
-                    组件子行(
-                        ui,
-                        &format!("帧生成引擎 {}", engine::dlss::帧生成引擎名),
-                        self.组件快照.帧生成.is_some(),
-                        self.组件快照.帧生成.as_deref().unwrap_or(""),
-                    );
-                    组件子行(
-                        ui,
-                        &format!("DLAA 引擎 {}", engine::dlss::DLAA引擎名),
-                        self.组件快照.dlaa.is_some(),
-                        self.组件快照.dlaa.as_deref().unwrap_or(""),
-                    );
-                }
-                ui.add_space(6.0);
-                let 组成 = if i == 1 {
-                    engine::dlss::CUDA插件组成
-                } else {
-                    engine::dlss::DLSS插件组成
-                };
-                let 缺 = engine::dlss::插件缺失项(组成);
-                let 进度 = self
-                    .dlss下载
-                    .as_ref()
-                    .filter(|(n, _, _)| 组成.iter().any(|(_, f)| f == n))
-                    .map(|(_, 已, 总)| (*已, *总));
-                match 进度 {
-                    Some((已, 总)) => {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            if 总 > 0 {
-                                crate::theme::下载进度条(ui, 已, 总);
-                            } else {
-                                ui.label(T::组件_下载中);
-                            }
-                        });
-                    }
-                    None if 缺.is_empty() => {
-                        ui.colored_label(egui::Color32::from_rgb(80, 190, 110), T::组件_就绪);
-                    }
-                    None => {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(egui::Color32::from_rgb(230, 170, 70), T::组件_缺失);
-                            if ui.button(T::插件_下载缺失).clicked() {
-                                self.开始下载插件(组成);
-                            }
-                        });
-                    }
-                }
-            }
-            _ => {
-                ui.label(T::插件_提纯说明);
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(T::插件_筹备中).color(crate::theme::弱文字色(ui)),
-                );
-            }
         }
     }
 
@@ -2221,6 +2077,18 @@ impl App {
                     self.吞吐,
                 ),
             );
+        }
+
+        // ── UI：子窗口开/关留痕（集中对比，只在这一个地方判断）──
+        let 子窗 = self.子窗名单();
+        if 子窗 != self.上次子窗 {
+            for 名 in 子窗.iter().filter(|名| !self.上次子窗.contains(名)) {
+                码::记日志(码::子窗口打开, *名);
+            }
+            for 名 in self.上次子窗.iter().filter(|名| !子窗.contains(名)) {
+                码::记日志(码::子窗口关闭, *名);
+            }
+            self.上次子窗 = 子窗;
         }
 
         // 首帧：先探测本机 ffmpeg（后台线程，不阻塞首帧）
@@ -2429,7 +2297,12 @@ impl App {
                         ui.close();
                     }
                     if ui.button(T::编辑_清空日志).clicked() {
+                        let 原行数 = {
+                            let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                            g.日志行.len()
+                        };
                         self.shared.lock().unwrap_or_else(|e| e.into_inner()).日志行.clear();
+                        码::记日志(码::日志面板动作, format!("清空面板（{原行数} 行；磁盘日志保留）"));
                         ui.close();
                     }
                 });
@@ -4249,8 +4122,12 @@ impl App {
             ui.label(T::日志_过滤);
             ui.add(egui::TextEdit::singleline(&mut self.log_filter).desired_width(200.0));
             if ui.button(T::日志_复制全部).clicked() {
-                let txt = self.shared.lock().unwrap_or_else(|e| e.into_inner()).日志行.join("\n");
+                let (txt, 行数) = {
+                    let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                    (g.日志行.join("\n"), g.日志行.len())
+                };
                 ui.ctx().copy_text(txt);
+                码::记日志(码::日志面板动作, format!("复制全部（{行数} 行）"));
                 self.selftest.mark("剪贴板读写", "已复制日志");
             }
         });
@@ -4439,6 +4316,9 @@ impl App {
                     {
                         // 点 X = 暂不上传（也算一种明确选择）
                         let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
+                        if g.动作 != 2 {
+                            码::记日志(码::采集窗口关闭, "用户点 X 关闭（视为暂不上传）");
+                        }
                         g.动作 = 2;
                         return;
                     }
@@ -4514,6 +4394,13 @@ impl App {
                                             // **自己不阻塞**：立刻切「上传中」，HTTP 丢线程
                                             g.阶段 = 1;
                                             g.结果.clear();
+                                            码::记日志(
+                                                码::采集窗口阶段,
+                                                format!(
+                                                    "询问 → 上传中（邮箱{}）",
+                                                    if g.邮箱.trim().is_empty() { "未填" } else { "已填" },
+                                                ),
+                                            );
                                             let 态2 = 态.clone();
                                             let 邮箱 = g.邮箱.clone();
                                             std::thread::spawn(move || {
@@ -4537,6 +4424,14 @@ impl App {
                                                             (3u8, e)
                                                         }
                                                     };
+                                                码::记日志(
+                                                    码::采集窗口阶段,
+                                                    if 阶段 == 2 {
+                                                        "上传中 → 成功"
+                                                    } else {
+                                                        "上传中 → 失败"
+                                                    },
+                                                );
                                                 let mut g2 = 态2
                                                     .lock()
                                                     .unwrap_or_else(|e| e.into_inner());
@@ -4555,6 +4450,7 @@ impl App {
                                                 码::记日志(码::信息采集失败, format!("写 ini：{e}"));
                                             }
                                             码::记日志(码::采集选择, "暂不上传");
+                                            码::记日志(码::采集窗口关闭, "用户选择：暂不上传");
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
                                             });
@@ -4596,6 +4492,7 @@ impl App {
                                     ui.add_space(22.0);
                                     绘制底部栏(ui, "这条已经存进数据库了", 112.0, |ui| {
                                         if 绘制主按钮(ui, "完成") {
+                                            码::记日志(码::采集窗口关闭, "成功页点「完成」");
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
                                             });
@@ -4620,6 +4517,7 @@ impl App {
                                     ui.add_space(22.0);
                                     绘制底部栏(ui, "记录已写进日志", 112.0, |ui| {
                                         if 绘制次按钮(ui, "关闭") {
+                                            码::记日志(码::采集窗口关闭, "失败页点「关闭」");
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
                                             });
@@ -4819,6 +4717,13 @@ impl App {
             }
         }
 
+
+        // ── 插件详情（每项一个原生窗口；由插件窗的行点击打开）──
+        for i in 0..4usize {
+            if self.插件详情[i] {
+                self.插件详情窗(ctx, i);
+            }
+        }
 
         // ⚠️ 「确认导出」模态框**已删除**。它的入口本来就只有 帮助 → 对话框
         //    （一个演示），导出按钮一直是直接开跑的 —— 于是它就是一块**够不到的死代码**，
@@ -5093,7 +4998,7 @@ impl App {
             self.selftest.mark("剪贴板读写", "收到粘贴事件");
         }
         if ctrl_o {
-            self.show_picker = true;
+            self.open_system_dialog();
         }
         if space {
             let 播 = !self.playing;
@@ -7439,10 +7344,213 @@ impl App {
 
     // ── 总布局 ──
     /// 是否还有子窗口开着（决定主界面要不要保持重绘）。
+    /// 当前打开的子窗口名单（UI 日志：`tick` 里对比出开/关）。
+    fn 子窗名单(&self) -> Vec<&'static str> {
+        let mut 名单 = Vec::new();
+        if self.新建窗 {
+            名单.push("新建项目");
+        }
+        if self.show_components {
+            名单.push("插件");
+        }
+        for i in 0..4 {
+            if self.插件详情[i] {
+                名单.push(crate::ui_text::插件_项名(i));
+            }
+        }
+        for (i, 开) in self.show_about.iter().enumerate() {
+            if *开 {
+                名单.push(crate::ui_text::帮助_条目[i]);
+            }
+        }
+        if self.export_report.is_some() {
+            名单.push("导出结果");
+        }
+        if self.采集窗 {
+            名单.push("信息采集");
+        }
+        名单
+    }
+
+    /// 插件详情子窗（原生窗口）：只读快照渲染，按钮/关闭通过 `插件详情态` 回传
+    /// （`show_viewport_deferred` 借不到 `&mut App`）。
+    fn 插件详情窗(&mut self, ctx: &egui::Context, i: usize) {
+        let 视口 = egui::ViewportId::from_hash_of(("插件详情", i));
+        let 态 = self.插件详情态[i].clone();
+        // 子窗回传：1 = 请求下载 / 2 = 关窗
+        {
+            let mut 动作 = 态.lock().unwrap_or_else(|e| e.into_inner());
+            match *动作 {
+                1 => {
+                    *动作 = 0;
+                    match i {
+                        0 => self.开始下载mui(),
+                        1 => self.开始下载插件(engine::dlss::CUDA插件组成),
+                        2 => self.开始下载插件(engine::dlss::DLSS插件组成),
+                        _ => {}
+                    }
+                }
+                2 => {
+                    *动作 = 0;
+                    self.插件详情[i] = false;
+                    ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        // 只读快照（闭包借不到 &mut self，数据在这里算好）
+        let 快照 = self.组件快照.clone();
+        let 说明: &'static str = match i {
+            0 => crate::ui_text::插件_mui说明,
+            1 => crate::ui_text::插件_cuda说明,
+            2 => crate::ui_text::插件_dlss说明,
+            _ => crate::ui_text::插件_提纯说明,
+        };
+        let mut 行们: Vec<(String, bool, String)> = Vec::new();
+        let mut 组成缺 = false;
+        let mut 进度: Option<(u64, u64)> = None;
+        match i {
+            0 => {
+                组成缺 = !快照.mui;
+                进度 = self.mui下载;
+            }
+            1 | 2 => {
+                if i == 1 {
+                    行们.push((
+                        format!("超分工具 {}", engine::dlss::工具名),
+                        快照.工具超分,
+                        String::new(),
+                    ));
+                    行们.push((
+                        format!("DLISR 引擎 {}", engine::dlss::引擎名),
+                        快照.dlisr,
+                        String::new(),
+                    ));
+                } else {
+                    行们.push((
+                        format!("帧生成工具 {}", engine::dlss::帧生成工具名),
+                        快照.工具zt,
+                        String::new(),
+                    ));
+                    行们.push((
+                        format!("帧生成引擎 {}", engine::dlss::帧生成引擎名),
+                        快照.帧生成.is_some(),
+                        快照.帧生成.clone().unwrap_or_default(),
+                    ));
+                    行们.push((
+                        format!("DLAA 引擎 {}", engine::dlss::DLAA引擎名),
+                        快照.dlaa.is_some(),
+                        快照.dlaa.clone().unwrap_or_default(),
+                    ));
+                }
+                let 组成 = if i == 1 {
+                    engine::dlss::CUDA插件组成
+                } else {
+                    engine::dlss::DLSS插件组成
+                };
+                组成缺 = !engine::dlss::插件缺失项(组成).is_empty();
+                进度 = self
+                    .dlss下载
+                    .as_ref()
+                    .filter(|(名, _, _)| 组成.iter().any(|(_, f)| f == 名))
+                    .map(|(_, 已, 总)| (*已, *总));
+            }
+            _ => {}
+        }
+        let 标题 = crate::ui_text::插件_项名(i);
+        let 深色 = self.dark;
+        let 构 = egui::ViewportBuilder::default()
+            .with_title(标题)
+            .with_inner_size([560.0, 360.0])
+            .with_min_inner_size([380.0, 220.0])
+            .with_resizable(true)
+            .with_minimize_button(true)
+            .with_transparent(true);
+        ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
+            // 子 viewport 有自己的一套 visuals —— 显式按应用主题刷一遍，避免"深色应用里蹦出白窗"
+            crate::theme::应用(ui.ctx(), 深色);
+            if ui.ctx().input(|i2| i2.viewport().close_requested()) {
+                *态.lock().unwrap_or_else(|e| e.into_inner()) = 2;
+            }
+            let 遮 = if ui.visuals().dark_mode {
+                egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
+            };
+            ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::NONE
+                        .inner_margin(egui::Margin::same(14))
+                        .fill(遮),
+                )
+                .show_inside(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.label(说明);
+                            ui.add_space(6.0);
+                            crate::theme::内部分隔线(ui);
+                            ui.add_space(6.0);
+                            for (名, 就绪, 版本) in &行们 {
+                                组件子行(ui, 名, *就绪, 版本);
+                            }
+                            ui.add_space(8.0);
+                            if i == 3 {
+                                ui.label(
+                                    egui::RichText::new(crate::ui_text::插件_筹备中)
+                                        .color(crate::theme::弱文字色(ui)),
+                                );
+                            } else if let Some((已, 总)) = 进度 {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    if 总 > 0 {
+                                        crate::theme::下载进度条(ui, 已, 总);
+                                    } else {
+                                        ui.label(crate::ui_text::组件_下载中);
+                                    }
+                                });
+                            } else if 组成缺 {
+                                ui.horizontal(|ui| {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(230, 170, 70),
+                                        crate::ui_text::组件_缺失,
+                                    );
+                                    if ui.button(crate::ui_text::组件_下载).clicked() {
+                                        *态.lock().unwrap_or_else(|e| e.into_inner()) = 1;
+                                    }
+                                });
+                            } else {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(80, 190, 110),
+                                    crate::ui_text::组件_就绪,
+                                );
+                            }
+                        });
+                });
+        });
+    }
+
+    /// 下载进度留痕：每 10% 一条（同一任务档位不回退；完成/失败时清掉档位）。
+    fn 记下载进度(&mut self, 任务: &str, 已: u64, 总: u64) {
+        if 总 == 0 {
+            return;
+        }
+        let 档 = ((已 as f32 / 总 as f32).clamp(0.0, 1.0) * 10.0).floor() as u8;
+        let 上次 = self.上次下载档.get(任务).copied().unwrap_or(0);
+        if 档 > 上次 {
+            self.上次下载档.insert(任务.to_owned(), 档);
+            码::记日志(
+                码::下载进度,
+                format!("{任务} {}/{} · {:.0}%", 已, 总, 已 as f32 / 总 as f32 * 100.0),
+            );
+        }
+    }
+
     fn 判断有子窗(&self) -> bool {
         self.采集窗
             || self.show_components
-            || self.show_picker
             || self.export_report.is_some()
             || self.show_about.iter().any(|&b| b)
             || self.新建窗
@@ -7829,7 +7937,7 @@ fn 关于_本喵页(ui: &mut egui::Ui) {
     );
     ui.add_space(6.0);
     crate::theme::内部分隔线(ui);
-    ui.label(format!("暂停喵 · beta2 · v{}", env!("CARGO_PKG_VERSION")));
+    ui.label(format!("暂停喵 · v{}", env!("CARGO_PKG_VERSION")));
     ui.label(T::关于_版本("0.36.2", "0.36.2"));
 }
 
