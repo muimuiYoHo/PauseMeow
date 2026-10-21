@@ -666,7 +666,7 @@ fn 绘制次按钮(ui: &mut egui::Ui, 文: &str) -> bool {
 /// 对话框底部操作栏：左边一句弱提示，右边若干按钮（**从右往左**排）。
 ///
 /// `按钮` 里按「从右到左」的顺序返回 —— 第一个是最靠右的主按钮。
-fn 绘制底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egui::Ui)) {
+fn 绘制底部栏(ui: &mut egui::Ui, 提示: &str, 预留: f32, 按钮: impl FnOnce(&mut egui::Ui)) {
     crate::theme::内部分隔线(ui);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
@@ -674,12 +674,9 @@ fn 绘制底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egu
         if !提示.is_empty() {
             ui.weak(提示);
         }
-        // ⚠️ **不要用 `with_layout` 放按钮**（2026-10-21 真 bug）：
-        // `horizontal` 里嵌 `with_layout(right_to_left)` 时，里面的按钮**画得出来
-        // 但点不动**（交互矩形算错）。改成自己算剩余宽度往右推。
-        //
-        // 两个按钮的宽度得由调用方"声明"——这里用固定预留：主/次按钮各 112 + 间距 12。
-        let 预留 = 112.0 * 2.0 + 12.0;
+        // 按钮个数/宽度由调用方声明（`预留`）—— 写死成两个按钮，
+        // 只有「完成」一个按钮的那屏就会偏左（2026-10-21 用户实拍）。
+        // 不用 `with_layout(right_to_left)`：那种嵌套在这个布局里交互容易出问题。
         let 剩 = ui.available_width() - 预留;
         if 剩 > 0.0 {
             ui.add_space(剩);
@@ -4518,7 +4515,7 @@ impl App {
                                             .desired_width(f32::INFINITY),
                                     );
                                     ui.add_space(22.0);
-                                    绘制底部栏(ui, "以后可以在 ini 里改", |ui| {
+                                    绘制底部栏(ui, "以后可以在 ini 里改", 112.0 * 2.0 + 12.0, |ui| {
                                         if 绘制主按钮(ui, "同意并上传") {
                                             // **自己不阻塞**：立刻切「上传中」，HTTP 丢线程
                                             g.阶段 = 1;
@@ -4598,7 +4595,7 @@ impl App {
                                     ui.add_space(12.0);
                                     绘制详情框(ui, ui.visuals().dark_mode, &g.结果);
                                     ui.add_space(22.0);
-                                    绘制底部栏(ui, "这条已经存进数据库了", |ui| {
+                                    绘制底部栏(ui, "这条已经存进数据库了", 112.0, |ui| {
                                         if 绘制主按钮(ui, "完成") {
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
@@ -4619,7 +4616,7 @@ impl App {
                                         "不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。",
                                     );
                                     ui.add_space(22.0);
-                                    绘制底部栏(ui, "记录已写进日志", |ui| {
+                                    绘制底部栏(ui, "记录已写进日志", 112.0, |ui| {
                                         if 绘制次按钮(ui, "关闭") {
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
@@ -4977,7 +4974,7 @@ impl App {
                                 Some(p) => p.display().to_string(),
                                 None => T::选择器_未选择.to_string(),
                             };
-                            绘制底部栏(ui, &选中提示, |ui| {
+                            绘制底部栏(ui, &选中提示, 112.0, |ui| {
                                 if 绘制主按钮(ui, T::选择器_分析) {
                                     g.动作 = 1;
                                 }
@@ -5086,7 +5083,7 @@ impl App {
                                 }
                             }
                             ui.add_space(22.0);
-                            绘制底部栏(ui, "", |ui| {
+                            绘制底部栏(ui, "", 112.0, |ui| {
                                 if 绘制主按钮(ui, T::导出结果_确定) {
                                     ui.ctx()
                                         .data_mut(|d| d.insert_temp(关id, true));
