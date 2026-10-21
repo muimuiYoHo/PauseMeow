@@ -538,6 +538,14 @@ pub struct App {
     吸附停留: u32,
     /// 本帧要描的焦点环（所有面板画完后统一画 —— 2026-10-17 修「边框融合」）
     焦点框: Option<(egui::LayerId, egui::Rect)>,
+    /// 本帧各面板的**实际矩形**（画焦点环前用来夹一次边界）。
+    ///
+    /// 背景（2026-10-21 用户报「节目和操作面板的焦点边框融合」）：
+    /// egui 0.36 的 `CentralPanel::show` 在「从开始页切进工作页」那一帧，
+    /// `response.rect` 可能没有扣掉右侧停靠面板（实测 预览 区右边界 = 1507，
+    /// 而窗口只有 1450、操作面板从 1150 开始）—— 焦点环按这个超宽矩形画，
+    /// 就会横穿/框住相邻面板。所以记录真实矩形，描环前按邻板夹一次。
+    本帧面板区: [Option<egui::Rect>; 面板::全部.len()],
     /// **当前获得焦点的面板**（点过哪个面板就是哪个）。
     ///
     /// 同一时刻**只有一个**：点另一个面板会直接顶掉前一个（PR 也是这个行为）。
@@ -821,6 +829,7 @@ impl App {
             container: 0,
             out_name: T::参数_输出名默认.into(),
             焦点框: None,
+            本帧面板区: [None; 面板::全部.len()],
             焦点面板: None,
             exporting: false,
             export_cancel: std::sync::Arc::new(
@@ -2340,6 +2349,8 @@ impl App {
         .max_size(上限);
         // 返回值只用来确认绘制成功；**不读它的宽高**（见上方文档）。
         let 区 = panel.show(ui, |ui| self.绘制面板体(ui, p));
+        // 记下真实矩形：焦点环在布局末尾统一画时，要按邻板夹一次边界（见字段注释）
+        self.本帧面板区[p.序号()] = Some(区.response.rect);
         // ⚠️ 传**根层**（面板所在的那一层），别另开一层 —— 见 `面板焦点` 的说明。
         let 根层 = ui.layer_id();
         self.应用面板焦点(ui.ctx(), p, 区.response.rect, 根层);
@@ -2465,6 +2476,7 @@ impl App {
                     ui.set_min_height(p.最小尺寸(停靠位::中));
                     self.绘制面板体(ui, p)
                 });
+                self.本帧面板区[p.序号()] = Some(区.response.rect);
                 // 中央面板同样要参与焦点竞争（它在屏幕上最大，点它最自然）
                 let 根层 = ui.layer_id();
                 self.应用面板焦点(ui.ctx(), p, 区.response.rect, 根层);

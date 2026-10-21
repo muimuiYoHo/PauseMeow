@@ -4,6 +4,8 @@ use super::*;
 
 impl App {
     pub(super) fn 绘制布局(&mut self, ui: &mut egui::Ui) {
+        // 每帧重新记录面板矩形（切页/换布局后不会残留上一帧的旧值）
+        self.本帧面板区 = [None; 面板::全部.len()];
         // 设备信息：**启动首帧**就记一次（诊断/复现问题时要看硬件）
         if !self.设备已记 && self.frames_drawn >= 1 {
             self.设备已记 = true;
@@ -149,8 +151,15 @@ impl App {
         // 之后立刻描边，后画的面板背景会盖掉它一截（环断开、与邻板黑缝粘连）。
         // 这里统一补画：向内收 2px + 圆角 3 —— 环明确待在聚焦面板内部。
         if let Some((层, 区)) = self.焦点框.take() {
+            // 内缩 = 焦点环粗细 + 2px：面板之间的黑缝只有 ~2pt，旧版只缩 2px 时
+            // 环的外沿会贴到分隔条/相邻面板的边上，看起来像两块面板共用一条边框
+            // （用户 2026-10-21 报「节目和操作面板的焦点边框融合」）。
+            // 多留 2px 内边距后，环明确待在被聚焦面板内部，和邻板有可见间隙。
+            const 环内缩: f32 = crate::theme::焦点粗细 + 2.0;
+            let 聚焦 = self.焦点面板;
+            let 区 = 夹到邻板(区, 聚焦, &self.本帧面板区);
             ctx.layer_painter(层).rect_stroke(
-                区.shrink(2.0),
+                区.shrink(环内缩),
                 3.0,
                 egui::Stroke::new(crate::theme::焦点粗细, crate::theme::焦点),
                 egui::StrokeKind::Inside,
@@ -362,5 +371,87 @@ impl App {
             self.吸附停留 = 0;
         }
         ctx.request_repaint();
+    }
+}
+
+/// 把焦点环矩形夹到「不与其它面板重叠」。
+///
+/// 为什么需要：egui 0.36 的 `CentralPanel` 在从开始页切进工作页的第一帧，
+/// `response.rect` 可能没扣掉右侧停靠面板（实测 预览 区右边界 1507 > 窗口 1450），
+/// 直接拿去描环会画到邻板上去（用户 2026-10-21 报「节目和操作面板边框融合」）。
+/// 这里只做**几何保险**：不改变布局，只保证焦点环不越出自己那一格。
+fn 夹到邻板(区: egui::Rect, 聚焦: Option<面板>, 各区: &[Option<egui::Rect>]) -> egui::Rect {
+    let mut r = 区;
+    let Some(聚焦) = 聚焦 else {
+        return r;
+    };
+    for (i, q) in 面板::全部.iter().enumerate() {
+        if *q == 聚焦 {
+            continue;
+        }
+        let Some(qr) = 各区.get(i).and_then(|v| *v) else {
+            continue;
+        };
+        // 邻板在右边：把右边界收到它的左边界
+        if qr.min.x > r.min.x + 0.5 && qr.min.x < r.max.x {
+            r.max.x = r.max.x.min(qr.min.x);
+        }
+        // 邻板在左边：把左边界抬到它的右边界
+        if qr.max.x < r.max.x - 0.5 && qr.max.x > r.min.x {
+            r.min.x = r.min.x.max(qr.max.x);
+        }
+        // 邻板在下面/上面
+        if qr.min.y > r.min.y + 0.5 && qr.min.y < r.max.y {
+            r.max.y = r.max.y.min(qr.min.y);
+        }
+        if qr.max.y < r.max.y - 0.5 && qr.max.y > r.min.y {
+            r.min.y = r.min.y.max(qr.max.y);
+        }
+    }
+    r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn 区(x0: f32, y0: f32, x1: f32, y1: f32) -> egui::Rect {
+        egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))
+    }
+
+    #[test]
+    fn 夹到邻板_右邻超宽时收回右边界() {
+        // 预览区（错误地）伸到 1507，操作面板从 1150 开始 → 收回到 1150
+        let 预览 = 区(320.0, 74.0, 1507.1, 670.7);
+        let 操作 = 区(1150.7, 74.0, 1450.7, 670.7);
+        let mut 各区: [Option<egui::Rect>; 4] = [None; 4];
+        各区[面板::操作.序号()] = Some(操作);
+        let r = 夹到邻板(预览, Some(面板::预览), &各区);
+        assert_eq!(r.max.x, 1150.7);
+        assert_eq!((r.min.x, r.min.y, r.max.y), (320.0, 74.0, 670.7));
+    }
+
+    #[test]
+    fn 夹到邻板_左右邻时收两边() {
+        let 属性 = 区(0.0, 74.0, 320.0, 670.7);
+        let 操作 = 区(1150.7, 74.0, 1450.7, 670.7);
+        let mut 各区: [Option<egui::Rect>; 4] = [None; 4];
+        各区[面板::参数.序号()] = Some(属性);
+        各区[面板::操作.序号()] = Some(操作);
+        // 预览自身矩形被错误地画成从 0 开始
+        let r = 夹到邻板(区(0.0, 74.0, 1450.7, 670.7), Some(面板::预览), &各区);
+        assert_eq!(r.min.x, 320.0);
+        assert_eq!(r.max.x, 1150.7);
+    }
+
+    #[test]
+    fn 夹到邻板_不重叠时原样返回_未知邻板安全() {
+        let r0 = 区(320.0, 74.0, 1150.7, 670.7);
+        let mut 各区: [Option<egui::Rect>; 4] = [None; 4];
+        各区[面板::参数.序号()] = Some(区(0.0, 74.0, 320.0, 670.7));
+        assert_eq!(夹到邻板(r0, Some(面板::预览), &各区), r0);
+        // 聚焦面板未知 / 邻板缺失 → 原样
+        assert_eq!(夹到邻板(r0, None, &各区), r0);
+        assert_eq!(夹到邻板(r0, Some(面板::预览), &[None; 4]), r0);
     }
 }
