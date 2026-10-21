@@ -6,7 +6,12 @@
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 muimuiYoHo
+> 采用 **Apache License 2.0** 授权 —— [LICENSE](LICENSE) · [NOTICE](NOTICE)
+>
+> 选它（而不是 MIT）是因为多了两条：**明确的专利授权**（贡献者不能拿专利反咬使用者）
+> 和**商标保护**（不能拿作者名字做背书）。
+
+© 2026 muimuiYoHo
 
 用到的第三方素材（HUD 图标模板、Noto 字体子集、Rust 依赖、FFmpeg）各自的授权，
 见 [第三方素材与依赖声明.md](第三方素材与依赖声明.md)。
