@@ -747,7 +747,7 @@ impl App {
             插件详情态: std::array::from_fn(|_| {
                 std::sync::Arc::new(std::sync::Mutex::new(0u8))
             }),
-            采集窗: 要显示窗("collect") || crate::collect::检查是否需要询问(),
+            采集窗: 要显示窗("collect") || crate::collect::service::信息采集服务::default().是否需要询问(),
             采集态: std::sync::Arc::new(std::sync::Mutex::new(采集窗态::default())),
             应用图标: None,
             图标已试: false,
@@ -925,8 +925,19 @@ impl App {
         }
 
         // ── Core：信息采集询问判定（ini 状态 + 是否弹窗 + 环境覆盖）──
-        let 采集设 = crate::collect::读取采集设置();
-        let 采集ini存在 = crate::collect::读取采集配置路径().exists();
+        // 展示层只依赖服务接口；读失败是**类型化错误**，这里降级成默认值并留 Warn。
+        let 采集服务 = crate::collect::service::信息采集服务::default();
+        let 采集ini存在 = !采集服务.是否需要询问();
+        let 采集设 = match 采集服务.读取设置() {
+            Ok(设) => 设,
+            Err(错误) => {
+                码::记日志(
+                    码::采集配置读取失败,
+                    format!("{错误}（按默认值处理）"),
+                );
+                crate::collect::model::采集设置::default()
+            }
+        };
         码::记日志(
             码::采集询问判定,
             format!(
@@ -4417,26 +4428,26 @@ impl App {
                                             let 态2 = 态.clone();
                                             let 邮箱 = g.邮箱.clone();
                                             std::thread::spawn(move || {
-                                                let 设 = crate::collect::采集设置 {
+                                                let 服务 = crate::collect::service::信息采集服务::default();
+                                                let 设 = crate::collect::model::采集设置 {
                                                     同意: 1,
                                                     邮箱: 邮箱.clone(),
                                                     已上传: false,
                                                 };
-                                                if let Err(e) = crate::collect::写入采集设置(&设) {
-                                                    码::记日志(码::信息采集失败, format!("写 ini：{e}"));
-                                                }
+                                                保存采集选择并记日志(&服务, &设);
                                                 码::记日志(码::采集选择, "同意");
-                                                let (阶段, 结果) =
-                                                    match crate::collect::上报采集信息(&邮箱) {
-                                                        Ok(摘) => {
-                                                            码::记日志(码::采集上报, format!("{摘}"));
-                                                            (2u8, 摘)
-                                                        }
-                                                        Err(e) => {
-                                                            码::记日志(码::信息采集失败, format!("{e}"));
-                                                            (3u8, e)
-                                                        }
-                                                    };
+                                                let (阶段, 结果) = match 服务.上报(&邮箱) {
+                                                    Ok(回执) => {
+                                                        let 摘要 = 回执.摘要();
+                                                        码::记日志(码::采集上报, 摘要.clone());
+                                                        (2u8, 摘要)
+                                                    }
+                                                    Err(错误) => {
+                                                        let 文 = 错误.to_string();
+                                                        码::记日志(码::信息采集失败, 文.clone());
+                                                        (3u8, 文)
+                                                    }
+                                                };
                                                 码::记日志(
                                                     码::采集窗口阶段,
                                                     if 阶段 == 2 {
@@ -4454,14 +4465,13 @@ impl App {
                                         }
                                         ui.add_space(12.0);
                                         if 绘制次按钮(ui, "暂不上传") {
-                                            let 设 = crate::collect::采集设置 {
+                                            let 服务 = crate::collect::service::信息采集服务::default();
+                                            let 设 = crate::collect::model::采集设置 {
                                                 同意: 2,
                                                 邮箱: g.邮箱.clone(),
                                                 已上传: false,
                                             };
-                                            if let Err(e) = crate::collect::写入采集设置(&设) {
-                                                码::记日志(码::信息采集失败, format!("写 ini：{e}"));
-                                            }
+                                            保存采集选择并记日志(&服务, &设);
                                             码::记日志(码::采集选择, "暂不上传");
                                             码::记日志(码::采集窗口关闭, "用户选择：暂不上传");
                                             ui.ctx().data_mut(|d| {
@@ -8014,6 +8024,28 @@ fn 子窗开亚克力(ui: &egui::Ui, 标题: &str, 深色: bool) {
                     .request_repaint_after(std::time::Duration::from_millis(250));
             }
         }
+    }
+}
+
+/// 保存采集选择并记日志：成功 Info-Core-042（带路径/字段摘要），失败记信息采集失败。
+///
+/// 说明：日志留痕属展示/应用层职责 —— `信息采集服务` 只返回类型化错误，不写日志。
+fn 保存采集选择并记日志(
+    服务: &crate::collect::service::信息采集服务,
+    设: &crate::collect::model::采集设置,
+) {
+    match 服务.保存选择(设) {
+        Ok(()) => 码::记日志(
+            码::采集配置写入,
+            format!(
+                "{} · 同意={} · 邮箱={} · 已上传={}",
+                服务.配置路径().display(),
+                设.同意,
+                if 设.邮箱.trim().is_empty() { "未填" } else { "已填" },
+                设.已上传 as u8,
+            ),
+        ),
+        Err(错误) => 码::记日志(码::信息采集失败, format!("写 ini：{错误}")),
     }
 }
 

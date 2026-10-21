@@ -169,10 +169,11 @@ fn main() -> eframe::Result<()> {
             .nth(1)
             .cloned()
             .unwrap_or_else(|| "test@example.com".to_string());
-        println!("读取上报地址：{}", collect::读取上报地址());
-        match collect::上报采集信息(&邮) {
-            Ok(s) => println!("✓ {s}"),
-            Err(e) => println!("✗ {e}"),
+        let 服务 = collect::service::信息采集服务::default();
+        println!("读取上报地址：{}", 服务.上报地址());
+        match 服务.上报(&邮) {
+            Ok(回执) => println!("✓ {}", 回执.摘要()),
+            Err(错误) => println!("✗ {错误}"),
         }
         return Ok(());
     }
