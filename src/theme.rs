@@ -115,69 +115,26 @@ fn 取短名(p: &str) -> &str {
 /// 面板内部一律不用黑。留着是因为深色主题的层次字典里它是第 0 档，
 /// 将来（比如需要一块比面板更深的"凹槽"）还会用到。
 #[allow(dead_code)]
-pub const PR_底: Color32 = Color32::from_rgb(0x1E, 0x1E, 0x1E);
-/// 面板背景
-pub const PR_面板: Color32 = Color32::from_rgb(0x23, 0x23, 0x23);
-/// 面板标题栏 / 工具条
-pub const PR_标题栏: Color32 = Color32::from_rgb(0x2D, 0x2D, 0x2D);
-/// 控件底色（按钮、输入框、下拉框）
-pub const PR_控件: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
+pub const PR_底: Color32 = crate::palette::深色::页面底;
 /// 悬停
-pub const PR_悬停: Color32 = Color32::from_rgb(0x38, 0x38, 0x38);
-/// 按下 / 激活
-pub const PR_激活: Color32 = Color32::from_rgb(0x45, 0x45, 0x45);
-/// 交替行 / 次级底
-pub const PR_交替: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
+pub const PR_悬停: Color32 = crate::palette::深色::悬停底;
 /// 面板**之间**的分割条 —— **黑**。
 ///
 /// PR 的分割条本质是"露出窗口底色"，所以视觉上是一条黑缝；
 /// 我们照抄：用最深的 `PR_底` 当分割线色，而不是浅灰。
 /// 粗细另见 [`分割条粗细`]。
-pub const PR_分割条: Color32 = Color32::from_rgb(0x12, 0x12, 0x12);
-/// 面板**内部**的分隔线（标题栏下方、分区之间）—— **浅灰白**。
-///
-/// 和面板之间的黑缝刻意拉开：黑缝是"两个面板的边界"，
-/// 浅灰白是"同一个面板里的分节"。两者一眼可分。
-pub const PR_分内线: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
-/// 折叠分组卡片的底 —— 比面板底 `#232323` **亮两档**，让"这一块是一组"看得出来。
-pub const PR_分组底: Color32 = Color32::from_rgb(0x2A, 0x2A, 0x2A);
-/// 折叠分组卡片的极淡描边 —— 深色主题下只有一丁点轮廓，用来补底色对比不足
-pub const PR_分组边: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
+pub const PR_分割条: Color32 = crate::palette::深色::分割条;
 /// 预览画布的底 —— 已废弃。
 ///
 /// ⚠️ 用户要求「预览里的画布也不要边框/背景」，所以 `预览面板内容` 不再铺任何底色，
 /// 直接用面板本色。留着常量是因为它记下了"为什么不用底色"。
 #[allow(dead_code)]
-pub const PR_预览底: Color32 = Color32::from_rgb(0x26, 0x26, 0x26);
-/// 控件描边
-pub const PR_描边: Color32 = Color32::from_rgb(0x4A, 0x4A, 0x4A);
-/// 正文
-pub const PR_文字: Color32 = Color32::from_rgb(0xD4, 0xD4, 0xD4);
-/// 次要文字
-pub const PR_弱文字: Color32 = Color32::from_rgb(0x8A, 0x8A, 0x8A);
-/// 强调蓝（PR 的**选中**色）
-pub const PR_蓝: Color32 = Color32::from_rgb(0x2D, 0x8C, 0xEB);
+pub const PR_预览底: Color32 = crate::palette::深色::预览底;
 /// 焦点 / 悬停的青蓝（业界常见的 #00A1D6）
 ///
 /// 与 `PR_蓝` 明确分工：**蓝 = 选中，青 = 焦点/悬停**。
-pub const 焦点: Color32 = Color32::from_rgb(0x00, 0xA1, 0xD6);
-/// 警告 / 危险
-pub const PR_红: Color32 = Color32::from_rgb(0xE0, 0x5A, 0x5A);
-
+pub const 焦点: Color32 = crate::palette::深色::主题青;
 // ── PR「属性」面板专用（对着真截图取色）─────────────────────
-/// 属性面板里**数值**的颜色 —— PR 那种偏冷的蓝紫（`#7B9FE0` 一线）。
-///
-/// 和 `PR_蓝`（选中色 #2D8CEB）刻意区分：数值不是"选中态"，
-/// 只是"可编辑的数字"，PR 用的是更暗更灰的蓝紫。
-pub const PR_数值: Color32 = Color32::from_rgb(0x6E, 0x96, 0xD8);
-/// 属性面板的**行悬停底** —— 鼠标扫过一行时整行微亮，PR 就是这样
-pub const PR_行悬停: Color32 = Color32::from_rgb(0x2E, 0x2E, 0x2E);
-/// 属性面板分组头的文字色（PR 里组名比正文略亮一点）
-pub const PR_组名: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDC);
-/// 关键帧菱形（未启用）的描边色
-pub const PR_菱形: Color32 = Color32::from_rgb(0x6A, 0x6A, 0x6A);
-/// 分组头下面那条横贯分隔线 —— 比 `PR_分内线` 暗得多，PR 用的是很含蓄的灰
-pub const PR_组线: Color32 = Color32::from_rgb(0x3A, 0x3A, 0x3A);
 /// 属性行的高度（PR 实测约 26px @100% 缩放）
 pub const 属性行高: f32 = 38.0;
 
@@ -191,43 +148,8 @@ pub const 属性行高: f32 = 38.0;
 // 所以这里给浅色单独一套，并保留「面板之间仍为黑缝」的规则 —— 黑缝在浅底上
 // 反而更像真的"沟"，层次更清楚。
 // ══════════════════════════════════════════════════════════
-/// 浅色 · 面板底（比控件底略深，PR 浅色也是这个层次）
-pub const LT_面板: Color32 = Color32::from_rgb(0xE4, 0xE4, 0xE6);
-/// 浅色的「整页底色」（开始页那种统一底）—— 比面板再浅一档
-pub const LT_页底: Color32 = Color32::from_rgb(0xFA, 0xFA, 0xFA);
-/// 浅色 · 面板标题栏 / 工具条（比面板底亮一档）
-pub const LT_标题栏: Color32 = Color32::from_rgb(0xEC, 0xEC, 0xEE);
-/// 浅色 · 控件底
-pub const LT_控件: Color32 = Color32::from_rgb(0xF6, 0xF6, 0xF7);
 /// 浅色 · 悬停行
-pub const LT_悬停: Color32 = Color32::from_rgb(0xDC, 0xDC, 0xDF);
-/// 浅色 · 选中/按下
-pub const LT_激活: Color32 = Color32::from_rgb(0xCE, 0xCE, 0xD3);
-/// 浅色 · 交替行
-pub const LT_交替: Color32 = Color32::from_rgb(0xE9, 0xE9, 0xEB);
-/// 浅色 · 正文
-pub const LT_文字: Color32 = Color32::from_rgb(0x25, 0x25, 0x28);
-/// 浅色 · 次要文字
-pub const LT_弱文字: Color32 = Color32::from_rgb(0x6B, 0x6B, 0x70);
-/// 浅色 · 控件描边
-pub const LT_描边: Color32 = Color32::from_rgb(0xA9, 0xA9, 0xB0);
-/// 浅色 · 面板内部的分隔线（浅底上要**深灰**，不能再用 `#C8C8C8` 那种浅灰白）
-pub const LT_分内线: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA0);
-/// 浅色 · 分组头下面那条含蓄灰线
-pub const LT_组线: Color32 = Color32::from_rgb(0xB8, 0xB8, 0xBE);
-/// 浅色 · 属性值（蓝紫，浅底上要更深一点才看得清）
-pub const LT_数值: Color32 = Color32::from_rgb(0x2C, 0x54, 0x9E);
-/// 浅色 · 组名
-pub const LT_组名: Color32 = Color32::from_rgb(0x33, 0x33, 0x38);
-/// 浅色 · 关键帧菱形
-pub const LT_菱形: Color32 = Color32::from_rgb(0x9A, 0x9A, 0xA2);
-/// 浅色 · 红色（警告）
-pub const LT_红: Color32 = Color32::from_rgb(0xC0, 0x30, 0x30);
-/// 浅色 · 面板之间的分割缝 —— **仍然是黑**（比深色那条略浅，纯黑在浅底上过于扎眼）
-pub const LT_分割条: Color32 = Color32::from_rgb(0x1A, 0x1A, 0x1A);
-/// 浅色 · 焦点 / 悬停描边 —— 深一档的青蓝（`#00A1D6` 在白底上太亮）
-pub const LT_焦点: Color32 = Color32::from_rgb(0x00, 0x7C, 0xA6);
-
+pub const LT_悬停: Color32 = crate::palette::浅色::悬停底;
 // ── 自适应取色 ────────────────────────────────────────────
 //
 // PR 风格组件（属性行 / 组头 / 分隔线）原先直接写死深色常量，
@@ -243,7 +165,7 @@ fn 深(ui: &egui::Ui) -> bool {
 /// 次要文字色
 #[inline]
 pub fn 弱文字色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_弱文字 } else { LT_弱文字 }
+    crate::palette::配色(深(ui)).文本次色
 }
 
 /// 「置灰」文字色 —— 控件被**结构性限制**（开了也用不了）时用。
@@ -262,49 +184,49 @@ pub fn 禁用文字色(ui: &egui::Ui) -> Color32 {
 /// 正文色
 #[inline]
 pub fn 文字色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_文字 } else { LT_文字 }
+    crate::palette::配色(深(ui)).文本主色
 }
 
 /// 分组名色
 #[inline]
 pub fn 组名色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_组名 } else { LT_组名 }
+    crate::palette::配色(深(ui)).组名
 }
 
 /// 属性值（蓝紫）色
 #[inline]
 pub fn 数值色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_数值 } else { LT_数值 }
+    crate::palette::配色(深(ui)).数值
 }
 
 /// 关键帧菱形色
 #[inline]
 pub fn 菱形色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_菱形 } else { LT_菱形 }
+    crate::palette::配色(深(ui)).菱形
 }
 
 /// 属性行悬停底色
 #[inline]
 pub fn 行悬停色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_行悬停 } else { LT_悬停 }
+    crate::palette::配色(深(ui)).行悬停
 }
 
 /// 控件底色（属性开关那排小按钮用）
 #[inline]
 pub fn 控件色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_控件 } else { LT_控件 }
+    crate::palette::配色(深(ui)).控件底
 }
 
 /// 控件描边
 #[inline]
 pub fn 描边色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_描边 } else { LT_描边 }
+    crate::palette::配色(深(ui)).描边
 }
 
 /// 焦点 / 悬停描边色（青蓝）—— 属性行进入编辑态时的那个边框
 #[inline]
 pub fn 焦点色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { 焦点 } else { LT_焦点 }
+    crate::palette::配色(深(ui)).主题青
 }
 
 /// 「悬停/拖动时的强调字色」—— 深色下用纯白，浅色下用近黑（白字在浅底上看不见）
@@ -332,157 +254,132 @@ pub const 焦点粗细: f32 = 2.0;
 /// PR 风格深色
 pub fn pr_dark() -> egui::Visuals {
     let mut v = egui::Visuals::dark();
+    let 配 = crate::palette::配色(true);
 
     v.dark_mode = true;
     // 半透明：主窗口 Acrylic 要能透上来（2026-10-20）
-    // `ZT_ALPHA=200..255` 可调（越小越透，看不出模糊就往 200 走）
-    // 关键色走 `palette`（依赖/颜色.ini 可热改）
-    v.panel_fill = 面板底(crate::palette::带透明(
-        crate::palette::取("深.面板", PR_面板),
-        面板透明度(),
-    ));
-    v.window_fill = crate::palette::取("深.标题栏", PR_标题栏);
-    // 输入框 / 下拉弹层 / 代码块的底 —— **跟面板同色**，不再用更深的 `PR_底`。
-    // 用户的规则：**只有面板之间的分割条是黑的**，面板内部一律不许出现黑底。
-    v.extreme_bg_color = PR_面板;
-    v.faint_bg_color = PR_交替; // 斑马纹
-    v.code_bg_color = PR_面板;
-    v.override_text_color = Some(crate::palette::取("深.文字", PR_文字));
-    v.hyperlink_color = crate::palette::取("深.强调", PR_蓝);
-    // 悬停 / 选中：**叠在面板上**的层 —— 这里的 alpha 是真生效的
-    v.widgets.hovered.weak_bg_fill = crate::palette::取("深.悬停", PR_悬停);
-    v.widgets.active.weak_bg_fill = crate::palette::取("深.选中", PR_激活);
-    v.warn_fg_color = PR_红;
-    v.error_fg_color = PR_红;
+    // ZT_ALPHA=200..255 可调（越小越透，看不出模糊就往 200 走）
+    v.panel_fill = 面板底(crate::palette::带透明(配.面板底, 面板透明度()));
+    v.window_fill = 配.标题栏底;
+    // 输入框 / 下拉弹层 / 代码块的底 —— 跟面板同色，不再用更深的页面底。
+    // 用户的规则：只有面板之间的分割条是黑的，面板内部一律不许出现黑底。
+    v.extreme_bg_color = 配.面板底;
+    v.faint_bg_color = 配.交替底; // 斑马纹
+    v.code_bg_color = 配.面板底;
+    v.override_text_color = Some(配.文本主色);
+    v.hyperlink_color = 配.选中蓝;
+    // 悬停 / 选中：叠在面板上的层 —— 这里的 alpha 是真生效的
+    v.widgets.hovered.weak_bg_fill = 配.悬停底;
+    v.widgets.active.weak_bg_fill = 配.选中底;
+    v.warn_fg_color = 配.危险红;
+    v.error_fg_color = 配.危险红;
 
     // 选中
-    v.selection.bg_fill = PR_蓝.linear_multiply(0.45);
-    v.selection.stroke = Stroke::new(1.0, PR_文字);
+    v.selection.bg_fill = 配.选中蓝.linear_multiply(0.45);
+    v.selection.stroke = Stroke::new(1.0, 配.文本主色);
 
     // ── 折叠头（CollapsingHeader）不要左侧那条竖线 ──
-    //
-    // egui 的 `ui.indent()` 默认在缩进区左边画一条竖线（`indent_has_left_vline`），
-    // 「暂停检测(判据)」「导出」等分组展开后左边都会拖着这么一条。
-    // 它跟"面板内部分隔线是浅灰白"的规则打架（那条竖线取的是 `faint_bg_color`/文字色系），
-    // 而且会让面板看起来像被切成了好几栏。直接关掉。
     v.indent_has_left_vline = false;
 
     // 窗口边框：粗一点的深色描边，让浮窗从背景里"浮"出来
-    v.window_stroke = Stroke::new(1.0, PR_描边);
+    v.window_stroke = Stroke::new(1.0, 配.描边);
     v.window_corner_radius = CornerRadius::same(4);
 
-    // 非交互元件 = 面板底 + **面板之间的分割条**。
-    // 这里给的是"面板与面板之间"那条缝；面板内部的分隔线由 `分内线()` 单独画。
-    v.widgets.noninteractive.bg_fill = PR_标题栏;
-    v.widgets.noninteractive.weak_bg_fill = PR_标题栏;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(分割条粗细, PR_分割条);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, PR_弱文字);
+    // 非交互元件 = 标题栏底 + 面板之间的分割条
+    v.widgets.noninteractive.bg_fill = 配.标题栏底;
+    v.widgets.noninteractive.weak_bg_fill = 配.标题栏底;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(分割条粗细, 配.分割条);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, 配.文本次色);
     v.widgets.noninteractive.corner_radius = CornerRadius::same(3);
 
     // 未激活控件
-    v.widgets.inactive.bg_fill = PR_控件;
-    v.widgets.inactive.weak_bg_fill = PR_控件;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, PR_描边);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, PR_文字);
+    v.widgets.inactive.bg_fill = 配.控件底;
+    v.widgets.inactive.weak_bg_fill = 配.控件底;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, 配.描边);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, 配.文本主色);
     v.widgets.inactive.corner_radius = CornerRadius::same(3);
 
-    // 悬停 —— 边框走**焦点色**（青蓝），不再是半透明的 PR 蓝
-    v.widgets.hovered.bg_fill = PR_悬停;
-    v.widgets.hovered.weak_bg_fill = PR_悬停;
-    v.widgets.hovered.bg_stroke = Stroke::new(焦点粗细, 焦点);
+    // 悬停 —— 边框走焦点色（青蓝）
+    v.widgets.hovered.bg_fill = 配.悬停底;
+    v.widgets.hovered.weak_bg_fill = 配.悬停底;
+    v.widgets.hovered.bg_stroke = Stroke::new(焦点粗细, 配.主题青);
     v.widgets.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
     v.widgets.hovered.corner_radius = CornerRadius::same(3);
 
     // 按下 / 激活 —— 也是焦点色，但底色更深一档
-    v.widgets.active.bg_fill = PR_激活;
-    v.widgets.active.weak_bg_fill = PR_激活;
-    v.widgets.active.bg_stroke = Stroke::new(焦点粗细, 焦点);
+    v.widgets.active.bg_fill = 配.选中底;
+    v.widgets.active.weak_bg_fill = 配.选中底;
+    v.widgets.active.bg_stroke = Stroke::new(焦点粗细, 配.主题青);
     v.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
     v.widgets.active.corner_radius = CornerRadius::same(3);
 
     // 展开的折叠面板 / 菜单
-    v.widgets.open.bg_fill = PR_控件;
-    v.widgets.open.weak_bg_fill = PR_控件;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, PR_描边);
-    v.widgets.open.fg_stroke = Stroke::new(1.0, PR_文字);
+    v.widgets.open.bg_fill = 配.控件底;
+    v.widgets.open.weak_bg_fill = 配.控件底;
+    v.widgets.open.bg_stroke = Stroke::new(1.0, 配.描边);
+    v.widgets.open.fg_stroke = Stroke::new(1.0, 配.文本主色);
     v.widgets.open.corner_radius = CornerRadius::same(3);
 
     v
 }
 
-/// 浅色（对齐 PR 浅色的层次感，但**面板之间仍然用黑缝**）
-///
-/// ## 之前的问题
-///
-/// 原来是 `egui::Visuals::light()` 改两笔：分割线加粗 + 强调色。
-/// 结果面板底 `#F5F5F5` 和控件底几乎一样 —— 面板、标题栏、输入框全糊在一层，
-/// 而深色的 PR 组件色（`PR_弱文字`/`PR_组线`/`PR_行悬停`）在浅底上又脏又重。
-///
-/// ## 现在的取色
-///
-/// 层次靠**背景比控件深**（PR 浅色也是这个思路，只是方向相反）：
-///   面板 `#E4E4E6` < 标题栏 `#ECECEE` < 控件 `#F6F6F7`
-/// 面板之间的缝仍然取**近黑**（比深色主题那条略浅一点，`#1A1A1A`）——
-/// 浅底上的黑缝对比更强，边界反而更清楚。
+/// 浅色（对齐 PR 浅色的层次感，但面板之间仍然用黑缝）
 pub fn pr_light() -> egui::Visuals {
     let mut v = egui::Visuals::light();
+    let 配 = crate::palette::配色(false);
 
     v.dark_mode = false;
-    // 关键色走 `palette`（依赖/颜色.ini 可热改）
-    v.panel_fill = 面板底浅(crate::palette::带透明(
-        crate::palette::取("浅.面板", LT_面板),
-        面板透明度(),
-    ));
-    v.window_fill = crate::palette::取("浅.标题栏", LT_标题栏);
-    v.extreme_bg_color = LT_控件;
+    v.panel_fill = 面板底浅(crate::palette::带透明(配.面板底, 面板透明度()));
+    v.window_fill = 配.标题栏底;
+    v.extreme_bg_color = 配.控件底;
     // 悬停 / 选中（浅色）：叠在面板上，alpha 生效
-    v.widgets.hovered.weak_bg_fill = crate::palette::取("浅.悬停", LT_悬停);
-    v.widgets.active.weak_bg_fill = crate::palette::取("浅.选中", LT_激活);
-    v.faint_bg_color = LT_交替;
-    v.code_bg_color = LT_控件;
-    v.override_text_color = Some(crate::palette::取("浅.文字", LT_文字));
-    v.hyperlink_color = PR_蓝;
-    v.warn_fg_color = LT_红;
-    v.error_fg_color = LT_红;
+    v.widgets.hovered.weak_bg_fill = 配.悬停底;
+    v.widgets.active.weak_bg_fill = 配.选中底;
+    v.faint_bg_color = 配.交替底;
+    v.code_bg_color = 配.控件底;
+    v.override_text_color = Some(配.文本主色);
+    v.hyperlink_color = 配.选中蓝;
+    v.warn_fg_color = 配.危险红;
+    v.error_fg_color = 配.危险红;
 
-    v.selection.bg_fill = PR_蓝.linear_multiply(0.28);
-    v.selection.stroke = Stroke::new(1.0, LT_文字);
+    v.selection.bg_fill = 配.选中蓝.linear_multiply(0.28);
+    v.selection.stroke = Stroke::new(1.0, 配.文本主色);
 
     v.indent_has_left_vline = false;
 
-    v.window_stroke = Stroke::new(1.0, LT_描边);
+    v.window_stroke = Stroke::new(1.0, 配.描边);
     v.window_corner_radius = CornerRadius::same(4);
 
     // 面板之间的缝：**保持黑色**（浅底上近黑，边界最清楚）
-    v.widgets.noninteractive.bg_fill = LT_标题栏;
-    v.widgets.noninteractive.weak_bg_fill = LT_标题栏;
-    v.widgets.noninteractive.bg_stroke = Stroke::new(分割条粗细, LT_分割条);
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, LT_弱文字);
+    v.widgets.noninteractive.bg_fill = 配.标题栏底;
+    v.widgets.noninteractive.weak_bg_fill = 配.标题栏底;
+    v.widgets.noninteractive.bg_stroke = Stroke::new(分割条粗细, 配.分割条);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, 配.文本次色);
     v.widgets.noninteractive.corner_radius = CornerRadius::same(3);
 
-    v.widgets.inactive.bg_fill = LT_控件;
-    v.widgets.inactive.weak_bg_fill = LT_控件;
-    v.widgets.inactive.bg_stroke = Stroke::new(1.0, LT_描边);
-    v.widgets.inactive.fg_stroke = Stroke::new(1.0, LT_文字);
+    v.widgets.inactive.bg_fill = 配.控件底;
+    v.widgets.inactive.weak_bg_fill = 配.控件底;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0, 配.描边);
+    v.widgets.inactive.fg_stroke = Stroke::new(1.0, 配.文本主色);
     v.widgets.inactive.corner_radius = CornerRadius::same(3);
 
-    // 浅底上"焦点青蓝 #00A1D6"太亮看不清边框，改用同一色但压深一档
-    v.widgets.hovered.bg_fill = LT_悬停;
-    v.widgets.hovered.weak_bg_fill = LT_悬停;
-    v.widgets.hovered.bg_stroke = Stroke::new(焦点粗细, LT_焦点);
-    v.widgets.hovered.fg_stroke = Stroke::new(1.0, LT_文字);
+    // 浅底上焦点青太亮看不清边框，语义层已用压深一档的 LT 主题青
+    v.widgets.hovered.bg_fill = 配.悬停底;
+    v.widgets.hovered.weak_bg_fill = 配.悬停底;
+    v.widgets.hovered.bg_stroke = Stroke::new(焦点粗细, 配.主题青);
+    v.widgets.hovered.fg_stroke = Stroke::new(1.0, 配.文本主色);
     v.widgets.hovered.corner_radius = CornerRadius::same(3);
 
-    v.widgets.active.bg_fill = LT_激活;
-    v.widgets.active.weak_bg_fill = LT_激活;
-    v.widgets.active.bg_stroke = Stroke::new(焦点粗细, LT_焦点);
-    v.widgets.active.fg_stroke = Stroke::new(1.0, LT_文字);
+    v.widgets.active.bg_fill = 配.选中底;
+    v.widgets.active.weak_bg_fill = 配.选中底;
+    v.widgets.active.bg_stroke = Stroke::new(焦点粗细, 配.主题青);
+    v.widgets.active.fg_stroke = Stroke::new(1.0, 配.文本主色);
     v.widgets.active.corner_radius = CornerRadius::same(3);
 
-    v.widgets.open.bg_fill = LT_控件;
-    v.widgets.open.weak_bg_fill = LT_控件;
-    v.widgets.open.bg_stroke = Stroke::new(1.0, LT_描边);
-    v.widgets.open.fg_stroke = Stroke::new(1.0, LT_文字);
+    v.widgets.open.bg_fill = 配.控件底;
+    v.widgets.open.weak_bg_fill = 配.控件底;
+    v.widgets.open.bg_stroke = Stroke::new(1.0, 配.描边);
+    v.widgets.open.fg_stroke = Stroke::new(1.0, 配.文本主色);
     v.widgets.open.corner_radius = CornerRadius::same(3);
 
     v
@@ -527,7 +424,7 @@ pub fn 内部分隔线(ui: &mut egui::Ui) {
 /// 面板**内部**分隔线的颜色（浅色下必须换成深灰，见 [`LT_分内线`]）。
 #[inline]
 pub fn 分内线色(ui: &egui::Ui) -> Color32 {
-    if 深(ui) { PR_分内线 } else { LT_分内线 }
+    crate::palette::配色(深(ui)).分内线
 }
 
 /// 面板**内部**的竖分隔（工具条里两组控件之间）。
@@ -600,11 +497,8 @@ fn 行高(ui: &egui::Ui) -> f32 {
 ///   · 卡片内部再缩进一点，让标题和数据有层次
 pub fn 分组框<R>(ui: &mut egui::Ui, 加内容: impl FnOnce(&mut egui::Ui) -> R) -> R {
     // 浅色下卡片要比面板**亮**（深色下是靠"亮两档"分节，浅色反过来压深一档）
-    let (底, 边) = if 深(ui) {
-        (PR_分组底, PR_分组边)
-    } else {
-        (LT_交替, LT_组线)
-    };
+    let 配 = crate::palette::配色(深(ui));
+    let (底, 边) = (配.分组底, 配.分组边);
     egui::Frame::new()
         .fill(底)
         .stroke(egui::Stroke::new(1.0, 边))
@@ -642,7 +536,7 @@ pub fn 分组框<R>(ui: &mut egui::Ui, 加内容: impl FnOnce(&mut egui::Ui) -> 
 pub fn 细分隔线(ui: &mut egui::Ui) {
     let 全 = ui.max_rect();
     let (rect, _) = ui.allocate_exact_size(egui::vec2(全.width(), 1.0), egui::Sense::hover());
-    let 色 = if 深(ui) { PR_组线 } else { LT_组线 };
+    let 色 = crate::palette::配色(深(ui)).组线;
     ui.painter().rect_filled(
         egui::Rect::from_min_size(
             egui::pos2(全.left(), rect.center().y - 0.5),
@@ -724,7 +618,7 @@ pub fn 属性组头(ui: &mut egui::Ui, 组名: &str, 展开: bool) -> (bool, boo
 
     // ── 下面一条横贯灰线 ──
     let (线框, _) = ui.allocate_exact_size(egui::vec2(宽, 1.0), egui::Sense::hover());
-    let 组线 = if 深(ui) { PR_组线 } else { LT_组线 };
+    let 组线 = crate::palette::配色(深(ui)).组线;
     ui.painter().rect_filled(
         egui::Rect::from_min_size(
             egui::pos2(rect.left(), 线框.center().y),
@@ -1113,7 +1007,7 @@ pub fn 属性下拉(
 
     // 底 + 描边 + 文字 + 右侧小三角
     let 控件底 = 控件色(ui);
-    let 悬停底 = if 深(ui) { PR_悬停 } else { LT_悬停 };
+    let 悬停底 = crate::palette::配色(深(ui)).悬停底;
     ui.painter().rect_filled(
         框,
         3.0,
@@ -1252,7 +1146,7 @@ pub fn 属性开关(
 
     let 控件底 = 控件色(ui);
     let 悬停底 = if 深(ui) { PR_悬停 } else { LT_悬停 };
-    let 激活底 = if 深(ui) { PR_激活 } else { LT_激活 };
+    let 激活底 = crate::palette::配色(深(ui)).选中底;
     let 描边 = 描边色(ui);
     let 正文 = 文字色(ui);
     let 弱 = 弱文字色(ui);
@@ -1633,11 +1527,7 @@ pub fn 面板透明度() -> u8 {
 /// 自己铺一层可配的底色（`深.背景` / `浅.背景`），面板再按它预混，
 /// `透明度.面板` 调小就会向这层靠拢，看上去就是"半透"。
 pub fn 背景(深色: bool) -> Color32 {
-    if 深色 {
-        crate::palette::取("深.背景", Color32::from_rgb(0x16, 0x16, 0x18))
-    } else {
-        crate::palette::取("浅.背景", Color32::from_rgb(0xF2, 0xF2, 0xF4))
-    }
+    crate::palette::配色(深色).窗口背景
 }
 
 /// 面板底（2026-10-20 实测结论）：
@@ -1661,14 +1551,8 @@ pub fn 面板底浅(c: Color32) -> Color32 {
     Color32::from_rgb(c.r(), c.g(), c.b())
 }
 pub fn 页底(深色: bool) -> Color32 {
-    // 主窗口 Acrylic：页面底色留一点透明度（alpha 240）
-    let c = if 深色 {
-        crate::palette::取("深.页底", PR_底)
-    } else {
-        crate::palette::取("浅.页底", LT_页底)
-    };
     // 2026-10-20：不透明窗口，直接实色（不再预混 / 不再响应 ZT_CLEAR）
-    Color32::from_rgb(c.r(), c.g(), c.b())
+    crate::palette::配色(深色).页面底
 }
 /// **整行可点**的列表项（2026-10-20）：整行都是热区 + 悬停背景变色。
 ///
