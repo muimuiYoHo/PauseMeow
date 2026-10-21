@@ -12,6 +12,13 @@
 //!
 //! ⚠️ 以前还有个「模拟分析」（`engine::sim` 造 2400 帧假数据）能让空界面看起来有内容，
 //!    已整条删除；`--dump` 想点亮时间轴/曲线那几项自检，必须一起给 `--open <视频>`。
+//!
+//! # 生产端隐藏调试命令（2026-10-21）
+//!
+//! 发布版（release）对普通用户**不开放** `--bench / --export / --collect-test / --dump` 等
+//! 调试/无头命令：只有 debug 构建、或显式设置 `ZT_DEV=1` 时才分发，否则按普通 GUI 启动
+//! （`--open <视频>` 是用户功能，始终可用）。这样发布 exe 不会因为误带参数而写文件/
+//! 触发上报/跑长任务。
 
 #![allow(non_snake_case, non_upper_case_globals)]
 // 项目命名约定（见 文档/架构与代码规范）：标识符用中文 + GPU/URL/QWORD/MB 等缩写；
@@ -100,6 +107,14 @@ fn 判断命令行模式(args: &[String]) -> &'static str {
     }
 }
 
+/// 生产端是否允许调试/无头命令（纯函数，便于单测）。
+///
+/// * debug 构建：始终允许（开发调试）
+/// * release：只有显式 `ZT_DEV=1` 才允许 —— 发布版对普通用户隐藏调试入口
+fn 允许调试命令(是调试构建: bool, 环境值: Option<&str>) -> bool {
+    是调试构建 || 环境值.map(|v| v.trim() == "1").unwrap_or(false)
+}
+
 fn 命令行参数() -> Vec<String> {
     std::env::args().map(|a| 规范化路径(&a)).collect()
 }
@@ -142,7 +157,20 @@ fn main() -> eframe::Result<()> {
             收集调试开关(),
         ),
     );
-    码::记日志(码::命令行模式, 判断命令行模式(&args));
+    // 生产端隐藏调试命令：release + 未设 ZT_DEV 时，调试模式按 GUI 启动并留痕。
+    let 开发模式 = 允许调试命令(
+        cfg!(debug_assertions),
+        std::env::var("ZT_DEV").ok().as_deref(),
+    );
+    let 命令模式 = 判断命令行模式(&args);
+    if 开发模式 || 命令模式 == "GUI" {
+        码::记日志(码::命令行模式, 命令模式);
+    } else {
+        码::记日志(
+            码::命令行模式,
+            format!("{命令模式}（生产端隐藏调试命令，按 GUI 启动）"),
+        );
+    }
     // 日志目录探针：真的建一次、写一个探针文件再删掉（只影响启动，不阻塞）
     let 探针路径 = 日志目录路径.join(".写盘探针");
     let 日志可写 = std::fs::create_dir_all(&日志目录路径).is_ok()
@@ -161,10 +189,13 @@ fn main() -> eframe::Result<()> {
         );
     }
     // 无头模式：由 cli 分发（--collect-test/--bench/--export/...）；None = 继续开 GUI。
-    if let Some(结果) = cli::跑无头模式(&args) {
-        return 结果;
+    // 生产端（release 且未设 ZT_DEV=1）不开放这些调试入口。
+    if 开发模式 {
+        if let Some(结果) = cli::跑无头模式(&args) {
+            return 结果;
+        }
     }
-    let dump = args.iter().any(|a| a == "--dump");
+    let dump = 开发模式 && args.iter().any(|a| a == "--dump");
     let open_path = args
         .iter()
         .position(|a| a == "--open")
@@ -461,6 +492,17 @@ mod 命令行测试 {
             判断命令行模式(&参数(&["--bench", "a.mp4", "--collect-test"])),
             "信息采集自检"
         );
+    }
+
+    #[test]
+    fn 允许调试命令_仅debug或显式ZT_DEV() {
+        assert!(允许调试命令(true, None), "debug 构建始终允许");
+        assert!(允许调试命令(true, Some("0")), "debug 构建不受环境值影响");
+        assert!(!允许调试命令(false, None), "release 默认隐藏");
+        assert!(!允许调试命令(false, Some("0")));
+        assert!(!允许调试命令(false, Some("true")), "只认 1，避免误开");
+        assert!(允许调试命令(false, Some("1")));
+        assert!(允许调试命令(false, Some(" 1 ")), "允许前后空白");
     }
 
     #[test]
