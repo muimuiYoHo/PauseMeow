@@ -50,6 +50,50 @@ fn 计算启动以来秒数() -> f64 {
 /// `[` `]` 等字符的参数会被它判成"非路径"而跳过转换**——实测把
 /// `测试集/[Sakurato] …！[01]….mkv` 原样传进来，ffmpeg 收到字面 `/d/work/…`
 /// 直接 `No such file or directory`（表现是分析 0 帧、什么都不报）。CLI 侧统一补救。
+/// 当前生效的 ZT_* 调试开关（启动快照用；没有就返回「无」）。
+fn 收集调试开关() -> String {
+    let mut 开关: Vec<String> = std::env::vars()
+        .filter(|(名, _)| 名.starts_with("ZT_"))
+        .map(|(名, 值)| format!("{名}={值}"))
+        .collect();
+    开关.sort();
+    if 开关.is_empty() {
+        "无".to_owned()
+    } else {
+        开关.join(" ")
+    }
+}
+
+/// 本次启动的命令行模式（启动日志用；按 main 里各分支的先后顺序判断）。
+fn 判断命令行模式(args: &[String]) -> &'static str {
+    let 有 = |名: &str| args.iter().any(|a| a == 名);
+    if 有("--collect-test") {
+        "信息采集自检"
+    } else if 有("--notify-test") {
+        "系统通知自检"
+    } else if 有("--bench") || 有("--analyze") {
+        if 有("--matrix") { "判据矩阵" } else { "无头分析" }
+    } else if 有("--grab") {
+        "抓帧"
+    } else if 有("--ffcheck") {
+        "ffmpeg 能力核查"
+    } else if 有("--hudbench") {
+        "HUD 探针"
+    } else if 有("--hw") {
+        "硬件探针"
+    } else if 有("--export") {
+        "无头导出"
+    } else if 有("--ffget-mui") {
+        "下载 ffmpeg_mui"
+    } else if 有("--ffget") {
+        "下载 ffmpeg"
+    } else if 有("--dump") {
+        "界面自检"
+    } else {
+        "GUI"
+    }
+}
+
 fn 命令行参数() -> Vec<String> {
     std::env::args().map(|a| 规范化路径(&a)).collect()
 }
@@ -69,10 +113,47 @@ fn 规范化路径(a: &str) -> String {
 
 fn main() -> eframe::Result<()> {
     // 日志目录注入（唯一入口；必须早于任何一条日志，panic 钩子也算）
-    log::初始化日志目录(engine::ffmpeg_setup::依赖目录().join("日志"));
+    let 日志目录路径 = engine::ffmpeg_setup::依赖目录().join("日志");
+    log::初始化日志目录(日志目录路径.clone());
     安装崩溃钩子();
     let _ = 启动时刻.set(std::time::Instant::now());
     let args: Vec<String> = 命令行参数();
+
+    // ── Core：启动快照（版本 / 程序 / 工作目录 / 命令行 / 调试开关）──
+    // 出问题时先看这几条，能直接判断「跑的是哪个 exe、什么参数、哪些 ZT_* 开着」。
+    let 编译版本 = env!("CARGO_PKG_VERSION");
+    let 程序路径 = std::env::current_exe()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "?".to_owned());
+    let 当前目录 = std::env::current_dir()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|_| "?".to_owned());
+    码::记日志(
+        码::启动环境快照,
+        format!(
+            "版本 {编译版本} · pid {} · 程序 {程序路径} · 工作目录 {当前目录} · 参数 {args:?} · 调试开关 {}",
+            std::process::id(),
+            收集调试开关(),
+        ),
+    );
+    码::记日志(码::命令行模式, 判断命令行模式(&args));
+    // 日志目录探针：真的建一次、写一个探针文件再删掉（只影响启动，不阻塞）
+    let 探针路径 = 日志目录路径.join(".写盘探针");
+    let 日志可写 = std::fs::create_dir_all(&日志目录路径).is_ok()
+        && std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&探针路径)
+            .is_ok();
+    let _ = std::fs::remove_file(&探针路径);
+    if 日志可写 {
+        码::记日志(码::日志目录排查, 日志目录路径.display().to_string());
+    } else {
+        码::记日志(
+            码::日志目录异常,
+            format!("{} 不可写 —— 日志可能写不进去", 日志目录路径.display()),
+        );
+    }
     // `--collect-test [邮箱]`：信息采集上报自检（真发一次 HTTP，打印服务端回复）
     if args.iter().any(|a| a == "--collect-test") {
         let 邮 = args
@@ -232,23 +313,36 @@ fn main() -> eframe::Result<()> {
         .and_then(|i| args.get(i + 1))
         .cloned();
 
+    // 初始窗口尺寸：ZT_WIN 覆盖，否则屏幕 85%（拿不到显示器信息时 1380×920）。
+    // 调试入口 ZT_WIN=900x600 用来复现"面板挤到极窄"的边界情况。
+    let 初始尺寸 = std::env::var("ZT_WIN")
+        .ok()
+        .and_then(|s| {
+            let mut it = s.split(['x', 'X', ',']);
+            Some([
+                it.next()?.trim().parse().ok()?,
+                it.next()?.trim().parse().ok()?,
+            ])
+        })
+        .unwrap_or_else(屏幕默认尺寸);
+    let 初始位置 = 屏幕居中位置(初始尺寸);
+    码::记日志(
+        码::窗口参数,
+        format!(
+            "初始尺寸 {:.0}×{:.0} · 位置 {} · ZT_WIN={}",
+            初始尺寸[0],
+            初始尺寸[1],
+            match 初始位置 {
+                Some([x, y]) => format!("{x:.0},{y:.0}"),
+                None => "交给系统默认".to_owned(),
+            },
+            std::env::var("ZT_WIN").unwrap_or_else(|_| "未设置".to_owned()),
+        ),
+    );
     let opts = eframe::NativeOptions {
         viewport: {
-            // 调试入口：ZT_WIN=900x600 指定初始窗口尺寸（用来复现"面板挤到极窄"的边界情况）
-            let 尺寸 = std::env::var("ZT_WIN")
-                .ok()
-                .and_then(|s| {
-                    let mut it = s.split(['x', 'X', ',']);
-                    Some([
-                        it.next()?.trim().parse().ok()?,
-                        it.next()?.trim().parse().ok()?,
-                    ])
-                })
-                // 默认：屏幕的 **85%** 宽 / 85% 高（用户 2026-10-17 定，原为 80%；
-                // 拿不到显示器信息时退回 1380×920）
-                .unwrap_or_else(屏幕默认尺寸);
             let mut v = egui::ViewportBuilder::default()
-                .with_inner_size(尺寸)
+                .with_inner_size(初始尺寸)
                 .with_min_inner_size([960.0, 640.0])
                 .with_title(ui_text::应用标题);
             // ⚠️ 主窗口**默认不透明**（2026-10-20 实测）：eframe/glow 的
@@ -271,7 +365,7 @@ fn main() -> eframe::Result<()> {
             v = v.with_transparent(false);
             // 打开位置 = **屏幕中心**（用户 2026-10-17 要求）。拿不到显示器
             // 信息就不设（交给系统默认位置）。
-            if let Some(位置) = 屏幕居中位置(尺寸) {
+            if let Some(位置) = 初始位置 {
                 v = v.with_position(位置);
             }
             if let Some(icon) = load_icon() {
@@ -282,22 +376,47 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let 运行结果 = eframe::run_native(
         "zanting-miao",
         opts,
         Box::new(move |cc| {
+            // 渲染后端（glow 起来才有 GL 上下文；没有说明退回软件路径）
+            码::记日志(
+                码::渲染后端,
+                if cc.gl.is_some() {
+                    "OpenGL (glow)"
+                } else {
+                    "无 GL 上下文（软件/未知后端）"
+                },
+            );
             // 通知户口 + 应用图标 PNG 落到「依赖/图标/」——**应用初始化就做**
             // （用户定 2026-10-19：别等第一次通知才释放；通知图标已确认必须走
             //   图片文件路径，指 exe 是不认的）
             crate::notify::确保通知已注册();
             // 字体：系统字体优先，内嵌子集兜底（见 theme.rs）
-            theme::安装字体(&cc.egui_ctx);
+            let 字体来源 = theme::安装字体(&cc.egui_ctx);
             // 默认深色（Premiere Pro 配色）；`ZT_THEME=light` 起浅色
             let 深色 = std::env::var("ZT_THEME").map(|v| v != "light").unwrap_or(true);
             theme::应用(&cc.egui_ctx, 深色);
+            码::记日志(
+                码::主题与字体,
+                format!(
+                    "{} · 字体来源：{字体来源}",
+                    if 深色 { "深色" } else { "浅色" }
+                ),
+            );
             Ok(Box::new(app::App::new(cc, dump, open_path)))
         }),
-    )
+    );
+    码::记日志(
+        码::程序退出,
+        format!(
+            "界面主循环结束 · 运行 {:.1}s · 结果 {}",
+            计算启动以来秒数(),
+            if 运行结果.is_ok() { "正常" } else { "报错" }
+        ),
+    );
+    运行结果
 }
 
 /// 默认窗口尺寸 = 屏幕的 60% 宽 / 60% 高。

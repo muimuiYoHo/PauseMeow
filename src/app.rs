@@ -607,6 +607,22 @@ pub struct App {
     frames_drawn: u64,
     analysis_frames: u32,
     dumped: bool,
+
+    // ── Core 生命周期/状态日志（2026-10-26 加量）──
+    /// 启动时刻（首帧 / 心跳 / 退出计时）
+    启动时刻: std::time::Instant,
+    /// 首帧启动日志记过没
+    已记首帧: bool,
+    /// 上次状态心跳时刻
+    上次心跳: std::time::Instant,
+    /// 上次窗口状态（焦点 / 最小化 / 最大化）
+    上次窗口态: Option<(bool, bool, bool)>,
+    /// 上次阶段文案（阶段切换留痕）
+    上次阶段: String,
+    /// 上次进度档（0..=10，每 10% 一条）
+    上次进度档: u8,
+    /// 关闭请求记过没
+    已记关闭请求: bool,
 }
 
 /// 时间码（PR 风）：`HH:MM:SS:FF`。
@@ -905,6 +921,13 @@ impl App {
             frames_drawn: 0,
             analysis_frames: 0,
             dumped: false,
+            启动时刻: std::time::Instant::now(),
+            已记首帧: false,
+            上次心跳: std::time::Instant::now(),
+            上次窗口态: None,
+            上次阶段: String::new(),
+            上次进度档: 0,
+            已记关闭请求: false,
         };
         // ── 恢复持久化的性能设置（2026-10-15）──
         // 顺序在最后：清缓存/迁移旧位文件等启动动作都在各字段就绪之后。
@@ -913,6 +936,19 @@ impl App {
         if std::env::var_os("ZT_NEW").is_some() || 要显示窗("new") {
             app.新建项目();
         }
+        // ── Core：界面构造完成（启动链最后一条，带关键状态）──
+        码::记日志(
+            码::界面初始化,
+            format!(
+                "页面 {} · 解码 {} / 计算 {} · 线程 {} · 分段 {} · GPU混合 {} · dump={dump}",
+                app.当前页.取名称(),
+                app.冻结解码,
+                app.冻结计算,
+                app.cpu线程,
+                app.分段数,
+                app.gpu混合 as u8,
+            ),
+        );
         app
     }
 
@@ -1047,6 +1083,21 @@ impl App {
         if 变了 {
             码::记日志(码::性能设置已恢复, "");
         }
+        码::记日志(
+            码::设置恢复详情,
+            format!(
+                "解码 {} / 计算 {} · 线程 {} · 跳SL {} · 分段 {} · GPU混合 {} · 池 {} · NCC {} · 流水线 {}",
+                self.冻结解码,
+                self.冻结计算,
+                self.cpu线程,
+                self.跳过去块滤波 as u8,
+                self.分段数,
+                self.gpu混合 as u8,
+                self.工作池,
+                self.ncc硬件,
+                self.流水线 as u8,
+            ),
+        );
 
         // 诊断出口：ZT_DUMP_SETTINGS=1 → 打印恢复后的设置并退出（自动化验证用，
         // 与 ZT_THEME / ZT_SIZE 等调试开关同风格）。
@@ -1121,7 +1172,13 @@ impl App {
             ("set_interp", self.插帧帧率.to_string()),
             ("set_cpu_seg", self.导出分段.to_string()),
         ];
-        let _ = engine::ffmpeg_setup::写配置键们(&条目);
+        match engine::ffmpeg_setup::写配置键们(&条目) {
+            Ok(()) => 码::记日志(
+                码::性能设置已落盘,
+                format!("{} 项设置已写盘", 条目.len()),
+            ),
+            Err(错误原因) => 码::记日志(码::设置落盘失败, 错误原因),
+        }
     }
 
     /// 把界面上的滑块打包成引擎参数
@@ -2068,6 +2125,96 @@ impl App {
         let dt = ctx.input(|i| i.stable_dt);
         self.selftest.fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
 
+        // ── Core：首帧 / 窗口状态 / 关闭请求 / 30s 心跳（2026-10-26 加量）──
+        if !self.已记首帧 {
+            self.已记首帧 = true;
+            let (宽, 高) = ctx.input(|i| {
+                i.viewport()
+                    .inner_rect
+                    .map(|矩形| (矩形.width(), 矩形.height()))
+                    .unwrap_or((0.0, 0.0))
+            });
+            码::记日志(
+                码::首帧已绘制,
+                format!(
+                    "启动→首帧 {:.0} ms · 窗口 {:.0}×{:.0} · 缩放 {:.2} · 页面 {} · {}",
+                    self.启动时刻.elapsed().as_secs_f64() * 1000.0,
+                    宽,
+                    高,
+                    ctx.pixels_per_point(),
+                    self.当前页.取名称(),
+                    if self.dark { "深色" } else { "浅色" },
+                ),
+            );
+        }
+        // 窗口状态（焦点/最小化/最大化）：只在变化时留痕
+        let 窗口态 = ctx.input(|i| {
+            let v = i.viewport();
+            (
+                v.focused.unwrap_or(false),
+                v.minimized.unwrap_or(false),
+                v.maximized.unwrap_or(false),
+            )
+        });
+        if let Some(旧态) = self.上次窗口态 {
+            if 旧态 != 窗口态 {
+                码::记日志(
+                    码::窗口状态变化,
+                    format!(
+                        "焦点 {} · 最小化 {} · 最大化 {}",
+                        if 窗口态.0 { "有" } else { "无" },
+                        if 窗口态.1 { "是" } else { "否" },
+                        if 窗口态.2 { "是" } else { "否" },
+                    ),
+                );
+            }
+        }
+        self.上次窗口态 = Some(窗口态);
+        // 关闭请求：只记一次（随后由 eframe / on_exit 走退出链）
+        if ctx.input(|i| i.viewport().close_requested()) && !self.已记关闭请求 {
+            self.已记关闭请求 = true;
+            码::记日志(
+                码::关闭请求,
+                format!(
+                    "主窗口收到关闭请求 · 已运行 {:.0}s · 设置待落盘 {}",
+                    self.启动时刻.elapsed().as_secs_f64(),
+                    self.设置待落盘,
+                ),
+            );
+        }
+        // 30s 状态心跳：长时间运行时也能看出「当时在干什么」
+        if self.上次心跳.elapsed() >= std::time::Duration::from_secs(30) {
+            self.上次心跳 = std::time::Instant::now();
+            let (运行, 进度, 阶段, 总帧) = {
+                let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                (g.running, g.progress, g.stage.clone(), g.总帧)
+            };
+            let (宽, 高) = ctx.input(|i| {
+                i.viewport()
+                    .inner_rect
+                    .map(|矩形| (矩形.width(), 矩形.height()))
+                    .unwrap_or((0.0, 0.0))
+            });
+            码::记日志(
+                码::状态心跳,
+                format!(
+                    "已运行 {:.0}s · 页面 {} · 分析 {} {:.0}% · 阶段 {} · 播放 {} 帧 {}/{} · 窗口 {:.0}×{:.0} · 子窗 {} · 吞吐 {:.0} 帧/s",
+                    self.启动时刻.elapsed().as_secs_f64(),
+                    self.当前页.取名称(),
+                    if 运行 { "进行中" } else { "空闲" },
+                    进度 * 100.0,
+                    if 阶段.is_empty() { "无" } else { 阶段.as_str() },
+                    if self.playing { "播放" } else { "暂停" },
+                    self.cur,
+                    总帧,
+                    宽,
+                    高,
+                    if self.判断有子窗() { "有" } else { "无" },
+                    self.吞吐,
+                ),
+            );
+        }
+
         // 首帧：先探测本机 ffmpeg（后台线程，不阻塞首帧）
         if !self.ff_已检测 && self.frames_drawn >= 1 {
             self.ff_已检测 = true;
@@ -2100,10 +2247,32 @@ impl App {
         // 由 progress 增量 + 总帧数推算（段版/并行/单管道/导出口径统一：
         // progress 是全局单调量）；EMA 平滑；收尾/停顿阶段保持最后一次值。
         {
-            let (running, prog, 总帧) = {
+            let (running, prog, 总帧, 阶段) = {
                 let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-                (g.running, g.progress, g.总帧)
+                (g.running, g.progress, g.总帧, g.stage.clone())
             };
+            // ── Core：阶段切换 + 每 10% 进度里程碑（分析/导出/段版都走这里）──
+            if !阶段.is_empty() && 阶段 != self.上次阶段 {
+                self.上次阶段 = 阶段.clone();
+                码::记日志(码::阶段切换, 阶段);
+            }
+            if running && 总帧 > 0 {
+                let 档 = ((prog.clamp(0.0, 1.0) * 10.0).floor() as u8).min(10);
+                if 档 != self.上次进度档 {
+                    self.上次进度档 = 档;
+                    码::记日志(
+                        码::进度里程碑,
+                        format!(
+                            "{}% · 约 {}/{} 帧",
+                            档 * 10,
+                            (prog.clamp(0.0, 1.0) * 总帧 as f32) as usize,
+                            总帧,
+                        ),
+                    );
+                }
+            } else if !running {
+                self.上次进度档 = 0;
+            }
             if running && 总帧 > 0 {
                 let now = std::time::Instant::now();
                 let dt = now.duration_since(self.吞吐基准.1).as_secs_f32();
@@ -5066,6 +5235,24 @@ impl App {
                 i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
             )
         });
+        // Core：快捷键触发留痕（只记按下的那几个，不做逐帧噪音）
+        let 触发键 = [
+            space.then_some("空格"),
+            left.then_some("←"),
+            right.then_some("→"),
+            home.then_some("Home"),
+            end.then_some("End"),
+            ctrl_o.then_some("Ctrl+O"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>();
+        if !触发键.is_empty() {
+            码::记日志(
+                码::快捷键,
+                format!("{} · 帧 {}", 触发键.join(" / "), self.cur),
+            );
+        }
         if paste {
             self.selftest.mark("剪贴板读写", "收到粘贴事件");
         }
@@ -5122,6 +5309,23 @@ impl App {
 
     /// 统一开关播放（▶ 按钮与空格都走这里）。
     fn 设置播放(&mut self, 播: bool) {
+        // Core：播放/暂停切换留痕（帧位 + 音轨状态；仅在状态真变化时写）
+        if self.playing != 播 {
+            let 有音轨 = self
+                .analysis
+                .as_ref()
+                .map(|分析| !分析.响度.is_empty())
+                .unwrap_or(false);
+            码::记日志(
+                码::播放状态,
+                format!(
+                    "{} · 帧 {} · 音轨 {}",
+                    if 播 { "播放" } else { "暂停" },
+                    self.cur,
+                    if 有音轨 { "有" } else { "无" },
+                ),
+            );
+        }
         self.playing = 播;
         if 播 {
             self.音频追帧 = None;
@@ -5142,23 +5346,30 @@ impl App {
             None => (false, 30.0),
         };
         let Some(视频) = self.video.clone() else {
+            码::记日志(码::播放源, format!("起帧 {起帧} · 无视频 → 墙钟兜底"));
             self.播放起跑 = Some((std::time::Instant::now(), 起帧));
             return;
         };
         if !有音频 {
             // 分析里响度表空 = 没音轨 → 直接墙钟
+            码::记日志(码::播放源, format!("起帧 {起帧} · 无音轨 → 墙钟兜底"));
             self.播放起跑 = Some((std::time::Instant::now(), 起帧));
             return;
         }
         let ff = self.ff.clone().or_else(|| engine::decode::resolve_ffmpeg(""));
         let Some(ff) = ff else {
+            码::记日志(码::播放源, format!("起帧 {起帧} · 无 ffmpeg → 墙钟兜底"));
             self.播放起跑 = Some((std::time::Instant::now(), 起帧));
             return;
         };
         match engine::audio::播音::起(&ff, &视频, fps, 起帧) {
-            Ok(b) => self.播音 = Some(b),
+            Ok(b) => {
+                码::记日志(码::播放源, format!("起帧 {起帧} · 音频会话已开启（{fps:.2} fps）"));
+                self.播音 = Some(b)
+            }
             Err(e) => {
                 码::记日志(码::音频链降级, crate::ui_text::拼装日志_音频降级(&e));
+                码::记日志(码::播放源, format!("起帧 {起帧} · 音频失败 → 墙钟兜底"));
                 self.播放起跑 = Some((std::time::Instant::now(), 起帧));
             }
         }
@@ -5803,6 +6014,7 @@ impl App {
                         );
                         if 按.clicked() {
                             self.当前页 = p;
+                            码::记日志(码::切换页面, format!("{}页", p.取名称()));
                         }
                         if 选 {
                             let rr = 按.rect;
@@ -7417,6 +7629,15 @@ impl App {
         if !self.自检已跑过 && self.frames_drawn > 90 {
             self.自检已跑过 = true;
             let 失败 = self.selftest.失败项();
+            let (已通过, 总项) = self.selftest.count();
+            码::记日志(
+                码::自检完成,
+                format!(
+                    "{已通过}/{总项} 项通过 · {} 项不通过 · 无弹窗模式 {}",
+                    失败.len(),
+                    std::env::var("ZT_NOSELFTEST").is_ok(),
+                ),
+            );
             if !失败.is_empty() && std::env::var("ZT_NOSELFTEST").is_err() {
                 self.自检已因失败弹出 = true;
                 // 自检窗口已删（2026-10-20）：不弹窗，日志记一笔就够
@@ -7661,6 +7882,15 @@ impl eframe::App for App {
     /// 退出前把「待落盘」的性能设置刷掉 —— 覆盖合并窗口内的最后一次变更
     /// （在 220ms 窗口里 Alt+F4 / 点关闭时，不丢设置）。
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        码::记日志(
+            码::程序退出,
+            format!(
+                "应用侧退出 · 已运行 {:.1}s · 待落盘设置 {} · 分析结果 {}",
+                self.启动时刻.elapsed().as_secs_f64(),
+                self.设置待落盘,
+                if self.analysis.is_some() { "有" } else { "无" },
+            ),
+        );
         if self.设置待落盘 {
             self.设置待落盘 = false;
             self.落盘性能设置();
