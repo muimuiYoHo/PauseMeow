@@ -883,3 +883,60 @@ pub fn reveal(st: &mut TimelineState, frame: usize) {
         st.offset = (frame as f32 - visible * 0.4).max(0.0) as usize;
     }
 }
+
+/// 时间轴状态纯函数测试（不启动 egui）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn 状态(视宽: f32, px_per_frame: f32) -> TimelineState {
+        TimelineState {
+            视宽,
+            px_per_frame,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn 默认状态_字段初值() {
+        let st = TimelineState::default();
+        assert_eq!(st.offset, 0);
+        assert_eq!(st.滚余, 0.0);
+        assert_eq!(st.视宽, 0.0);
+        assert!(!st.拖条中);
+        assert!((st.px_per_frame - 0.30).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reveal_视宽为0时不动() {
+        let mut st = 状态(0.0, 0.5);
+        reveal(&mut st, 9999);
+        assert_eq!(st.offset, 0, "还没有画过就没有视宽，不该乱改 offset");
+    }
+
+    #[test]
+    fn reveal_帧在视口内不动() {
+        // 视宽 500 / 0.5 = 一屏 1000 帧；offset=0 → 可见 0..1000
+        let mut st = 状态(500.0, 0.5);
+        reveal(&mut st, 500);
+        assert_eq!(st.offset, 0);
+    }
+
+    #[test]
+    fn reveal_右侧越界_滚到可见且留四成前视() {
+        let mut st = 状态(500.0, 0.5);
+        reveal(&mut st, 1200);
+        // offset = 1200 - 1000*0.4 = 800
+        assert_eq!(st.offset, 800);
+    }
+
+    #[test]
+    fn reveal_左侧越界_回到帧前四成() {
+        let mut st = 状态(500.0, 0.5);
+        st.offset = 800;
+        reveal(&mut st, 100);
+        // 100 - 400 < 0 → 0
+        assert_eq!(st.offset, 0);
+    }
+}
+

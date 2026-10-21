@@ -891,3 +891,45 @@ mod tests {
         }
     }
 }
+
+/// 硬件名称解析纯工具测试（不读注册表）。
+#[cfg(test)]
+mod 纯工具测试 {
+    use super::*;
+
+    #[test]
+    fn 清洗名称_去商标与频率尾巴() {
+        assert_eq!(
+            清洗名称("Intel(R) Core(TM) i9-14900HX CPU @ 2.60GHz"),
+            "Intel Core i9-14900HX"
+        );
+        assert_eq!(清洗名称("NVIDIA® GeForce™ RTX 4060"), "NVIDIA GeForce RTX 4060");
+    }
+
+    #[test]
+    fn 判断是否虚拟_关键词命中() {
+        assert!(判断是否虚拟("Microsoft Basic Display Adapter"));
+        assert!(判断是否虚拟("Parsec Virtual Display"));
+        assert!(!判断是否虚拟("NVIDIA GeForce RTX 4060 Laptop GPU"));
+        assert!(!判断是否虚拟("Intel UHD Graphics"));
+    }
+
+    #[test]
+    fn 独显权重_按厂商() {
+        assert_eq!(独显权重("NVIDIA GeForce RTX 4060"), 3);
+        assert_eq!(独显权重("AMD Radeon RX 7800"), 3);
+        assert_eq!(独显权重("Intel Arc A770"), 2);
+        assert_eq!(独显权重("Intel UHD Graphics"), 1);
+        assert_eq!(独显权重("Microsoft Basic Display"), 0);
+    }
+
+    #[test]
+    fn 自动池线程_夹在2到8() {
+        assert_eq!(自动池线程(1), 2);
+        assert_eq!(自动池线程(8), 2);
+        assert_eq!(自动池线程(16), 4);
+        assert_eq!(自动池线程(32), 8);
+        assert_eq!(自动池线程(64), 8);
+    }
+}
+

@@ -193,3 +193,42 @@ pub fn 透明(层: &str, 默认: u8) -> u8 {
         .copied()
         .unwrap_or(默认)
 }
+
+/// 颜色方案解析与透明度纯函数测试（不启动 GUI）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 解析方案_颜色与透明度与注释() {
+        let (表, 透) = 解析方案(
+            "; 注释\n// 也是注释\n深.背景 = #161618\n深.页底 = #1E1E1E80\n透明度.面板 = 200\n坏行没有等号\n# 开头不是注释（短值忽略）\n",
+        );
+        assert_eq!(表.get("深.背景"), Some(&[0x16, 0x16, 0x18, 255]));
+        assert_eq!(表.get("深.页底"), Some(&[0x1E, 0x1E, 0x1E, 0x80]));
+        assert_eq!(透.get("透明度.面板"), Some(&200));
+        assert!(!表.contains_key("坏行没有等号"));
+    }
+
+    #[test]
+    fn 解析方案_过短颜色值被忽略() {
+        let (表, _) = 解析方案("深.坏 = #123\n");
+        assert!(表.is_empty(), "不足 6 位 hex 应忽略");
+    }
+
+    #[test]
+    fn 带透明_保留RGB替换alpha() {
+        let c = eframe::egui::Color32::from_rgb(0x12, 0x34, 0x56);
+        let t = 带透明(c, 128);
+        // Color32 内部是预乘 alpha，r/g/b 会变；按"解预乘后的 sRGBA"比较原色
+        let 原 = c.to_srgba_unmultiplied();
+        let 新 = t.to_srgba_unmultiplied();
+        assert_eq!((新[0], 新[1], 新[2], 新[3]), (原[0], 原[1], 原[2], 128));
+    }
+
+    #[test]
+    fn 透明_未知层回落默认值() {
+        assert_eq!(透明("绝对不存在的层", 77), 77);
+    }
+}
+

@@ -329,3 +329,47 @@ mod tests {
         assert!((v[2] - 32767.0 / 32768.0).abs() < 1e-6);
     }
 }
+
+/// WAV 解析与采样转换纯函数测试（不碰音频设备）。
+#[cfg(test)]
+mod 纯工具测试 {
+    use super::*;
+
+    #[test]
+    fn find_data_找到data块偏移() {
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&0u32.to_le_bytes());
+        w.extend_from_slice(b"WAVE");
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(find_data(&w), Some(20));
+    }
+
+    #[test]
+    fn find_data_非WAV与过短返回None() {
+        assert_eq!(find_data(b"RIFX0000WAVEdata"), None);
+        assert_eq!(find_data(b"RIFF"), None, "长度不足 12");
+        // 只有 fmt 块、没有 data
+        let mut w = Vec::new();
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&0u32.to_le_bytes());
+        w.extend_from_slice(b"WAVE");
+        w.extend_from_slice(b"fmt ");
+        w.extend_from_slice(&2u32.to_le_bytes());
+        w.extend_from_slice(&[0u8, 0u8]);
+        assert_eq!(find_data(&w), None);
+    }
+
+    #[test]
+    fn s16转f32_映射范围() {
+        let 样 = s16转f32(&[0, 0, 0xFF, 0x7F, 0x00, 0x80]);
+        assert_eq!(样.len(), 3);
+        assert!((样[0]).abs() < 1e-6);
+        assert!((样[1] - 32767.0 / 32768.0).abs() < 1e-6);
+        assert!((样[2] + 1.0).abs() < 1e-6);
+        // 奇数长度：chunks_exact 忽略最后 1 字节
+        assert_eq!(s16转f32(&[0, 0, 9]).len(), 1);
+    }
+}
+

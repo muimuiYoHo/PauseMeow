@@ -3318,3 +3318,36 @@ mod 格式化测试 {
         assert_eq!(文件名主干(""), "未命名");
     }
 }
+
+/// 页面/面板的纯元数据测试（不建 App、不碰 egui 上下文）。
+#[cfg(test)]
+mod 页面与面板测试 {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn 面板_全部名称唯一且尺寸为正() {
+        assert_eq!(面板::全部.len(), 4);
+        let mut 名 = HashSet::new();
+        for p in 面板::全部 {
+            assert!(名.insert(p.取名称()), "面板名重复：{}", p.取名称());
+            assert!(p.默认尺寸() > 0.0, "面板默认尺寸应为正：{:?}", p);
+        }
+        assert_eq!(面板::参数.取名称(), "属性");
+        assert_eq!(面板::时间.默认尺寸(), 46.0 + crate::timeline::画布高);
+    }
+
+    #[test]
+    fn 页面_名称与全部() {
+        assert_eq!(页面::全部.len(), 3);
+        assert_eq!(
+            (
+                页面::开始.取名称(),
+                页面::工作.取名称(),
+                页面::导出.取名称()
+            ),
+            ("开始", "工作", "导出")
+        );
+    }
+}
+

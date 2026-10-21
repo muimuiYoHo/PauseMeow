@@ -925,3 +925,21 @@ mod tests {
         assert!(st[24..36].iter().all(|s| *s == FRAME_AUTO_DEL));
     }
 }
+
+/// 空输入边界（真实流程永远先用帧数挡，但纯函数本身也不该崩）。
+#[cfg(test)]
+mod 空输入测试 {
+    use super::*;
+
+    #[test]
+    fn classify_空输入返回空() {
+        let cfg = Cfg::default();
+        assert!(classify(&[], &[], &[], &cfg).is_empty());
+    }
+
+    #[test]
+    fn 结构性误删_空输入为0() {
+        assert_eq!(结构性误删(&[], &[], &[], &[]), 0);
+    }
+}
+

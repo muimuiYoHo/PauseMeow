@@ -179,3 +179,33 @@ pub fn 音频响度(ffmpeg: &str, video: &str, fps: f32, 帧数: usize) -> Vec<f
     }
     出
 }
+
+/// 签名域纯函数测试（不跑 ffmpeg）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 签名相邻差_差分与边界() {
+        assert_eq!(签名相邻差(&[], 0), None);
+        // 两帧签名：全 0 / 全 10 → MAD = 10
+        let mut 签 = vec![0u8; 签名字节 * 2];
+        for b in &mut 签[签名字节..] {
+            *b = 10;
+        }
+        assert_eq!(签名相邻差(&签, 1), Some(10.0));
+        assert_eq!(签名相邻差(&签, 0), None, "第 0 帧没有前一帧");
+        assert_eq!(签名相邻差(&签, 2), None, "越界返回 None");
+    }
+
+    #[test]
+    fn 采样签名_全零帧输出固定长度全零() {
+        let 帧 = vec![0u8; 400 * 225];
+        let mut out = Vec::new();
+        采样签名(&帧, &mut out);
+        assert_eq!(out.len(), 签名字节);
+        assert_eq!(out.len(), 16 * 9, "16×9 采样");
+        assert!(out.iter().all(|&b| b == 0));
+    }
+}
+

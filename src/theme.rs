@@ -1717,3 +1717,54 @@ pub fn 自适应高度(ui: &egui::Ui, 内容高: f32, 最小高: f32) {
             )));
     }
 }
+
+/// 颜色与数字格式化纯函数测试（不建 egui 上下文）。
+#[cfg(test)]
+mod 颜色与数字测试 {
+    use super::*;
+
+    #[test]
+    fn 数字文本_定点与截断() {
+        assert_eq!(数字文本(3.14159, 2, false), "3.14");
+        assert_eq!(数字文本(3.9, 0, false), "3");
+        assert_eq!(数字文本(-2.6, 0, false), "-2");
+        assert_eq!(数字文本(0.0, 1, false), "0.0");
+    }
+
+    #[test]
+    fn 有效数字_跨数量级三位() {
+        assert_eq!(数字文本(0.005, 2, true), "0.005");
+        assert_eq!(数字文本(0.05, 2, true), "0.05");
+        assert_eq!(数字文本(0.5, 2, true), "0.5");
+        assert_eq!(数字文本(12.34, 2, true), "12.3");
+        assert_eq!(数字文本(123.6, 2, true), "124");
+    }
+
+    #[test]
+    fn 面板底_去掉alpha成实色() {
+        let 半 = Color32::from_rgba_unmultiplied(0x23, 0x23, 0x23, 100);
+        let (r, g, b) = (半.r(), 半.g(), 半.b());
+        let c = 面板底(半);
+        assert_eq!((c.r(), c.g(), c.b(), c.a()), (r, g, b, 255), "只去 alpha、不动 RGB");
+        let l = 面板底浅(半);
+        assert_eq!((l.r(), l.g(), l.b(), l.a()), (r, g, b, 255));
+    }
+
+    #[test]
+    fn 页底与背景_不透明且RGB一致() {
+        for 深 in [true, false] {
+            let c = 页底(深);
+            assert_eq!(c.a(), 255, "页底应不透明（深={深}）");
+            let b = 背景(深);
+            assert_eq!(b.a(), 255);
+            assert!(b.r() != 0 || b.g() != 0 || b.b() != 0);
+        }
+    }
+
+    #[test]
+    fn 取短名_保留文件名() {
+        assert_eq!(取短名("D:/a/b/ffmpeg.exe"), "ffmpeg.exe");
+        assert_eq!(取短名("只有名字"), "只有名字");
+    }
+}
+

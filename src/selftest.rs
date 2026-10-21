@@ -216,3 +216,55 @@ impl Default for SelfTest {
         Self::new()
     }
 }
+
+/// 自检清单状态测试（纯内存，不依赖 egui）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_启动即通过项与总数() {
+        let st = SelfTest::new();
+        let (done, total) = st.count();
+        assert_eq!((done, total), (5, 32), "5 项启动即成立 / 共 32 项");
+        assert!(!st.items.is_empty());
+        assert_eq!(st.fps, 0.0);
+        assert_eq!(st.tex_uploads, 0);
+    }
+
+    #[test]
+    fn mark_命中项置通过并记备注() {
+        let mut st = SelfTest::new();
+        st.mark("按钮 Button", "自检点了");
+        let it = st.items.iter().find(|i| i.name == "按钮 Button").expect("项存在");
+        assert_eq!(it.ok, Some(true));
+        assert_eq!(it.note, "自检点了");
+        assert_eq!(st.count().0, 6);
+    }
+
+    #[test]
+    fn mark_未知项不崩溃() {
+        let mut st = SelfTest::new();
+        st.mark("不存在的项", "x");
+        assert_eq!(st.count(), (5, 32));
+    }
+
+    #[test]
+    fn 失败项_只统计明确失败() {
+        let mut st = SelfTest::new();
+        st.items[0].ok = Some(false);
+        let 失败 = st.失败项();
+        assert_eq!(失败.len(), 1);
+        assert_eq!(失败[0].name, st.items[0].name);
+        st.items[1].ok = None;
+        assert_eq!(st.失败项().len(), 1, "None 不算失败");
+    }
+
+    #[test]
+    fn 图形计数_note_shapes累加() {
+        let 前 = shapes();
+        note_shapes(3);
+        assert!(shapes() >= 前 + 3);
+    }
+}
+

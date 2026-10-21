@@ -1529,3 +1529,50 @@ pub use self::format::{
     音频格式表,
 };
 pub use self::plan::{保留区间, 快进锚定};
+
+/// 拆分后的纯参数表与保留区间测试。
+#[cfg(test)]
+mod 拆分纯函数测试 {
+    use super::*;
+    use crate::engine::{FRAME_AUTO_DEL, FRAME_MANUAL_DEL, FRAME_MANUAL_KEEP, FRAME_NORMAL};
+    use std::collections::HashSet;
+
+    #[test]
+    fn 保留区间_全保留与全删与交替() {
+        assert_eq!(保留区间(&[], 0), Vec::<(usize, usize)>::new());
+        assert_eq!(
+            保留区间(&[FRAME_NORMAL; 5], 5),
+            vec![(0, 5)],
+            "全正常 → 一整段保留"
+        );
+        assert_eq!(
+            保留区间(&[FRAME_AUTO_DEL; 4], 4),
+            Vec::<(usize, usize)>::new(),
+            "全删 → 无保留区间"
+        );
+        assert_eq!(
+            保留区间(&[FRAME_NORMAL, FRAME_AUTO_DEL, FRAME_NORMAL, FRAME_MANUAL_DEL, FRAME_MANUAL_KEEP], 5),
+            vec![(0, 1), (2, 3), (4, 5)]
+        );
+        // frames 大于 states 时按 states 截断
+        assert_eq!(保留区间(&[FRAME_NORMAL, FRAME_NORMAL], 10), vec![(0, 2)]);
+    }
+
+    #[test]
+    fn 参数表_长度与名称唯一() {
+        assert_eq!(编码格式表.len(), 3);
+        let mut 名 = HashSet::new();
+        for f in 编码格式表 {
+            assert!(!f.取名称().is_empty());
+            assert!(名.insert(f.取名称()), "编码格式名重复：{}", f.取名称());
+        }
+        assert_eq!(导出硬件表.len(), 4);
+        assert_eq!(编码效率表.len(), 2);
+        assert_eq!(超分倍数表.len(), 4);
+        assert_eq!(插帧表.len(), 3);
+        for h in 插帧表 {
+            assert!(h.取倍数() >= 1);
+        }
+    }
+}
+

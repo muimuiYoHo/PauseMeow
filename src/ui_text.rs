@@ -1066,3 +1066,151 @@ pub const 导出_音频_跟随格式: &str = "跟随原格式";
 //
 // 日志的最终文本在这里拼好，再交给 `crate::log::记日志` 落盘/显示 ——
 // log.rs 不碰任何业务文案（2026-10-26 定案）。
+
+/// 界面文案纯函数测试（不碰 egui 状态）。
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 统计函数_基本格式() {
+        assert_eq!(统计_帧(7), "7 帧");
+        assert_eq!(统计_段(3), "3 段");
+        assert_eq!(统计_时长秒(1.5), "1.5 s");
+        assert_eq!(统计_帧与时长(120, 4.0), "120 帧 / 4.0 s");
+        assert_eq!(统计_耗时(1000.0, 100), "1000 ms（10.00 ms/帧）");
+        assert_eq!(统计_耗时(0.0, 0), "0 ms（0.00 ms/帧）", "0 帧不除零");
+    }
+
+    #[test]
+    fn 状态栏_进度与时间() {
+        assert_eq!(状态_帧进度(3, 10), "帧 3/10");
+        assert_eq!(状态_播放头(1, 2, 3), "播放头 01:02.003");
+        assert_eq!(状态_帧率(29.97), "30 fps");
+        assert_eq!(状态_帧s(59.6), "60 帧/s");
+    }
+
+    #[test]
+    fn 状态HUD_无倍速不挂尾巴() {
+        assert_eq!(状态_HUD("暂停（未操作）", None), "HUD 暂停（未操作）");
+        assert_eq!(状态_HUD("暂停（未操作）", Some("1×")), "HUD 暂停（未操作） · 1×");
+    }
+
+    #[test]
+    fn 段表_帧范围与时长与边界() {
+        assert_eq!(段表_帧范围(10, 20), "10–20");
+        assert_eq!(段表_时长(1.5), "1.5s");
+        assert_eq!(段表_边界(12.34, " dB"), "12.3 dB");
+    }
+
+    #[test]
+    fn 悬停音频行_响度换算() {
+        // 0.5 映射到 -60..0 → -30 dB
+        let s = 悬停_音频行(120, 4.0, Some(0.5), -60.0, 0.0);
+        assert!(s.contains("帧 120"), "{s}");
+        assert!(s.contains("4.000s"), "{s}");
+        assert!(s.contains("-30.0 dB"), "{s}");
+        // 近似静音
+        let 静 = 悬停_音频行(0, 0.0, Some(0.0), -60.0, 0.0);
+        assert!(静.contains("≤ -60 dB"), "{静}");
+        // 没有响度数据
+        let 无 = 悬停_音频行(0, 0.0, None, -60.0, 0.0);
+        assert!(无.contains("响度 —"), "{无}");
+    }
+
+    #[test]
+    fn AI引擎_状态四组合() {
+        assert_eq!(AI引擎_状态(true, true), "帧生成 ✓ · DLAA ✓");
+        assert_eq!(AI引擎_状态(true, false), "帧生成 ✓ · DLAA 缺失");
+        assert_eq!(AI引擎_状态(false, true), "帧生成 缺失 · DLAA ✓");
+        assert_eq!(AI引擎_状态(false, false), "缺失（帧生成 + DLAA）");
+        assert!(AI引擎_提示(true, true).contains("nvngx_dlssg.dll 已就位"));
+        assert!(AI引擎_提示(false, false).contains("56MB"));
+    }
+
+    #[test]
+    fn 参数提示_含本机线程与默认值() {
+        let a = 参数_CPU线程_提示(16, 24);
+        assert!(a.contains("1~16"), "{a}");
+        assert!(a.contains("本机逻辑线程是 24"), "{a}");
+        let b = 参数_工作池_提示(4, 24);
+        assert!(b.contains("默认 4"), "{b}");
+        assert!(b.contains("本机 24 线程"), "{b}");
+    }
+
+    #[test]
+    fn ffmpeg_自定义路径文案() {
+        assert_eq!(ffmpeg_路径提示("C:/x", "ok"), "C:/x\nok");
+        assert_eq!(ffmpeg_缺失提示("滤镜"), "本机 ffmpeg 不可用：滤镜");
+        assert!(ffmpeg_自定义已存("D:/ffmpeg.exe").contains("D:/ffmpeg.exe"));
+        assert!(ffmpeg_自定义存不下("权限").contains("本次运行仍然有效"));
+    }
+
+    #[test]
+    fn 预览来源与关于版本() {
+        assert_eq!(预览_来源("a.mp4"), "来源：a.mp4");
+        assert_eq!(关于_版本("0.36.2", "0.36.2"), "egui 0.36.2 · eframe 0.36.2");
+    }
+
+    #[test]
+    fn 拼装日志_判据与下载() {
+        assert_eq!(
+            拼装日志_判据参数(3.0, 0.85, 模式_逐帧),
+            "判据: 帧差<3.000 AND 大按钮=▶ AND 倍速图标在（阈值 0.85，逐帧）"
+        );
+        assert_eq!(
+            拼装日志_下载完成("src", "D:/x"),
+            "✓ 下载完成（src）→ D:/x（已通过能力核查）"
+        );
+    }
+
+    #[test]
+    fn 插件项名_按序号() {
+        assert_eq!(插件_项名(0), "Mui");
+        assert_eq!(插件_项名(1), "CUDA");
+        assert_eq!(插件_项名(2), "DLSS");
+        assert_eq!(插件_项名(3), "音频提纯");
+        assert_eq!(插件_项名(99), "音频提纯", "越界回落提纯");
+    }
+
+    #[test]
+    fn 导出结果标题_成功失败() {
+        assert_eq!(导出结果_标题(true), "导出成功");
+        assert_eq!(导出结果_标题(false), "导出失败");
+    }
+}
+
+/// 时间轴悬停/右键文案测试。
+#[cfg(test)]
+mod 悬停与右键测试 {
+    use super::*;
+
+    #[test]
+    fn 悬停帧信息_字段齐全() {
+        let s = 悬停_帧信息(120, 0, 4, 0, 0.987, 3.4, "正常");
+        assert!(s.contains("帧 120"), "{s}");
+        assert!(s.contains("第 00:04.000"), "{s}");
+        assert!(s.contains("匹配分 0.987"), "{s}");
+        assert!(s.contains("帧差 3.40"), "{s}");
+        assert!(s.contains("状态：正常"), "{s}");
+    }
+
+    #[test]
+    fn 悬停段条_帧范围与秒换算() {
+        let s = 悬停_段条(0, 10, 20, 30.0, "自动删除", "杂鱼");
+        assert!(s.contains("段 #1"), "{s}");
+        assert!(s.contains("帧 10–20（10 帧 · 杂鱼）"), "{s}");
+        assert!(s.contains("0.33s – 0.67s"), "{s}");
+        assert!(s.contains("（右键可翻转处置）"), "{s}");
+        // fps=0 时按 1 兜底，不除零
+        let 零 = 悬停_段条(0, 0, 1, 0.0, "x", "y");
+        assert!(零.contains("段 #1"), "{零}");
+    }
+
+    #[test]
+    fn 右键段信息与当前状态() {
+        assert_eq!(右键_段信息(3, 5, 9, 4, "无效"), "段 #3　帧 5–9（4 帧 · 无效）");
+        assert_eq!(右键_当前状态("正常"), "当前：正常");
+    }
+}
+
