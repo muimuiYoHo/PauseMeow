@@ -57,6 +57,10 @@ static 已写过会话横幅: AtomicBool = AtomicBool::new(false);
 /// 「日志目录还没注入」这条提示也只打一次，避免刷屏。
 static 已提示未初始化: AtomicBool = AtomicBool::new(false);
 
+/// 当前小时文件句柄缓存：同一小时只开一次，跨小时才重开（2026-10-26 优化）。
+/// `(文件名, 句柄)`；持有它写一行 = 进程内串行，行不会互相插队。
+static 当前日志文件: Mutex<Option<(String, std::fs::File)>> = Mutex::new(None);
+
 /// 注入日志目录（`main` 启动时调一次；CLI / GUI 都要）。
 pub fn 初始化日志目录(日志目录路径: PathBuf) {
     let _ = 日志目录.set(日志目录路径);
@@ -131,6 +135,9 @@ fn 当前日志文件名(年: u16, 月: u16, 日: u16, 时: u16) -> String {
 }
 
 /// 把一行追加到日志文件；目录没注入 / 建不出来 / 打不开都**不阻塞主流程**。
+///
+/// 同一小时只开一次句柄（跨小时才重开），一行一次 `write_all`：
+/// 比"每行 open/close"快一个数量级，且行不会在进程内互相插队。
 fn 追加落盘(日志行: &str, 日志文件名: &str) {
     let Some(目录) = 日志目录.get() else {
         if !已提示未初始化.swap(true, Ordering::Relaxed) {
@@ -138,15 +145,33 @@ fn 追加落盘(日志行: &str, 日志文件名: &str) {
         }
         return;
     };
-    if std::fs::create_dir_all(目录).is_err() {
+    let Ok(mut 文件槽位) = 当前日志文件.lock() else {
         return;
+    };
+    let 需要重开 = match 文件槽位.as_ref() {
+        Some((已打开文件名, _)) => 已打开文件名 != 日志文件名,
+        None => true,
+    };
+    if 需要重开 {
+        if std::fs::create_dir_all(目录).is_err() {
+            文件槽位.take();
+            return;
+        }
+        match std::fs::OpenOptions::new()
+            .create(true)
+            .append(true) // ★ 只增加：同小时文件跨运行接着写
+            .open(目录.join(日志文件名))
+        {
+            Ok(新文件) => *文件槽位 = Some((日志文件名.to_owned(), 新文件)),
+            Err(_) => {
+                文件槽位.take();
+                return;
+            }
+        }
     }
-    if let Ok(mut 文件) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true) // ★ 只增加：同小时文件跨运行接着写
-        .open(目录.join(日志文件名))
-    {
-        let _ = writeln!(文件, "{日志行}");
+    if let Some((_, 文件)) = 文件槽位.as_mut() {
+        // 一行一次写出（含换行）：一次 syscall，跨线程/跨进程都不容易插队
+        let _ = 文件.write_all(format!("{日志行}\n").as_bytes());
     }
 }
 
@@ -305,6 +330,31 @@ mod tests {
             内容.contains("[???-???-???] 测试_落盘_未分类"),
             "未分类行应补占位码：{内容}"
         );
+    }
+
+    /// 并发写：行不插队（同一行 `write_all` 一次 syscall）
+    #[test]
+    fn 并发写_行不插队() {
+        let 目录 = 准备测试日志目录();
+        let mut 线程们 = Vec::new();
+        for 线程号 in 0..4usize {
+            线程们.push(std::thread::spawn(move || {
+                for 序号 in 0..25usize {
+                    记日志("Info-Data-001", format!("并发校验_{线程号:02}_{序号:02}_完"));
+                }
+            }));
+        }
+        for 线程 in 线程们 {
+            线程.join().expect("并发写线程不应 panic");
+        }
+        let 内容 = 读取当前小时日志(目录);
+        for 线程号 in 0..4usize {
+            for 序号 in 0..25usize {
+                let 标记 = format!("并发校验_{线程号:02}_{序号:02}_完");
+                let 命中数 = 内容.lines().filter(|行| 行.contains(&标记)).count();
+                assert_eq!(命中数, 1, "{标记} 应恰好出现 1 次（行被插队？）：{内容}");
+            }
+        }
     }
 
     #[test]
