@@ -4635,6 +4635,19 @@ impl App {
                 码::记日志(码::打开插件窗, "");
             }
             let 视口 = egui::ViewportId::from_hash_of("插件");
+            // 子窗口点按钮时写的待办（它自己已经关窗，这里补执行）
+            if let Some(动作) = ctx.data(|d| d.get_temp::<u8>(egui::Id::new("插件待办"))) {
+                ctx.data_mut(|d| d.remove::<u8>(egui::Id::new("插件待办")));
+                self.show_components = false;
+                match 动作 {
+                    1 => self.刷新组件快照(),
+                    2 => self.开始下载mui(),
+                    3 => self.开始下载插件(engine::dlss::CUDA插件组成),
+                    4 => self.开始下载插件(engine::dlss::DLSS插件组成),
+                    10..=13 => self.插件详情[(动作 - 10) as usize] = true,
+                    _ => {}
+                }
+            }
             let 关id = egui::Id::new("插件关闭");
             let 态 = self.插件态.clone();
             let mut 要显示 = true;
@@ -4732,7 +4745,12 @@ impl App {
                                             )
                                             .clicked()
                                         {
-                                            g.动作 = 1;
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(egui::Id::new("插件待办"), 1u8)
+                                            });
+                                            ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                                            ui.ctx()
+                                                .send_viewport_cmd(egui::ViewportCommand::Close);
                                         }
                                     },
                                 );
@@ -4756,12 +4774,26 @@ impl App {
                                 };
                                 ui.add_space(8.0);
                                 let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 当前, 按钮);
+                                // 自处理：写待办 + 自己关窗（主窗口重绘时执行）
                                 if 点名 {
                                     码::记日志(码::插件详情, format!("{}", T::插件_项名(i)));
-                                    g.动作 = 10 + i as u8;
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(egui::Id::new("插件待办"), 10 + i as u8)
+                                    });
+                                    ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                                    ui.ctx()
+                                        .send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                                 if 点钮 {
-                                    g.动作 = if i == 0 { 2 } else { 1 + i as u8 };
+                                    // ⚠️ 原写法 `1 + i` 在 i=1(CUDA) 时撞上 2(下载mui)，
+                                    // 正确编号是 2 / 3 / 4
+                                    let 编号 = if i == 0 { 2u8 } else { 2 + i as u8 };
+                                    ui.ctx().data_mut(|d| {
+                                        d.insert_temp(egui::Id::new("插件待办"), 编号)
+                                    });
+                                    ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                                    ui.ctx()
+                                        .send_viewport_cmd(egui::ViewportCommand::Close);
                                 }
                                 ui.add_space(8.0);
                                 if i < 3 {
