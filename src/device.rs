@@ -1,18 +1,4 @@
-//! 设备信息采集（2026-10-20）：给日志 / 诊断 / 参数建议用。
-//!
-//! # 铁律：不起外部进程
-//!
-//! 项目里所有硬件/系统信息都走**注册表 + Win32 API**（`wmic`/`powershell` 那套太慢，
-//! 而且打包出去可能被安全软件拦）。
-//!
-//! # 采集什么
-//!
-//! * CPU 型号（注册表 `ProcessorNameString`）+ 逻辑核心数
-//! * 物理内存（`GlobalMemoryStatusEx`）
-//! * 显卡名称（注册表 `DriverDesc`，取枚举到的第一块）
-//! * 系统 build（复用 [`crate::platform::系统build`]）
-//!
-//! 全部**只采一次**（`OnceLock` 缓存），之后 `采集设备信息()` 直接拿引用。
+//! 硬件信息喵 注册表只读 不跑外部程序
 
 use std::sync::OnceLock;
 
@@ -21,18 +7,17 @@ pub struct 设备信息 {
     pub cpu型号: String,
     pub cpu核心: usize,
     pub 内存MB: u64,
-    /// 第一块显卡（多卡时只取枚举顺序的第一块）
+
     pub gpu名称: String,
-    /// 独显显存（第一块有 qwMemorySize 的卡的 GB）
+
     pub 显存GB: u64,
     pub 系统build: u32,
-    /// 系统版本（`Windows 11 Pro 24H2`）
+
     pub 系统版本: String,
-    /// 收集所有屏幕分辨率（`2560x1600 + 1920x1080`）
+
     pub 屏幕: String,
 }
 
-/// 采集（首次调用真的去读，之后走缓存）。
 pub fn 采集设备信息() -> &'static 设备信息 {
     static 缓: OnceLock<设备信息> = OnceLock::new();
     缓.get_or_init(|| 设备信息 {
@@ -52,7 +37,6 @@ pub fn 采集设备信息() -> &'static 设备信息 {
     })
 }
 
-/// 拼成一条给人看/给日志用的文本。
 pub fn 拼装设备信息行(设: &设备信息) -> String {
     let 核 = if 设.cpu核心 == 0 {
         "?".to_string()
@@ -92,9 +76,6 @@ pub fn 拼装设备信息行(设: &设备信息) -> String {
     )
 }
 
-/// 枚举所有显卡（注册表 `Class\{显卡类}\0000..0003` 的 `DriverDesc`）。
-///
-/// 只取 `\0000` 会**只拿到核显**（Intel UHD），独显（NVIDIA）通常在 `\0001`。
 pub fn 收集所有GPU() -> String {
     let mut 名: Vec<String> = Vec::new();
     for i in 0..4 {
@@ -109,13 +90,12 @@ pub fn 收集所有GPU() -> String {
     名.join(" + ")
 }
 
-/// 显存（GB）：`Class\{显卡}\NNNN\HardwareInformation` 的 `qwMemorySize`（QWORD）。
 pub fn 读取显存GB() -> u64 {
     for i in 0..4 {
         let 键 = format!(
             r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"
         );
-        // ⚠️ `HardwareInformation.qwMemorySize` 是**值名**（带点），不是子键
+
         let 字节 = 读取注册表QWORD值(&键, "HardwareInformation.qwMemorySize");
         if 字节 > 0 {
             return 字节 / (1024 * 1024 * 1024);
@@ -124,12 +104,10 @@ pub fn 读取显存GB() -> u64 {
     0
 }
 
-/// 系统版本：`ProductName` + `DisplayVersion`。
 pub fn 读取系统版本() -> String {
     let 键 = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
     let mut 名 = 读取注册表字符串(键, "ProductName");
-    // ⚠️ Win11 的 `ProductName` 注册表里**仍然写着 "Windows 10"**（微软自己的遗留），
-    // 按 build 号改回来。
+
     if crate::platform::系统build() >= 22000 && 名.contains("Windows 10") {
         名 = 名.replace("Windows 10", "Windows 11");
     }
@@ -145,7 +123,6 @@ pub fn 读取系统版本() -> String {
     }
 }
 
-/// 收集所有屏幕分辨率。
 #[cfg(windows)]
 pub fn 收集所有屏幕() -> String {
     use windows::core::BOOL;
@@ -176,8 +153,6 @@ pub fn 收集所有屏幕() -> String {
 pub fn 收集所有屏幕() -> String {
     String::new()
 }
-
-// ══════════════════════ 底层 ══════════════════════
 
 #[cfg(windows)]
 fn 读取注册表字符串(路径: &str, 值名: &str) -> String {
@@ -219,7 +194,6 @@ fn 读取注册表字符串(路径: &str, 值名: &str) -> String {
     }
 }
 
-/// 读 REG_QWORD（8 字节）。
 #[cfg(windows)]
 fn 读取注册表QWORD值(路径: &str, 值名: &str) -> u64 {
     use windows::core::HSTRING;

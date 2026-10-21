@@ -1,8 +1,7 @@
-//! ffmpeg 能力核查与下载（从 main.rs 拆出，2026-10-21）。
+//! ffmpeg 探测和下载喵
 
 use crate::engine;
 
-/// 无头核查 ffmpeg：把每个候选的结论打出来（含"为什么不可用"）
 pub(crate) fn run_ffcheck() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
     println!("候选顺序：");
@@ -22,7 +21,7 @@ pub(crate) fn run_ffcheck() -> eframe::Result<()> {
     match F::找一个能用的("") {
         Some(p) => {
             println!("\n最终采用：{p}");
-            // 顺手验一下取帧链路真的通
+
             let dir = crate::paths::exe旁();
             println!("程序目录：{}", dir.display());
             println!("目标路径：{}", F::目标路径().display());
@@ -34,7 +33,6 @@ pub(crate) fn run_ffcheck() -> eframe::Result<()> {
     Ok(())
 }
 
-/// 无头下载定制 ffmpeg（落盘到「喵干活的依赖」，做一次能力核查）
 pub(crate) fn run_ffget() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
     let 目标 = F::目标路径();
@@ -42,7 +40,7 @@ pub(crate) fn run_ffget() -> eframe::Result<()> {
     println!("（分片并行 + 断点续传；不写 %TEMP%，不写 C 盘）");
     let mut 上次 = 0u64;
     let mut 报 = |已: u64, 总: u64| {
-        // 每 1 MB 打一次，别把控制台刷爆
+
         if 已 / 1048576 != 上次 / 1048576 || 已 == 总 {
             println!("  {} / {}", 已 / 1048576, if 总 > 0 { (总 / 1048576).to_string() } else { "?".into() } );
             上次 = 已;
@@ -65,7 +63,6 @@ pub(crate) fn run_ffget() -> eframe::Result<()> {
     Ok(())
 }
 
-/// 无头下载 ffmpeg_mui —— GPU 混合专用，约 22MB 单文件
 pub(crate) fn run_ffget_mui() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
     let 目标 = F::mui目标路径();

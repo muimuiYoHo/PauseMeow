@@ -1,15 +1,12 @@
-
-//! ini 读写（文件系统层）：原子替换、失败不 panic。**不写日志**（服务/调用方决定怎么记）。
+//! 采集 ini 读写喵 文件不存在就当没问过
 
 use crate::collect::model::{采集设置, 采集错误};
 use std::path::{Path, PathBuf};
 
-/// `依赖/信息采集.ini`
 pub fn 读取采集配置路径() -> PathBuf {
     crate::paths::依赖目录().join("信息采集.ini")
 }
 
-/// 读 ini：**文件不存在 = 未询问**（返回默认设置，不是错误）；读失败才是 `配置读取`。
 pub fn 读取(路径: &Path) -> Result<采集设置, 采集错误> {
     let 文 = match std::fs::read_to_string(路径) {
         Ok(t) => t,
@@ -36,7 +33,6 @@ pub fn 读取(路径: &Path) -> Result<采集设置, 采集错误> {
     Ok(设)
 }
 
-/// 原子写：同目录临时文件 + rename。失败只返回 `配置写入`，绝不 panic。
 pub fn 写入(路径: &Path, 设: &采集设置) -> Result<(), 采集错误> {
     let 文 = format!(
         "; 暂停喵 · 信息采集（删掉这个ini下次启动会重新询问）\n\
@@ -60,7 +56,6 @@ mod tests {
 
     static 序号: AtomicU64 = AtomicU64::new(0);
 
-    /// 每个测试独立的临时目录（跑完不删也无所谓，系统 temp 会清）。
     fn 临时目录(标记: &str) -> PathBuf {
         let n = 序号.fetch_add(1, Ordering::Relaxed);
         let mut p = std::env::temp_dir();

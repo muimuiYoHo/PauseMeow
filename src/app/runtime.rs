@@ -1,15 +1,7 @@
-//! App 的运行时循环（从 app/mod.rs 拆出，2026-10-21）。
-//!
-//! 包含：tick（首帧/窗口状态/关闭请求/心跳/结果回收/文件对话框）、
-//! ffmpeg 与 mui 的进度轮询、导出轮询、首帧居中、自检截图、热键、播放步进、日志视图。
-//!
-//! 约定：本文件允许碰 ctx / 时间 / 线程状态；**纯计算**抽成自由函数并加单测。
+//! 运行时循环喵 tick 轮询 热键 播放都在这
 
 use super::*;
 
-/// 窗口状态 → 日志文案（纯函数，便于单测）。
-///
-/// 用"有/无"描述焦点（不是"是/否"——焦点是"有没有"而不是"是不是"）。
 fn 窗口态文案(焦点: bool, 最小化: bool, 最大化: bool) -> String {
     format!(
         "焦点 {} · 最小化 {} · 最大化 {}",
@@ -20,7 +12,7 @@ fn 窗口态文案(焦点: bool, 最小化: bool, 最大化: bool) -> String {
 }
 
 impl App {
-    /// 每帧的公共逻辑（轮询结果、fps、dump）
+
     pub(super) fn tick(&mut self, ctx: &egui::Context) {
         self.frames_drawn += 1;
         if self.tick刻.is_none() {
@@ -31,7 +23,6 @@ impl App {
         let dt = ctx.input(|i| i.stable_dt);
         self.selftest.fps = if dt > 0.0 { 1.0 / dt } else { 0.0 };
 
-        // ── Core：首帧 / 窗口状态 / 关闭请求 / 30s 心跳（2026-10-26 加量）──
         if !self.已记首帧 {
             self.已记首帧 = true;
             let (宽, 高) = ctx.input(|i| {
@@ -53,7 +44,7 @@ impl App {
                 ),
             );
         }
-        // 窗口状态（焦点/最小化/最大化）：只在变化时留痕
+
         let 窗口态 = ctx.input(|i| {
             let v = i.viewport();
             (
@@ -68,7 +59,7 @@ impl App {
             }
         }
         self.上次窗口态 = Some(窗口态);
-        // 关闭请求：只记一次（随后由 eframe / on_exit 走退出链）
+
         if ctx.input(|i| i.viewport().close_requested()) && !self.已记关闭请求 {
             self.已记关闭请求 = true;
             码::记日志(
@@ -80,7 +71,7 @@ impl App {
                 ),
             );
         }
-        // 30s 状态心跳：长时间运行时也能看出「当时在干什么」
+
         if self.上次心跳.elapsed() >= std::time::Duration::from_secs(30) {
             self.上次心跳 = std::time::Instant::now();
             let (运行, 进度, 阶段, 总帧) = {
@@ -113,7 +104,6 @@ impl App {
             );
         }
 
-        // ── UI：子窗口开/关留痕（集中对比，只在这一个地方判断）──
         let 子窗 = self.子窗名单();
         if 子窗 != self.上次子窗 {
             for 名 in 子窗.iter().filter(|名| !self.上次子窗.contains(名)) {
@@ -125,7 +115,6 @@ impl App {
             self.上次子窗 = 子窗;
         }
 
-        // 首帧：先探测本机 ffmpeg（后台线程，不阻塞首帧）
         if !self.ff_已检测 && self.frames_drawn >= 1 {
             self.ff_已检测 = true;
             self.检测ffmpeg();
@@ -133,13 +122,9 @@ impl App {
         self.ffmpeg_tick(ctx);
         self.mui_tick(ctx);
         self.dlss_tick(ctx);
-        // 性能设置落盘（变更安静 220ms 后合并写一次，见 设置落盘_tick）
+
         self.设置落盘_tick(ctx);
 
-        // 开箱**不自动加载任何素材**：要么用户拖文件 / 用菜单打开，要么是显式的 `--open`。
-        //
-        // ⚠️ `--dump` 单独出现（没跟 `--open`）现在**什么都不会发生** —— 以前它会去跑
-        //    模拟数据。要看时间轴/曲线那几项自检，得写全：`--dump --open <视频>`。
         if self.frames_drawn == 1
             && self.analysis.is_none()
             && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running
@@ -153,15 +138,12 @@ impl App {
             }
         }
 
-        // ── 处理帧/s（状态栏「帧/s」；2026-10-17）──
-        // 由 progress 增量 + 总帧数推算（段版/并行/单管道/导出口径统一：
-        // progress 是全局单调量）；EMA 平滑；收尾/停顿阶段保持最后一次值。
         {
             let (running, prog, 总帧, 阶段) = {
                 let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                 (g.running, g.progress, g.总帧, g.stage.clone())
             };
-            // ── Core：阶段切换 + 每 10% 进度里程碑（分析/导出/段版都走这里）──
+
             if !阶段.is_empty() && 阶段 != self.上次阶段 {
                 self.上次阶段 = 阶段.clone();
                 码::记日志(码::阶段切换, 阶段);
@@ -201,13 +183,6 @@ impl App {
             }
         }
 
-        // ── 保活重绘（2026-10-17 修「第一次分析完界面没有结果/预览」）──
-        //
-        // 根因：egui 只在有事件/被请求时重绘。分析进行中靠进度条那段
-        // `request_repaint` 续命；**分析刚结束的那一瞬**若没有任何重绘被排上，
-        // 主循环静止 → 下面「结果回传」永远等不到下一次 tick——界面看起来
-        // 「跑了一遍却什么都没出」。这里加一道与界面布局无关的保命绳：
-        // 只要「分析/导出在转」或「引擎已有结果但界面还没取走」→ 80ms 保活。
         {
             let (running, 有待取) = {
                 let g = self.shared.lock().unwrap_or_else(|e| e.into_inner());
@@ -223,8 +198,7 @@ impl App {
             if let Ok(g) = self.shared.lock() {
                 if let Some(r) = &g.result {
                     self.analysis = Some(Arc::new(r.clone()));
-                    // 预览器帧率校准（2026-10-17）：预览 seek 的「帧→秒」换算
-                    // 要用素材真帧率（打开时的占位 30 对非 30fps 素材会偏 25%）。
+
                     if let Some(p) = self.previewer.as_ref() {
                         p.设帧率(r.fps);
                     }
@@ -248,30 +222,24 @@ impl App {
                         );
                     }
                 }
-                // 分析完成即存盘（用户定）；刚打开存档的那一次跳过
+
                 self.分析后存盘();
             }
         }
 
-        // 分析完成后：让预览跟着时间轴指针走
         if self.analysis.is_some() && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running {
             if let Some(pv) = self.previewer.as_mut() {
                 pv.request(self.cur);
                 if let Some(f) = pv.poll() {
                     self.live = Some(f);
                 }
-                // 还没拿到目标帧 → 过一会儿再看（egui 不自动重绘）
+
                 if pv.last_got != Some(self.cur) {
                     ctx.request_repaint_after(std::time::Duration::from_millis(60));
                 }
             }
         }
 
-        // 系统文件对话框的结果（在独立线程里跑的，见 open_system_dialog / 选ffmpeg）
-        //
-        // ⚠️ 这个 channel 被**两个用途**共用（选视频 / 选 ffmpeg.exe），
-        //    靠 `file_rx_是ffmpeg` 区分回传意图 —— 否则选完 ffmpeg 会去
-        //    `start_real("…ffmpeg.exe")` 拿它当视频分析。
         let mut picked = None;
         let mut clear_rx = false;
         if let Some(rx) = &self.file_rx {
@@ -292,7 +260,7 @@ impl App {
             self.file_rx_是ffmpeg = false;
             let s = p.to_string_lossy().to_string();
             if 是ffmpeg {
-                // 记住 + 立刻重新检测，让状态条当场反映结果
+
                 match engine::ffmpeg_setup::记住路径(&s) {
                     Ok(()) => 码::记日志(码::自定义FFmpeg路径, T::ffmpeg_自定义已存(&s)),
                     Err(e) => 码::记日志(码::自定义FFmpeg路径保存失败, T::ffmpeg_自定义存不下(&e)),
@@ -315,9 +283,8 @@ impl App {
         }
     }
 
-    /// 轮询 ffmpeg 检测 / 下载的线程回传
     pub(super) fn ffmpeg_tick(&mut self, ctx: &egui::Context) {
-        // ── 检测结果 ──
+
         let mut 检测结果 = None;
         let mut 关掉 = false;
         if let Some(rx) = &self.ff_rx {
@@ -343,7 +310,7 @@ impl App {
                     码::记日志(码::ffmpeg候选核查, T::拼装日志_ffmpeg通过(&p, &摘要));
                     self.ff = Some(p);
                     self.ff_不可用原因.clear();
-                    // 找到可用 ffmpeg → 如果之前只是想看视频，现在可以真的分析了
+
                     if let Some(v) = self.open_path.clone() {
                         if self.analysis.is_none()
                             && !self.shared.lock().unwrap_or_else(|e| e.into_inner()).running
@@ -353,7 +320,7 @@ impl App {
                     }
                 }
                 None => {
-                    // 说明"为什么不能用"：把第一个存在的候选的缺失项报出来
+
                     let mut 原因 = String::new();
                     for c in engine::ffmpeg_setup::收集候选("") {
                         if c == "ffmpeg" || !std::path::Path::new(&c).exists() {
@@ -370,7 +337,6 @@ impl App {
             }
         }
 
-        // ── 下载进度 ──
         let mut 消息集 = Vec::new();
         let mut 清 = false;
         if let Some(rx) = &self.下载_rx {
@@ -408,7 +374,7 @@ impl App {
                     码::记日志(码::组件下载进度, format!("能力核查：{摘要}"));
                     self.下载 = None;
                     清 = true;
-                    // 重新做一次核查，把状态条点亮
+
                     self.ff_已检测 = false;
                     self.检测ffmpeg();
                     if self.show_components {
@@ -428,13 +394,11 @@ impl App {
             self.下载_rx = None;
         }
 
-        // 探测中有线程在跑 → 保持重绘，好让"检测中"能变成结果
         if self.ff_探测中 || self.下载.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
-    /// 轮询 GPU 下载线程的回传（每帧调）。
     pub(super) fn mui_tick(&mut self, ctx: &egui::Context) {
         let mut 消息集 = Vec::new();
         let mut 清 = false;
@@ -464,7 +428,7 @@ impl App {
                             p.display()
                         ));
                     self.ffmpeg_mui = Some(p.to_string_lossy().to_string());
-                    self.gpu混合 = true; // 用户点开时才触发下载 → 完成即开
+                    self.gpu混合 = true;
                     self.存性能设置();
                     self.mui下载 = None;
                     清 = true;
@@ -487,7 +451,6 @@ impl App {
         }
     }
 
-    /// 每帧轮询导出线程的结果。
     pub(super) fn 轮询导出(&mut self, ctx: &egui::Context) {
         if self.exporting {
             ctx.request_repaint();
@@ -508,7 +471,7 @@ impl App {
                 T::导出结果_标题(false)
             };
             self.export_ok = r.成功;
-            // 导出完成的系统通知属展示层（引擎只产完成文案）
+
             if r.成功 {
                 crate::notify::发送系统通知(码::导出完成, r.完成文案.clone());
             }
@@ -522,15 +485,6 @@ impl App {
         }
     }
 
-    /// 自检模式（--dump）：自动触发那些"可无副作用地自动化"的能力项，
-    /// 让报告里 ✔ 的数量真实反映"开箱可用"的覆盖面。
-    /// **首帧把窗口精确居中**（2026-10-17 用户要求「打开位置默认屏幕中心」）。
-    ///
-    /// main.rs 的 `with_position` 只能用「内尺寸」估算位置，而窗口外框还含
-    /// 标题栏/边框——实测会偏右下半个装饰（(128,80) vs 完美 (121,61)）。这里
-    /// 在首帧拿到**真实外框**（`viewport().outer_rect`）与**所在显示器尺寸**
-    /// （`viewport().monitor_size`）后校正一次；信息没到就不置位、下一帧再来。
-    /// 只做一次，之后用户想挪就挪（不粘人）。±2px 阈值防抖。
     pub(super) fn 首帧居中(&mut self, ctx: &egui::Context) {
         if self.已居中 {
             return;
@@ -555,12 +509,9 @@ impl App {
         self.已居中 = true;
     }
 
-    /// 调试截图（`ZT_SHOT=<png 路径>` + `ZT_SHOT_AF=<秒，默认20>`）：
-    /// 跑够时间抓一帧整窗画面存盘；配合 `ZT_FOCUS_SET=<0..3>` 预置焦点面板，
-    /// 用于自动化复核 UI（焦点框 / 子面板 / 时间轴画法）。
     pub(super) fn 调试截图(&mut self, ctx: &egui::Context) {
         if let Some(idx) = self.焦点预置 {
-            // 每帧硬置（防真实鼠标点击干扰，截图复核用）
+
             if self.frames_drawn >= 15 {
                 self.焦点面板 = 面板::全部.get(idx.min(3)).copied();
             }
@@ -568,9 +519,7 @@ impl App {
         let Some((路径, 延迟, 已发)) = &mut self.调试截图 else {
             return;
         };
-        // ⚠️ 截图待办期间**保活**（2026-10-17 踩坑）：egui 空闲时不重绘，时间
-        //    闸门要等下一次 update 才检查——分析结束后的空闲期界面可能一直
-        //    不重绘，截图就永远等不到（anime2 / anime5 两次空跑验证）。
+
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let (路径, 延迟, 已发) = (路径.clone(), *延迟, *已发);
         if !已发 {
@@ -587,7 +536,7 @@ impl App {
             }
             return;
         }
-        // 已请求：收图 → 存 PNG
+
         let 图 = ctx.input(|i| {
             i.events.iter().find_map(|e| match e {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -610,7 +559,7 @@ impl App {
         if !self.dump {
             return;
         }
-        // 无人操作时 egui 不会重绘，自检模式必须自己持续请求重绘
+
         if !self.dumped {
             ctx.request_repaint();
         }
@@ -631,7 +580,7 @@ impl App {
             }
             _ => {}
         }
-        // --open 时是真分析，必须等结果出来再 dump（不能按帧数兜底提前退出）
+
         let wait_real = self.open_path.is_some();
         if !self.dumped
             && (self.analysis_frames > 14 || (!wait_real && self.frames_drawn > 1500))
@@ -662,7 +611,7 @@ impl App {
             .auto_shrink([false, false])
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                // 日志行**不折行** —— 长了就横向滚（与段表同口径；2026-10-17）
+
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
                 let logs = self.shared.lock().unwrap_or_else(|e| e.into_inner()).日志行.clone();
                 let f = self.log_filter.to_lowercase();
@@ -686,7 +635,7 @@ impl App {
                 i.events.iter().any(|e| matches!(e, egui::Event::Paste(_))),
             )
         });
-        // Core：快捷键触发留痕（只记按下的那几个，不做逐帧噪音）
+
         let 触发键 = [
             space.then_some("空格"),
             left.then_some("←"),
@@ -717,11 +666,9 @@ impl App {
         if left || right || home || end || space || ctrl_o {
             self.selftest.mark("快捷键", "空格/←/→/Home/End/Ctrl+O");
         }
-        // ⚠️ 没有分析结果时是 1 而不是"某个假帧数" —— 这里的兜底值以前是 2400，
-        //    那正是模拟分析的帧数；模拟分析删掉后它就是个凭空的数字。
+
         let n = self.analysis.as_ref().map(|a| a.frames).unwrap_or(1).max(1);
-        // 只有"播放头**被这些操作移动了**"才跟随；否则不动视图 ——
-        // 每帧无条件 follow 会让手动滚屏立刻弹回去（见 timeline.rs::reveal）。
+
         let mut 跟随 = false;
         if left {
             self.cur = self.cur.saturating_sub(1);
@@ -740,8 +687,7 @@ impl App {
             跟随 = true;
         }
         if self.playing {
-            // 播放推进：音频时钟优先、墙钟兜底（见 `播放步进`）——1:1 实速，
-            // 任意刷新率都不跳帧（旧版 `dt*60` 在 30fps 素材上是 2× 速）
+
             self.播放步进();
             跟随 = true;
             ctx.request_repaint();
@@ -751,7 +697,6 @@ impl App {
         }
     }
 
-    /// 播放推进（hotkeys 每帧调）：音频优先、墙钟兜底；播到头循环回 0。
     pub(super) fn 播放步进(&mut self) {
         let Some(a) = self.analysis.as_ref() else {
             self.playing = false;
@@ -759,16 +704,16 @@ impl App {
         };
         let fps = if a.fps > 0.0 { a.fps } else { 60.0 };
         let n = a.frames.max(1);
-        // 拖动定位后的"追帧"：静 250ms 再重起音频（拖动中别反复杀/起进程）
+
         if let Some((f, ts)) = self.音频追帧 {
             if ts.elapsed() < std::time::Duration::from_millis(250) {
-                return; // 还在拖：画面跟手，音频先冻着
+                return;
             }
             self.音频追帧 = None;
             self.启动播音(f);
             return;
         }
-        // 推一把音频会话（首块数据到了才开设备/起播，避免先播"假静音"）
+
         let mut 错: Option<String> = None;
         if let Some(bo) = self.播音.as_mut() {
             if let Err(e) = bo.步进() {
@@ -784,7 +729,7 @@ impl App {
         let mut 回环 = false;
         if let Some(bo) = self.播音.as_ref() {
             if bo.已起播() {
-                // ⚠️ 音频还没起播（等首块）时什么都不动：画面停在原地"缓冲"
+
                 let 目 = bo.起帧 + (bo.位置秒() * fps as f64) as usize;
                 if bo.播完() || 目 >= n {
                     回环 = true;
@@ -800,7 +745,7 @@ impl App {
                 新 = Some(目);
             }
         } else {
-            // 兜底：既没音频也没起跑基准——就地建立墙钟
+
             self.播放起跑 = Some((std::time::Instant::now(), self.cur));
         }
         if let Some(f) = 新 {

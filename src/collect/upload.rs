@@ -1,11 +1,9 @@
-
-//! 上报：明文组装 + 喵加密 + HTTP POST。技术留痕（加密/请求/响应）记在本层日志。
+//! 上报喵 网络错误和服务端错误分清楚
 
 use crate::collect::codec::{喵加密, 编码URL参数};
 use crate::collect::model::{上报回执, 采集错误};
 use crate::log_codes as 码;
 
-/// 读数上报地址：ZT_COLLECT_URL 覆盖；默认指向开发云（云函数 HTTP 触发）。
 pub fn 读取上报地址() -> String {
     std::env::var("ZT_COLLECT_URL").unwrap_or_else(|_| {
         "https://mui-d7gax0z2m2cc26e1a-1503326486.ap-shanghai.app.tcloudbase.com/collect".to_string()
@@ -16,7 +14,6 @@ fn 读取程序版本() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// 组装「要上传的内容」（明文，交给 喵加密 之前的样子）。
 pub(crate) fn 拼装待上传内容(邮箱: &str) -> String {
     let 设 = crate::device::采集设备信息();
     let 行 = crate::device::拼装设备信息行(设);
@@ -32,13 +29,6 @@ pub(crate) fn 拼装待上传内容(邮箱: &str) -> String {
     )
 }
 
-/// 把喵加密后的内容 POST 给开发云。
-///
-/// 约定：application/x-www-form-urlencoded，字段
-/// * blob = 喵加密 的结果（URL 编码）
-/// * v    = 程序版本（方便服务端分桶）
-///
-/// 错误语义：网络（连不上/超时/读响应失败）/ 服务端（HTTP 非 2xx）。
 pub(crate) fn 上报(地址: &str, 邮箱: &str) -> Result<上报回执, 采集错误> {
     let 起 = std::time::Instant::now();
     let 明文 = 拼装待上传内容(邮箱);
@@ -123,7 +113,7 @@ mod tests {
 
     #[test]
     fn 上报_非法地址_返回网络错误() {
-        // 非法 URL 在 ureq 里解析即失败 —— 完全不联网，测试保持毫秒级。
+
         let 地址 = "不是合法的 URL";
         let 错 = 上报(地址, "x@y.z").expect_err("应网络失败");
         match 错 {

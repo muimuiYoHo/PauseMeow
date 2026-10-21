@@ -1,15 +1,9 @@
-
-//! 信息采集服务（用例层）：展示层唯一入口。
-//!
-//! 输入：无状态（配置路径/上报地址在构造时注入，便于测试与本地自检）。
-//! 输出：采集设置 / 上报回执；错误：类型化 采集错误。
-//! 副作用：文件读写（store）、HTTP（upload）——本层不碰 UI/通知，不自己重试。
+//! 采集服务门面喵 外面只调这个
 
 use crate::collect::model::{上报回执, 采集错误, 采集设置};
 use crate::collect::{store, upload};
 use std::path::{Path, PathBuf};
 
-/// 信息采集服务。默认从「依赖目录/信息采集.ini」与 ZT_COLLECT_URL 取值。
 #[derive(Clone, Debug)]
 pub struct 信息采集服务 {
     配置路径: PathBuf,
@@ -23,7 +17,7 @@ impl Default for 信息采集服务 {
 }
 
 impl 信息采集服务 {
-    /// 显式注入路径/地址（测试与自检用；生产走 Default）。
+
     pub fn 使用(配置路径: PathBuf, 上报地址: String) -> Self {
         Self {
             配置路径,
@@ -39,22 +33,18 @@ impl 信息采集服务 {
         &self.上报地址
     }
 
-    /// ini 不存在 = 还没问过 → 要弹窗。
     pub fn 是否需要询问(&self) -> bool {
         !self.配置路径.exists()
     }
 
-    /// 读用户选择；文件不存在 = 未询问（Ok(默认值)），读失败才是错误。
     pub fn 读取设置(&self) -> Result<采集设置, 采集错误> {
         store::读取(&self.配置路径)
     }
 
-    /// 保存用户选择（原子替换）。
     pub fn 保存选择(&self, 设置: &采集设置) -> Result<(), 采集错误> {
         store::写入(&self.配置路径, 设置)
     }
 
-    /// 上报一次（喵加密后 POST）；成功返回回执，失败返回类型化错误。
     pub fn 上报(&self, 邮箱: &str) -> Result<上报回执, 采集错误> {
         upload::上报(&self.上报地址, 邮箱)
     }

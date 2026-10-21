@@ -1,47 +1,23 @@
-//! 存档系统（2026-10-19 UI 大更新）—— `.MuiSave` 本体 + `索引.muiidx` 索引。
-//!
-//! # 布局（**平铺 + 索引，不按工作区建子目录** —— 用户 2026-10-19 定）
-//!
-//! ```text
-//! 喵干活的依赖/存档/
-//! ├── 索引.muiidx        每行：名|源|最后操作|工作区|帧数|删除
-//! ├── 我的项目.MuiSave    本体（分析结果 + 处置）
-//! └── 另一个.MuiSave
-//! ```
-//!
-//! **为什么不按工作区建子目录**：文件名 = 项目名（用户定），平铺天然唯一；
-//! 按工作区分子目录会让同名项目在不同工作区重名，用户分不清"哪个是我的"。
-//! 工作区只是索引里的一个字段，分组显示在 UI 层做。**空工作区 = 主页**
-//! （所有没有归属的存档都算主页 —— 用户定）。
-//!
-//! # 本体格式（UTF-8 文本，`键=值` 一行一条）
-//!
-//! 文本而不是二进制，是为了坏了能手改、diff 也能看。逐帧数据用紧凑编码：
-//! * `状态` —— RLE（`0:120,1:22,…`），暂停段天然是长游程，压缩率极高；
-//! * `差` / `hud` —— 量化成 u8 再 base64（体积约为原始 f32 的 1/6）。
-//!
-//! `签名`（144B/帧）**不存**：它只服务于类型判定，判定结果已经在 `段` 里了。
+//! 存档喵 MuiSave 读写和索引
 
 use std::path::{Path, PathBuf};
 
 use crate::engine::classify::段类型;
 use crate::engine::{Analysis, Segment};
 
-/// 存档扩展名（用户定：`***.MuiSave`）
 pub const 扩展名: &str = "MuiSave";
-/// 索引文件名
+
 pub const 索引文件名: &str = "索引.muiidx";
-/// 当前格式版本（写入；读取时只做「能读就升级」的宽松解析）
+
 const 版本: &str = "MuiSave 1";
 
-/// 存档服务的类型化错误（展示层 `to_string()` 进日志；带路径上下文）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum 存档错误 {
-    /// 项目名不合法（空、含分隔符等）——不落盘
+
     名称非法 { 原因: String },
     建目录 { 路径: String, 原因: String },
     读写 { 路径: String, 原因: String },
-    /// 文件读到了，但版本头/结构不对（旧格式或损坏）
+
     格式 { 路径: String, 原因: String },
 }
 
@@ -76,12 +52,10 @@ impl std::fmt::Display for 存档错误 {
 
 impl std::error::Error for 存档错误 {}
 
-/// 存档目录：`喵干活的依赖/存档/`
 pub fn 存档目录() -> PathBuf {
     crate::paths::依赖目录().join("存档")
 }
 
-/// 现在（unix 秒）—— 索引里的「最后操作」用它
 pub fn 生成时间戳() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -89,24 +63,19 @@ pub fn 生成时间戳() -> u64 {
         .unwrap_or(0)
 }
 
-// ═══════════════════════════ 索引 ═══════════════════════════
-
-/// 索引里的一条（开始页「最近使用」只读索引，不读存档本体）。
 #[derive(Clone, Debug, Default)]
 pub struct 索引条 {
     pub 名: String,
-    /// 源视频绝对路径
+
     pub 源: String,
-    /// 最后操作时间（unix 秒）
+
     pub 最后操作: u64,
-    /// 工作区（空 = 主页）
+
     pub 工作区: String,
     pub 帧数: usize,
     pub 删除: usize,
 }
 
-/// 读索引。文件不存在 / 某行坏了都只是跳过 —— 索引是**加速手段**，
-/// 丢了还能靠扫目录（目前没做）或重新分析，不该让开始页起不来。
 pub fn 读索引() -> Vec<索引条> {
     let p = 存档目录().join(索引文件名);
     let Ok(文本) = std::fs::read_to_string(&p) else {
@@ -138,7 +107,6 @@ fn 计(行: &str, 到: &mut Vec<索引条>) {
     });
 }
 
-/// 写索引（整表覆盖）。名字里带 `|` 会让格式裂开 —— 保存入口已过滤。
 pub fn 写索引(v: &[索引条]) -> Result<(), 存档错误> {
     let 目录 = 存档目录();
     std::fs::create_dir_all(&目录).map_err(|e| 存档错误::建目录(&目录, e))?;
@@ -153,7 +121,6 @@ pub fn 写索引(v: &[索引条]) -> Result<(), 存档错误> {
     std::fs::write(&路径, s).map_err(|e| 存档错误::读写(&路径, e))
 }
 
-/// 登记（同名覆盖，其余保留）—— 存盘/翻处置后调用。
 pub fn 登记(e: 索引条) -> Result<(), 存档错误> {
     let mut v = 读索引();
     match v.iter_mut().find(|x| x.名 == e.名) {
@@ -164,9 +131,6 @@ pub fn 登记(e: 索引条) -> Result<(), 存档错误> {
     写索引(&v)
 }
 
-// ═══════════════════════════ 本体 ═══════════════════════════
-
-/// 从存档读回来的东西（够重建 [`Analysis`] 让时间轴/导出正常工作）。
 #[derive(Clone, Default)]
 pub struct 存档 {
     pub 名: String,
@@ -181,7 +145,6 @@ pub struct 存档 {
     pub hud: Vec<crate::engine::hud::HudState>,
 }
 
-/// 保存一次分析结果。返回落盘路径。
 pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, 存档错误> {
     let 名 = 名.trim();
     if 名.is_empty() {
@@ -209,7 +172,7 @@ pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, 存档�
 
     let 路径 = 目录.join(format!("{名}.{扩展名}"));
     std::fs::write(&路径, s).map_err(|e| 存档错误::读写(&路径, e))?;
-    // 存档写成功才登记索引 —— 免得索引里出现读不到的条目
+
     let _ = 登记(索引条 {
         名: 名.to_string(),
         源: a.source.clone(),
@@ -221,14 +184,12 @@ pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, 存档�
     Ok(路径)
 }
 
-/// 读存档本体。
 pub fn 读(名: &str) -> Result<存档, 存档错误> {
     let p = 存档目录().join(format!("{名}.{扩展名}"));
     let 文本 = std::fs::read_to_string(&p).map_err(|e| 存档错误::读写(&p, e))?;
     解析(名, &文本, &p)
 }
 
-/// 把存档文本解析成结构（纯函数：不碰文件系统，便于单测）。
 fn 解析(名: &str, 文本: &str, 路径: &Path) -> Result<存档, 存档错误> {
     let mut 行们 = 文本.lines();
     if 行们.next() != Some(版本) {
@@ -262,7 +223,6 @@ fn 解析(名: &str, 文本: &str, 路径: &Path) -> Result<存档, 存档错误
     Ok(出)
 }
 
-/// 存档 → [`Analysis`]（开始页点开项目时用）。
 pub fn 转分析(s: &存档) -> Analysis {
     let scores: Vec<f32> = s.hud.iter().map(|h| h.btn_pause).collect();
     Analysis {
@@ -281,15 +241,13 @@ pub fn 转分析(s: &存档) -> Analysis {
         响度: Vec::new(),
     }
 }
-/// exe 里直接双击 `xxx.MuiSave` 也能用：`--open <存档>` 时转回源视频路径。
+
 pub fn 是存档路径(p: &str) -> bool {
     Path::new(p)
         .extension()
         .map(|e| e.eq_ignore_ascii_case(扩展名))
         .unwrap_or(false)
 }
-
-// ── 状态 RLE：`0:120,1:22`（状态值只有 0..3，长游程极多）──
 
 fn 状态编码(v: &[u8]) -> String {
     let mut s = String::new();
@@ -318,7 +276,7 @@ fn 状态解码(s: &str) -> Vec<u8> {
         let (Ok(k), Ok(n)) = (k.parse::<u8>(), n.parse::<usize>()) else {
             continue;
         };
-        // 防御：坏档里一个离谱的数字能把内存吃光
+
         if n > 100_000_000 {
             continue;
         }
@@ -326,8 +284,6 @@ fn 状态解码(s: &str) -> Vec<u8> {
     }
     v
 }
-
-// ── 段：`start|end|类型码|头|尾|边界差;…` ──
 
 fn 类型码(t: 段类型) -> u8 {
     match t {
@@ -395,8 +351,6 @@ fn 段解码(s: &str) -> Vec<Segment> {
     v
 }
 
-// ── 逐帧浮点 → u8（差：×4；hud：0..1 → 0..255）──
-
 fn 量差(v: &[f32]) -> Vec<u8> {
     v.iter().map(|d| (d * 4.0).clamp(0.0, 255.0) as u8).collect()
 }
@@ -422,8 +376,6 @@ fn 反量hud(v: &[u8]) -> Vec<crate::engine::hud::HudState> {
         })
         .collect()
 }
-
-// ── base64（手写：为这 200KB 拉一个 crate 不值得）──
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

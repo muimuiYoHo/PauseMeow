@@ -3250,7 +3250,7 @@ dependencies = [
 
 [[package]]
 name = "zanting-miao"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "eframe",
  "flate2",

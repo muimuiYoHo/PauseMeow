@@ -1,5 +1,4 @@
-//! 自检清单：把「egui 能不能覆盖工具所需 UI 形态」变成一张可勾选的验收表。
-//! 每一项都在真实使用到的那一刻被标为通过 —— 不是静态写死的清单。
+//! 自检清单喵 启动时能过几项
 
 use eframe::egui;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -17,7 +16,7 @@ pub fn shapes() -> u32 {
 pub struct Item {
     pub cat: &'static str,
     pub name: &'static str,
-    /// None = 尚未触发；Some(true) = 已通过
+
     pub ok: Option<bool>,
     pub note: String,
 }
@@ -25,7 +24,7 @@ pub struct Item {
 pub struct SelfTest {
     pub items: Vec<Item>,
     pub fps: f32,
-    /// 纹理上传次数 —— 用来证明预览确实在刷新（而不是卡在第一帧）
+
     pub tex_uploads: u32,
 }
 
@@ -75,7 +74,7 @@ impl SelfTest {
             ("数据与纹理", "日志滚动区"),
         ] {
             let mut it = mk(c, n);
-            // 启动即成立的项直接标通过
+
             if matches!(
                 n,
                 "中文字体嵌入"
@@ -96,7 +95,6 @@ impl SelfTest {
         }
     }
 
-    /// 标记某项通过
     pub fn mark(&mut self, name: &str, note: impl Into<String>) {
         if let Some(it) = self.items.iter_mut().find(|i| i.name == name) {
             it.ok = Some(true);
@@ -112,15 +110,10 @@ impl SelfTest {
         (done, self.items.len())
     }
 
-    /// 明确**不通过**的项（`Some(false)`）。
-    ///
-    /// ⚠️ `None` 不算失败 —— 那是"需要真实鼠标/键盘才能验证"的项，
-    /// 无头环境或用户没操作过时它就一直空着，不能因此判定功能坏了。
     pub fn 失败项(&self) -> Vec<&Item> {
         self.items.iter().filter(|i| i.ok == Some(false)).collect()
     }
 
-    /// 生成纯文本报告（用于 --dump 自检模式）
     pub fn report(&self) -> String {
         let (done, total) = self.count();
         let mut s = format!("egui 能力自检：{}/{} 项通过\n", done, total);
@@ -217,7 +210,6 @@ impl Default for SelfTest {
     }
 }
 
-/// 自检清单状态测试（纯内存，不依赖 egui）。
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -267,4 +259,3 @@ mod tests {
         assert!(shapes() >= 前 + 3);
     }
 }
-

@@ -1,29 +1,14 @@
-//! ─────────────────────────────────────────────────────────────────
-//!  界面文案集中地 —— **想改产品里的任何描述，改这个文件就够了。**
-//!
-//!  约定：
-//!    · 静态文案 = `const`，直接改值即可
-//!    · 带参数的 = 小函数，可以自由重排 `{}` 的位置
-//!    · 命名用中文，方便 Ctrl+F 搜
-//!    · `egui` 能力自检的条目名在 `selftest.rs`（那些同时是查找用的 key，改动要同步）
-//!    · CLI 控制台输出（`--bench` / `--grab` / `--dump`）在 `main.rs`，属开发工具输出，未纳入
-//! ─────────────────────────────────────────────────────────────────
+//! 界面文案喵 按钮 菜单 提示都在这
 
-// 中文天然不满足 Rust 的 snake_case / UPPER_CASE 约定所以整个模块关掉这两个 lint 看不见心不烦（￣︶￣）↗　
 #![allow(non_snake_case, non_upper_case_globals)]
 
-// ══════════════════════════ 窗口 / 应用 ══════════════════════════
-
-/// 窗口标题（也用于任务栏）
 pub const 应用标题: &str = concat!("暂停喵 — ", env!("CARGO_PKG_VERSION"));
-
-// ══════════════════════════ 面板与布局 ══════════════════════════
 
 pub const 面板名_参数: &str = "属性";
 pub const 面板名_预览: &str = "节目";
 pub const 面板名_操作: &str = "操作";
 pub const 面板名_时间: &str = "时间线";
-// ── 崩溃提示（见 main.rs 的 安装崩溃钩子）──
+
 pub const 崩溃_标题: &str = "暂停喵 遇到了一个错误";
 pub const 崩溃_建议: &str = "程序即将退出，把上面这条信息/panic 日志给我喵";
 pub const 布局_拖动提示: &str = "拖拽改停靠位暂时停用（抓手判定还没修好）";
@@ -35,7 +20,6 @@ pub const 停靠_上: &str = "顶部";
 pub const 停靠_下: &str = "底部";
 pub const 停靠_中: &str = "中央";
 
-/// 拖动时覆盖层中央的"面板 → 位置"文案（拖拽改位停用期间无人调用）
 #[allow(dead_code)]
 pub fn 布局_面板在某位(面板: &str, 位: &str) -> String {
     format!("{} → {}", 面板, 位)
@@ -43,20 +27,15 @@ pub fn 布局_面板在某位(面板: &str, 位: &str) -> String {
 
 pub const 布局_取消停靠: &str = "松手取消";
 
-// ══════════════════════════ 菜单栏 ══════════════════════════
-
 pub const 菜单_文件: &str = "文件";
 pub const 菜单_编辑: &str = "编辑";
 pub const 菜单_视图: &str = "视图";
 pub const 菜单_帮助: &str = "帮助";
 
-// ══════════════════════════ 插件（2026-10-17 由「额外组件」改造）══════════════════════════
-
-/// 菜单项（「帮助」前面）——插件管理（按能力打包的组件，按需下载）
 pub const 菜单_插件: &str = "插件";
-/// 「插件」菜单的第一项（固定）：打开插件管理窗口（2026-10-17 用户定案）
+
 pub const 插件_管理: &str = "插件管理";
-/// 「视图 → 面板焦点」（2026-10-17 用户新增：指定面板获得焦点）
+
 pub const 菜单_面板焦点: &str = "指定面板获得焦点";
 pub const 焦点_说明: &str = "选取一个面板让它获得焦点";
 
@@ -82,12 +61,11 @@ DLISR 引擎 nvngx_dlisr.dll (从驱动中复制)
 pub const 插件_dlss名: &str = "DLSS";
 pub const 插件_提纯名: &str = "音频提纯";
 pub const 插件_筹备中: &str = "筹备中";
-/// 列表里项名的悬停提示
+
 pub const 插件_点名字提示: &str = "点击查看详情";
-/// 「音频提纯」条目说明（预增：规划中，暂未开放 —— 2026-10-17 用户要求）
+
 pub const 插件_提纯说明: &str = "音频提纯";
 
-/// 插件列表第 i 项的**名称**（子窗标题 = 它；索引：0=mui / 1=CUDA / 2=DLSS / 3=音频提纯）
 pub fn 插件_项名(i: usize) -> &'static str {
     match i {
         0 => 插件_mui名,
@@ -98,7 +76,7 @@ pub fn 插件_项名(i: usize) -> &'static str {
 }
 pub const 插件_dlss说明: &str = "\
 提供DLSS的超分/帧生成/抗锯齿功能，包含：
-nvngx_dlss.dll 56.1MB   
+nvngx_dlss.dll 56.1MB
 nvngx_dlssg.dll 7.15MB
 能力调用中间桥 zt_dlssg.exe 82.5KB";
 pub const 插件_下载缺失: &str = "下载缺失";
@@ -108,8 +86,6 @@ pub const 组件_缺失: &str = "缺失";
 pub const 组件_下载: &str = "下载";
 pub const 组件_刷新: &str = "刷新状态";
 pub const 组件_下载中: &str = "下载中…";
-
-/// 「就绪 · v310.6.0」样式的版本后缀（版本为空则只有「就绪」）
 
 pub const 文件_打开_系统对话框: &str = "打开视频(Windows)";
 pub const 文件_退出: &str = "退出";
@@ -122,43 +98,30 @@ pub const 视图_叠加匹配分: &str = "时间轴叠加匹配分";
 pub const 视图_叠加帧差: &str = "时间轴叠加帧差";
 pub const 视图_深色主题: &str = "深色主题";
 
-// ── 帮助：三个入口开同一个浮窗的三页 ──
-//
-// 曾经删过一次（那时候里面是「关于本喵 + 对话框演示」），现在按用户要求加回来，
-// 内容换成真有用的三页：本喵 / 字体 / 许可证。
 pub const 帮助_关于本喵: &str = "关于本喵";
 pub const 帮助_关于字体: &str = "关于字体";
 pub const 帮助_关于许可: &str = "关于LICENSE";
-/// 菜单里的条目顺序。**同时当三个浮窗的标题**（一一对应，改一处两边一起变）。
-pub const 帮助_条目: [&str; 3] = [帮助_关于本喵, 帮助_关于字体, 帮助_关于许可];
-// ══════════════════════════ 侧栏：参数 ══════════════════════════
 
-/// 属性面板的两个子面板（2026-10-17 用户要求）
+pub const 帮助_条目: [&str; 3] = [帮助_关于本喵, 帮助_关于字体, 帮助_关于许可];
+
 pub const 子面板_元数据: &str = "元数据";
 pub const 子面板_参数: &str = "参数";
-/// 「ffmpeg」独立组（2026-10-15 用户要求）—— 管「用哪个 ffmpeg / 缺了怎么办」：
-/// 状态条（就绪/缺失 + 云端下载）、重新检测、自定义位置、自动补下载。
+
 pub const 参数_ffmpeg分组: &str = "ffmpeg";
-/// 「性能」组 —— 放在「检测暂停」**上面**：先定"用谁算"，再调"怎么判"
+
 pub const 参数_性能分组: &str = "分析性能";
-/// 「性能」组的**解码**行 —— 2026-10-12 从「冻结计算硬件」里**独立出来**。
-///
-/// 拆分前一个下拉同时管「解码参数」和「滤镜链」，名字却叫「计算」——名不副实。
-/// 现在：**解码**管「谁把画面解出来」，**计算**（下一行）管「谁做缩放」。
-/// 2026-10-13 用户定名：解码行 =「分析侧解码硬件」，计算行 =「冻结分析硬件」。
+
 pub const 参数_冻结解码行: &str = "分析前帧解码硬件";
-/// 「性能」组的**计算**行（就是原来的「冻结计算硬件」改名）
+
 pub const 参数_冻结计算行: &str = "冻结前帧缩放硬件";
 pub const 参数_判据分组: &str = "分析设置";
 pub const 参数_输出名默认: &str = "1.mp4";
 
-/// 「解码硬件」这一行的浮层说明（选项各自的长说明挂在每个选项上）
 pub const 参数_冻结解码_提示: &str = "\
 计算冻结前解码帧的硬件
 
 分析中不会生效";
 
-/// 「计算硬件」这一行的浮层说明
 pub const 参数_冻结计算_提示: &str = "\
 冻结计算用的帧做缩放处理的硬件
 
@@ -166,7 +129,6 @@ pub const 参数_冻结计算_提示: &str = "\
 
 pub const 参数_CPU线程行: &str = "CPU 线程";
 
-/// 「CPU 线程」这一行的浮层说明。上限与当前值都是**运行时**算出来的，所以是函数。
 pub fn 参数_CPU线程_提示(上限: usize, 本机: usize) -> String {
     format!(
         "\
@@ -176,8 +138,6 @@ pub fn 参数_CPU线程_提示(上限: usize, 本机: usize) -> String {
 · 仅对Cpu相关过程生效"
     )
 }
-
-// ══════════════════════════ 判定精度：逐帧 / 分段 / 跳帧 ══════════════════════════
 
 pub const 说明_逐帧分段: &str = "\
 逐帧 = 按帧判断
@@ -197,18 +157,13 @@ N ∈(0,3)
 pub const 参数_跳帧: &str = "跳帧间隔";
 pub const 参数_逐帧分段: &str = "判定方式";
 
-/// 「抽样步长 k」只读行（2026-10-11 定稿锁定，恒为 1 —— 只读展示）
 pub const 参数_跳帧K行: &str = "二次跳帧间隔";
 
-/// 「抽样步长 k」的锁定说明（只读行的浮层 tooltip）
 pub const 说明_跳帧K: &str = "\
 分析跳帧跳过的区间时每分析 1 帧后跳过 K 帧分析下一帧
 
 不开放修改
 ";
-
-
-// ── 判据组的行提示（浮层 tooltip 用，不在面板上铺文本）──
 
 pub const 参数_冻结阈值_提示: &str = "\
 相邻2个采样帧画面变化低于此值则视为「冻结帧」
@@ -230,8 +185,6 @@ pub const 参数_HUD判据_提示: &str = "\
 用游戏图标判断暂停态，识别失败会退回冻结识别
 可能会误判，记得人工检查";
 
-/// 「导出硬件」这一行的浮层说明（2026-10-16 改名自「编码器」+ 扩为四档）——
-/// 逐档的细节挂在每个选项自己的浮层上（见 `导出硬件::说明`）。
 pub const 说明_导出硬件: &str = "\
 123456
 ";
@@ -242,13 +195,8 @@ pub const 说明_编码格式: &str = "\
 
 pub const 参数_编码格式行: &str = "编码格式";
 
-/// 「编码效率选择」下拉（2026-10-16 用户设计，2026-10-17 修订）——取代此前的
-/// 「保留原关键帧」「切点吸附关键帧」两个开关：
-/// 关键帧直通 = 直通优先（吸附切点）；视觉无损 = 全程 crf14/cq17、切点帧精确。
-/// 直通不可行时自动转视觉无损（用户定案：绝不退回普通有损）。
 pub const 参数_编码效率行: &str = "编码效率选择";
 
-/// 「超分分辨率」行（DLSS 链专属，2026-10-16）
 pub const 参数_超分分辨率行: &str = "超分辨率";
 
 pub const 说明_超分分辨率: &str = "\
@@ -256,7 +204,6 @@ pub const 说明_超分分辨率: &str = "\
 输出分辨率 = 源分辨率 × 倍数
 ";
 
-/// 「插帧帧率」行（DLSS 链专属，2026-10-16）
 pub const 参数_插帧帧率行: &str = "帧生成";
 
 pub const 说明_插帧帧率: &str = "\
@@ -264,13 +211,10 @@ pub const 说明_插帧帧率: &str = "\
 
 40卡选择4x会跑两次2x";
 
-/// 超分/插帧两行在非 DLSS 档位的置灰原因（浮层用）。
 pub const 超分插帧_禁用于: &str = "仅在「导出硬件 = DLSS」时可用——AI 超分/插帧是 DLSS 链的能力";
 
-/// 「AI 引擎」行（DLSS 链专属，2026-10-16 深夜）：帧生成/DLAA 引擎的借用状态
 pub const 参数_AI引擎行: &str = "AI 引擎";
 
-/// 引擎状态文本（帧生成 / DLAA）
 pub fn AI引擎_状态(帧生成: bool, dlaa: bool) -> String {
     match (帧生成, dlaa) {
         (true, true) => "帧生成 ✓ · DLAA ✓".to_owned(),
@@ -282,7 +226,6 @@ pub fn AI引擎_状态(帧生成: bool, dlaa: bool) -> String {
 
 pub const AI引擎_下载按钮: &str = "下载";
 
-/// 引擎行悬停说明（借用来源清单 + 下载大小提示）
 pub fn AI引擎_提示(帧生成: bool, dlaa: bool) -> String {
     let mut s = String::from("AI 引擎：\n\n");
     s += "借用源：驱动 / NVIDIA App / 游戏（绝区零、星穹铁道、终末地）\n";
@@ -304,15 +247,11 @@ pub const 说明_编码效率: &str = "\
 视觉无损 = 以极小的画质损失代价重新压缩每个片段以保证切点帧精确
 ";
 
-// ── CPU 分段（2026-10-17 用户设计）——CPU 编码时的并行分段数 1~4 ──
-
-/// 「CPU 分段」行：导出按帧数均分 N 段并行（每段独立解码+编码，最后按序拼接）
 pub const 参数_CPU分段行: &str = "CPU 分段";
 
 pub const 说明_CPU分段: &str = "\
 让 CPU 编码时分视频段并行工作
 ";
-
 
 pub const 说明_容器: &str = "\
 · MP4：通用性Max
@@ -323,30 +262,24 @@ pub const 说明_音频: &str = "\
 开启后会剪出对应的音频片段再拼回去，不开会抛弃所有音轨
 没有音频会自动补一条等长静音轨";
 
-// ── 音频处理方式（2026-10-15 用户设计）——仅当「保留音频」开时有效 ──
-
-/// 「音频处理方式」下拉的行名
 pub const 参数_音频处理行: &str = "音频处理方式";
-/// 下拉选项（下标与 UI 字段一一对应：0 = 跟随剪切 / 1 = 完整导出）
+
 pub const 参数_音频处理_选项: [&str; 2] = ["跟随剪切", "完整导出 MP3"];
-/// 浮层说明——两种模式的行为与代价说清楚
+
 pub const 说明_音频处理: &str = "\
 · 跟随剪切：音频跟着保留区间一起剪
 
 · 完整导出：音频导出为独立文件
 ";
-/// 「保留音频」关着时本行置灰的原因
+
 pub const 音频处理_禁用于_音频关: &str =
     "";
 
-// ── 导出格式（完整导出的音频格式，2026-10-15）──
-
-/// 「导出格式」下拉的行名
 pub const 参数_音频格式行: &str = "导出格式";
-/// 浮层说明——格式取舍 + PR 兼容性
+
 pub const 说明_音频格式: &str = "\
 ";
-/// 「音频处理方式」未选完整导出时本行置灰的原因
+
 pub const 音频格式_禁用于_非完整导出: &str =
     "仅「音频处理方式 = 完整导出」时生效 —— 跟随剪切请用「保留音频」开关";
 pub const 参数_导出按钮_提示: &str = "按下面的区间把删掉暂停段后的成片写出来";
@@ -359,7 +292,6 @@ pub const 参数_重新分析_提示: &str = "用当前参数重跑一遍";
 pub const 参数_重置: &str = "⭯ 重置";
 pub const 参数_未打开视频: &str = "未打开视频";
 
-// ── 统计表 ──
 pub const 统计_总帧数: &str = "总帧数";
 pub const 统计_总时长: &str = "总时长";
 pub const 统计_暂停段: &str = "暂停段";
@@ -388,27 +320,21 @@ pub fn 统计_耗时(毫秒: f64, 帧数: usize) -> String {
     format!("{:.0} ms（{:.2} ms/帧）", 毫秒, 毫秒 / 帧数.max(1) as f64)
 }
 
-// ══════════════════════════ 底部：状态栏 ══════════════════════════
-
 pub const 状态_就绪: &str = "就绪";
 pub const 状态_尚未分析: &str = "尚未分析";
 
 pub fn 状态_帧进度(当前: usize, 总数: usize) -> String {
     format!("帧 {}/{}", 当前, 总数)
 }
-/// 状态栏里的 HUD 状态（例：`HUD 暂停（未操作）· 1×`）
+
 pub fn 状态_HUD(描述: &str, 倍速: Option<&str>) -> String {
-    // 「无倍速」不挂尾巴——「HUD 非战斗ui· 无」这类读着奇怪（2026-10-17 用户反馈）；
-    // 只有真的识别到 1×/2× 才附在后面。域层用 `None` 表达"没识别到"，本层只管排版。
+
     match 倍速 {
         Some(倍速) => format!("HUD {描述} · {倍速}"),
         None => format!("HUD {描述}"),
     }
 }
-/// 播放头时间码
-/// 播放头时间。⚠️ 口径 = **素材真帧率**（调用方按 `Analysis::fps` 换算；
-/// 旧版硬编码 60fps，30fps 素材会显示成一半时间——2026-10-17 修正）。
-/// 精度到毫秒（用户要求）。
+
 pub fn 状态_播放头(分: usize, 秒: usize, 毫秒: usize) -> String {
     format!("播放头 {:02}:{:02}.{:03}", 分, 秒, 毫秒)
 }
@@ -416,13 +342,10 @@ pub fn 状态_帧率(fps: f32) -> String {
     format!("{:.0} fps", fps)
 }
 
-/// 处理帧/s（分析 / 导出的平滑吞吐，2026-10-17 用户要求加在底部信息栏）
 pub fn 状态_帧s(v: f32) -> String {
-    // 用户要求：数字在前、「帧/s」在数字右边
+
     format!("{:.0} 帧/s", v)
 }
-
-// ══════════════════════════ 底部：时间轴工具栏 ══════════════════════════
 
 pub const 时间轴_标题: &str = "时间轴";
 pub const 时间轴_回开头: &str = "回到开头 (Home)";
@@ -433,45 +356,20 @@ pub const 时间轴_到末尾: &str = "跳到末尾 (End)";
 pub const 时间轴_显示匹配分: &str = "HUD相似度";
 pub const 时间轴_显示帧差: &str = "帧差";
 
-/// 「匹配分」是什么 —— 曲线说明（挂在勾选框的悬停提示上）
-///
-/// 它是 **HUD 图标定点 NCC 的相似度**：把画面右上角那块（暂停大按钮 / 倍速小图标）
-/// 抠成灰度，跟模板图做归一化互相关，取值 0~1。
-///   · 越接近 1 → 当前帧右上角长得越像"暂停中"的那套图标
-///   · 越接近 0 → 越不像（游戏在跑，图标是另一种形态）
-/// 它只回答"图标像不像"，**不回答"画面动不动"**，所以单看它判不出暂停。
 pub const 说明_匹配分: &str = "\
 HUD 图标定点 NCC 相似度(0~1)，把暂停/倍速图标与模板做归一化互相关";
 
-/// 「帧差」是什么 —— 曲线说明
-///
-/// 相邻两帧灰度图的**平均绝对差**（0~255，0 = 画面完全冻结）。
-/// 它回答"画面动不动"，但不回答"是不是暂停"—— 游戏挂机时也会长时间接近 0。
-/// 两条线要一起看：帧差≈0 **且** 匹配分高，才是暂停。
 pub const 说明_帧差: &str = "\
 相邻两帧的平均绝对差(0~255)，0 即画面完全冻结";
 
-// ── 说明一律走**浮层 tooltip**（用户要求：不在面板上铺常驻文本）──
-//
-// 曾经因为「时间轴贴着窗口底边，tooltip 会落到可视区外」改成面板内就地画一行；
-// 现在 `theme::应用` 把 tooltip_delay 清零、浮层跟着鼠标即时弹出并自动避让
-// 屏幕边缘，所以全部改回浮层：`说明_匹配分` / `说明_帧差` 挂在勾选框上，
-// `时间轴_操作提示` 挂在面板标题上。
 pub const 时间轴_缩放: &str = "缩放";
-/// 时间轴的操作手势 —— 挂在面板标题的浮层上。
-///
-/// ⚠️ **三种滚轮分工必须写清楚**，否则用户滚半天不知道自己在滚什么：
-///    · 光滚轮 = 时间轴前进/后退（横向滚屏）
-///    · Ctrl+滚轮 = 时间面板整体上下滚（让外层 ScrollArea 接）
-///    · Alt+滚轮 = 缩放（以指针为锚点）
+
 pub const 时间轴_操作提示: &str =
     "滚轮 前后滚屏 · Ctrl+滚轮 面板上下滚 · Alt+滚轮 缩放 · 拖动定位 · 右键改写段 · 底边滚动条同滚轮";
-/// 时间轴底边水平滚动条的浮层。样式与其它面板的滚动条一致（闲置透明、悬停浮现）。
+
 pub const 时间轴_滚动条提示: &str =
     "水平滚动条：只移动视图，不改播放头（拖柄 / 单击轨道 / 在这上面滚滚轮）";
 pub const 时间轴_空态: &str = "还没有数据 —— 把视频拖进应用 /「文件 → 打开视频」";
-
-// ══════════════════════════ 中央：预览区 ══════════════════════════
 
 pub const 预览_标题: &str = "预览";
 pub const 预览_无数据: &str = "没有喵";
@@ -482,13 +380,9 @@ pub fn 预览_来源(来源: &str) -> String {
     format!("来源：{}", 来源)
 }
 
-// ══════════════════════════ 中央：标签页 ══════════════════════════
-
 pub const 标签_暂停段列表: &str = "暂停段列表";
 pub const 标签_事件日志: &str = "事件日志";
 pub const 标签_自检清单: &str = "自检清单";
-
-// ══════════════════════════ 暂停段列表 ══════════════════════════
 
 pub const 段表_空态: &str = "分析完成后这里会列出所有暂停段";
 pub const 段表_表头: [&str; 6] = ["#", "帧范围", "时长", "边界", "状态", "操作"];
@@ -507,12 +401,8 @@ pub fn 段表_边界(值: f32, 类型: &str) -> String {
     format!("{:.1}{}", 值, 类型)
 }
 
-// ══════════════════════════ 事件日志 ══════════════════════════
-
 pub const 日志_过滤: &str = "过滤";
 pub const 日志_复制全部: &str = "复制全部";
-
-// ══════════════════════════ 时间轴：悬停与右键菜单 ══════════════════════════
 
 pub fn 悬停_帧信息(帧: usize, 分: usize, 秒: usize, 毫秒: usize, 匹配分: f32, 帧差: f32, 状态: &str) -> String {
     format!(
@@ -520,7 +410,7 @@ pub fn 悬停_帧信息(帧: usize, 分: usize, 秒: usize, 毫秒: usize, 匹�
         帧, 分, 秒, 毫秒, 匹配分, 帧差, 状态
     )
 }
-/// 时间轴：分段条上的悬停（段号 + 帧范围 + 时间段 + 状态）
+
 pub fn 悬停_段条(序号: usize, 起: usize, 止: usize, fps: f32, 状态: &str, 类型: &str) -> String {
     let f = fps.max(1.0);
     format!(
@@ -536,10 +426,8 @@ pub fn 悬停_段条(序号: usize, 起: usize, 止: usize, fps: f32, 状态: &s
     )
 }
 
-/// 时间轴：音频序列行的悬停（响度数据未来接入）
 pub fn 悬停_音频行(帧: usize, 秒: f32, 响度: Option<f32>, 底dB: f32, 顶dB: f32) -> String {
-    // 用户要求：时间**精确到毫秒**；响度已真算（0..1 映射回 dB）。
-    // dB 区间由调用方从域层取（本模块是界面文案，不依赖 engine）。
+
     let db = match 响度 {
         Some(v) if v > 0.001 => format!("{:.1} dB", v * (顶dB - 底dB) + 底dB),
         Some(_) => format!("≤ {} dB（近似静音）", 底dB as i32),
@@ -567,17 +455,9 @@ pub fn 右键_当前状态(状态: &str) -> String {
     format!("当前：{}", 状态)
 }
 
-// ══════════════════════════ 浮窗：关于（三个独立窗） ══════════════════════════
-//
-// ⚠️ **一页一个窗**（用户要求：不要共用）。共用那版还有个硬伤：窗口用
-//    `Anchor` 定位时 egui **每帧都按锚点重设位置**，用户根本拖不动
-//    （`Area::show` 里 `if let Some((anchor, offset)) = anchor { set_left_top_pos(...) }`）。
-//    三页共用一个窗，拖开之后再开另一页还得回到同一个位置，怎么都不对。
-//    窗标题直接复用菜单名（`帮助_条目`），一一对应，改一处两边一起变。
-
 pub const 关于_本喵_标题: &str = "暂停喵";
 pub const 关于_本喵_副标题: &str = "自动剪掉游戏录屏里的暂停段";
-/// 本喵页的正文行（`{上游}` 那一行在 `app.rs` 里单独画成超链接）。
+
 pub const 关于_本喵_要点: &[&str] = &["喵喵喵"];
 pub const 关于_本喵_署名: &str = "由「缪缪」基于上游 MIT 项目重写为原生 Rust 应用：";
 
@@ -585,17 +465,11 @@ pub fn 关于_版本(egui: &str, eframe: &str) -> String {
     format!("egui {egui} · eframe {eframe}")
 }
 
-/// 字体页的正文行（第一行是**运行时探测**到的实际字体，见 `theme::字体来源`）。
 pub const 关于_字体_要点: &[&str] = &[
     "字体来自 Noto Sans Symbols",
     "图标与 emoji 来自Noto Emoji",
 ];
 
-/// 许可证原文：**直接写在代码里**，不再 `include_str!` 仓库文件 ——
-/// 编译期不再依赖 `LICENSE` 是否存在（曾经因为它被移走，整个工程编不过）。
-///
-/// ⚠️ 代价：界面里显示的不再自动等于仓库根目录那份 `LICENSE`，
-///    改许可证时**两处都要改**（仓库文件 + 这里的字面量）。
 pub const LICENSE_原文: &str = r#"MIT License
 
 Copyright (c) 2026 muimuiYoHo
@@ -607,14 +481,11 @@ The above copyright notice and this permission notice shall be included in all c
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 "#;
 
-/// SIL Open Font License 1.1 原文 —— 内嵌字体（Noto Sans SC / Symbols 2 / Emoji）的授权。
-/// 同样内联，不依赖 `assets/OFL.txt` 是否还在。
 pub const OFL_原文: &str = r#"Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 https://openfontlicense.org
-
 
 -----------------------------------------------------------
 SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
@@ -657,13 +528,8 @@ DISCLAIMER
 THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO ANY WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENTOF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISINGFROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM OTHER DEALINGS IN THE FONT SOFTWARE.
 "#;
 
-/// 字体页里引出 OFL 原文的那一句
 pub const 关于_字体_OFL: &str = "SIL Open Font License 1.1";
 
-/// 第三方素材与依赖声明 —— 同样**内联**，编译期不依赖任何仓库文件。
-///
-/// ⚠️ 现在有**两份**：仓库里的 `第三方素材与依赖声明.md`（发行包要放）与这里的字面量。
-///    改内容要**两处一起改**。
 pub const 第三方声明_原文: &str = r#"
 
 本文件说明「暂停喵」二进制与源码中包含的第三方素材及其授权。
@@ -712,34 +578,18 @@ pub const 关于_许可_开头: &str = "\
 ";
 pub const 关于_许可_第三方: &str = "第三方素材与依赖：";
 
-// ══════════════════════════ 浮窗：自检 ══════════════════════════
-// ══════════════════════════ 浮窗：导出结果 ══════════════════════════
-//
-// ⚠️ 「确认导出」那个模态框**已删除**（它的入口只有 帮助 → 对话框 一个演示，
-//    导出按钮一直是直接开跑的，所以它根本够不到）。这里只剩**结果浮窗**：
-//    成功/失败都弹一下，告诉用户写到哪了。
-
 pub const 导出结果_窗口标题: &str = "导出结果";
 pub const 导出结果_确定: &str = "确定";
 pub fn 导出结果_标题(成功: bool) -> &'static str {
     if 成功 { "导出成功" } else { "导出失败" }
 }
 
-
-// ══════════════════════════ 四态状态名（引擎与 UI 共用）══════════════════════════
-
-// ══════════════════════════ HUD 状态描述 ══════════════════════════
-
-// ══════════════════════════ 引擎：日志与阶段 ══════════════════════════
-
 pub const 自检_说明: &str = "\n说明：○ 需要真实鼠标/键盘输入才能验证（拖动、滚轮、右键、悬停、快捷键、拖放、剪贴板）";
 
-/// 音频推进不可用时改为静默时钟（预览不卡，留痕可查）
 pub fn 拼装日志_音频降级(因: &str) -> String {
     format!("音频播放不可用（{因}），预览改用静默时钟推进")
 }
 
-/// 播放中、音频还没起播（等首块数据）——状态栏小提示
 pub const 状态_缓冲音频: &str = "音频缓冲…";
 pub fn 拼装日志_ffmpeg路径(路径: &str) -> String {
     format!("ffmpeg = {}", 路径)
@@ -755,8 +605,6 @@ pub fn 拼装日志_判据参数(冻结: f32, 阈值: f32, 模式: &str) -> Stri
 }
 pub const 模式_逐帧: &str = "逐帧";
 pub const 模式_段级: &str = "段级最保守";
-
-// ══════════════════════════ ffmpeg 定位 / 核查 / 下载 ══════════════════════════
 
 pub fn 拼装日志_ffmpeg候选(路径: &str, 结论: &str) -> String {
     format!("候选 ffmpeg：{} → {}", 路径, 结论)
@@ -777,7 +625,6 @@ pub fn 拼装日志_下载完成(源: &str, 路径: &str) -> String {
     format!("✓ 下载完成（{}）→ {}（已通过能力核查）", 源, 路径)
 }
 
-// ── ffmpeg 状态条（参数面板顶部）──
 pub const ffmpeg_标题: &str = "ffmpeg";
 pub const ffmpeg_检测中: &str = "检测中…";
 pub const ffmpeg_未找到: &str = "未找到";
@@ -795,8 +642,6 @@ pub const ffmpeg_缺失说明: &str = "\
 也可以自己下载后把 ffmpeg.exe 放进「喵干活的依赖」文件夹。";
 pub const ffmpeg_未找到说明: &str = "本机没有检测到可用的 ffmpeg，点「下载定制 ffmpeg」本喵帮你取回来~";
 pub const ffmpeg_重新检测_提示: &str = "清掉缓存重新扫描一遍本机（下载完 / 自己放好 ffmpeg.exe 之后点这里）";
-
-// ── ffmpeg 自定义位置（用户 2026-10-11 要求）──
 
 pub const ffmpeg_自定义按钮: &str = "指定位置…";
 pub const ffmpeg_自定义清空: &str = "清除";
@@ -831,7 +676,6 @@ pub fn ffmpeg_自定义存不下(原因: &str) -> String {
     format!("自定义位置没能保存（{原因}）——本次运行仍然有效，下次启动会丢")
 }
 
-/// 下载线程 → UI 的进度消息
 #[derive(Clone, Debug)]
 pub enum 下载消息 {
     进度(u64, u64),
@@ -839,7 +683,6 @@ pub enum 下载消息 {
     失败(String),
 }
 
-/// ffmpeg_mui 下载线程 → UI 的进度消息
 #[derive(Debug)]
 pub enum MUI下载消息 {
     进度(u64, u64),
@@ -847,23 +690,18 @@ pub enum MUI下载消息 {
     失败(String),
 }
 
-/// AI 引擎（帧生成/DLAA）下载线程 → UI 的进度消息
 #[derive(Debug)]
 pub enum DLSS下载消息 {
-    /// (引擎名, 已下载, 总大小)
+
     进度(String, u64, u64),
-    /// (引擎名, 落盘路径)
+
     完成(String, std::path::PathBuf),
-    /// (引擎名, 错误)
+
     失败(String, String),
 }
 
 pub const 参数_工作池行: &str = "工作池线程";
 
-/// 「工作池线程」这一行的浮层说明。
-///
-/// 这一行是**HUD 定点匹配（NCC）**的并行度 —— 合并链消费侧的绝对大头
-/// （实测 1.17 ms/次 × 10246 次 ≈ 12 s CPU 时间），池化后完全藏进解码等待。
 pub fn 参数_工作池_提示(默认: usize, 本机: usize) -> String {
     format!(
         "\
@@ -880,11 +718,6 @@ HUD 部分(NCC 匹配)的并行线程数
 
 pub const 参数_跳过去块滤波行: &str = "跳过去块滤波";
 
-/// 「跳过去块滤波」这一行的浮层说明。
-///
-/// 这是**唯一实测有效的解码提速手段**（其余滤镜参数全是噪声级）：
-/// 15000 帧 / 32 线程下 `-skip_loop_filter all` 提速 **9.5%**。
-/// 因为滤镜只占解码的 7%，剩下的 93% 是熵解码，而去块滤波是其中一块。
 pub const 说明_跳过去块滤波: &str = "\
 让解码器跳过去块滤波(deblocking)";
 
@@ -893,70 +726,52 @@ pub const 通用_关: &str = "关";
 
 pub const 参数_流水线行: &str = "流水线";
 
-/// 「两遍流水线」这一行的浮层说明。
 pub const 说明_流水线: &str = "\
 把计算流程拆分为冻结帧差 + HUD比对两个流水线让它们重叠工作
 
 会共享cpu线程
 ";
 
-/// 流水线被禁的原因①：HUD 检测关着 —— 没有第 2 遍，两遍无从重叠。
 pub const 流水线_禁用于_HUD关: &str =
 "需要先启用「依据 HUD 判断暂停」—— 流水线是让第 2 遍(HUD 匹配)和第 1 遍(帧差)重叠跑，没有第 2 遍就无从重叠";
 
-/// 流水线被禁的原因②：**合并链**（默认开）已把两遍并成一遍，没有可重叠的对象。
-/// 只有 CUDA 解码路径（退回旧两遍结构）时这条约束才解开。
 pub const 流水线_禁用于_合并链: &str =
 "「合并链」（单解码双输出）已把两遍并成一遍，没有可重叠的对象 —— 本开关只在 CUDA 解码（回到旧两遍结构）时生效";
 
-// ══════════════════════════ 并行分段数（段版）══════════════════════════
-
 pub const 参数_分段数行: &str = "并行分段数";
 
-/// 「并行分段数」的选项名（下标与 [`参数_分段数_值`] 一一对应）
 pub const 参数_分段数_选项: [&str; 6] = ["关", "2 段", "3 段", "4 段", "6 段", "8 段"];
 
-/// 选项下标 → 实际段数（0 = 关）
 pub const 参数_分段数_值: [usize; 6] = [0, 2, 3, 4, 6, 8];
 
-/// 每个段数选项的说明（下拉弹层里逐项 hover）
 pub const 参数_分段数_选项说明: [&str; 1] = [
     "单管道扫描（不拆段）—— 标准路径",
 ];
 
-/// 「并行分段数」这一行的浮层说明。
 pub const 说明_分段数: &str = "\
 把分析扫描拆段并行
 ";
 
-/// 段数被禁的原因①：非 CPU 解码 —— 段版挂在「合并链」路径下，CUDA 档没有该路径。
 pub const 段数_禁用于_非CPU解码: &str =
 "需要 CPU 解码 —— 段版走「合并链」路径，CUDA 档会退回旧两遍结构";
 
-/// 段数被禁的原因②：HUD 关着 —— 段版依赖 NCC 池化。
 pub const 段数_禁用于_HUD关: &str = "需要开启「依据 HUD 判断暂停」—— 段版依赖 NCC 池化";
 
-/// 段数被禁的原因③：工作池关（=1）—— 池线程为 0，段版无法启动。
 pub const 段数_禁用于_池关: &str = "需要「工作池线程」≥2 —— 设为 1（关）时段版无法启动";
 
-/// 「GPU 混合」行
 pub const 参数_GPU混合行: &str = "GPU 混合";
 
-/// 「GPU 混合」的浮层说明（新机制：2026-10-15 从 CLI 上到 UI）
 pub const 说明_GPU混合: &str = "\
 把分段的其中一段工作交给GPU
 
 · 需要ffmpeg_mui
 ";
 
-/// GPU 混合被禁：未找到 ffmpeg_mui
 pub const GPU混合_禁用于_无ffmpeg: &str =
     "未找到 ffmpeg_mui —— 打开「GPU 混合」会自动从云端下载（约 22MB）";
 
-/// 「GPU 段位置」行
 pub const 参数_GPU段位置行: &str = "GPU 段位置";
 
-/// 「GPU 段位置」的浮层说明
 pub const 说明_GPU段位置: &str = "\
 GPU 放在哪一段 —— 只影响「哪一段用快引擎」，不改变总帧数
 
@@ -965,10 +780,8 @@ GPU 放在哪一段 —— 只影响「哪一段用快引擎」，不改变总�
   慢段只拖 CPU（762 vs 970 帧/秒），GPU 放它身上最划算（通用-1 实测又快 0.1~0.5 秒）
 ";
 
-/// GPU 段位置被禁：混合未开启
 pub const GPU段位置_禁用于_混合关: &str = "先开启「GPU 混合」—— 本行只在混合模式下生效";
 
-/// 「自动补下载」行（2026-10-15）—— ffmpeg_mui 缺失时自动补齐（预留机制，默认关）
 pub const 参数_自动补下载行: &str = "自动补下载";
 pub const 说明_自动补下载: &str = "\
 缺 ffmpeg_mui 时自动从云端补下载（约 22MB）
@@ -981,16 +794,12 @@ pub const 说明_自动补下载: &str = "\
 
 pub const 参数_NCC硬件行: &str = "NCC 计算硬件";
 
-/// 「NCC 计算硬件」这一行的浮层说明（各选项的细节挂在选项自身上）。
 pub const 参数_NCC硬件_提示: &str = "\
 让NCC(图标匹配)在哪个硬件上计算
 
 现在 NCC 便宜到不值得并行所以「工作池线程」默认关
 ";
 
-// ══════════════════════════ 页面：开始 / 工作 / 导出（2026-10-19 UI 大更新）══════════════════════════
-
-// ── 新建项目子窗口 ──
 pub const 新建_标题: &str = "新建项目";
 pub const 新建_项目名: &str = "项目名称";
 pub const 新建_项目名提示: &str = "例如：喵喵喵";
@@ -998,20 +807,19 @@ pub const 新建_源视频: &str = "源视频";
 pub const 新建_源提示: &str = "把视频拖进窗口 / 粘贴完整路径";
 pub const 新建_创建: &str = "创建";
 pub const 新建_取消: &str = "取消";
-/// 名字和源都空（2026-10-20 起**不强制**要视频，只有两者都空才拦）
+
 pub const 新建_错_都空: &str = "填个项目名字，或者给个源视频";
 pub fn 新建_错_找不到(路径: &str) -> String {
     format!("找不到这个文件：{路径}")
 }
 
-// ── 开始页 ──
 pub const 开始_欢迎: &str = "欢迎使用 暂停喵，主人";
 pub const 开始_最近使用: &str = "最近使用项";
 pub const 开始_列_名称: &str = "名称";
 pub const 开始_列_最后操作: &str = "最后操作";
 pub const 开始_空_没有存档: &str = "还没有存档 —— 点左下「新建项目」开始";
 pub const 开始_新建工作区: &str = "新建工作区";
-// ── 导出页：骨架 ──
+
 pub const 导出_预览: &str = "导出预览";
 pub const 导出_目标: &str = "目标";
 pub const 导出_媒体文件: &str = "媒体文件";
@@ -1027,17 +835,15 @@ pub const 导出_空_先打开: &str = "先打开一个项目";
 pub const 导出_空_取帧: &str = "正在取帧…";
 pub const 导出_底条_提示: &str = "确认设置后点右边「导出」";
 
-// ── 导出页：范围 / 缩放 ──
 pub const 导出_输出文件名: &str = "输出文件名";
 pub const 导出_范围: &str = "范围";
 pub const 导出_整个源: &str = "整个源";
 pub const 导出_自定义: &str = "自定义";
 pub const 导出_缩放: &str = "缩放";
-/// 缩放预设档（"自定义"只由拖把手进入，不在下拉里给选）
+
 pub const 导出_缩放档: [&str; 4] = ["缩放以适合", "2×", "4×", "8×"];
 pub const 导出_缩放_自定义: &str = "自定义";
 
-// ── 导出页：工具行的播放控制（提示一律走浮层）──
 pub const 导出_钮_设入点: &str = "[";
 pub const 导出_钮_上一帧: &str = "◀";
 pub const 导出_钮_播放: &str = "▶";
@@ -1050,7 +856,6 @@ pub const 提示_播放暂停: &str = "播放 / 暂停";
 pub const 提示_下一帧: &str = "下一帧";
 pub const 提示_设出点: &str = "当前帧设为出点";
 
-// ── 导出页：信息面板（来源 / 输出 两栏）──
 pub const 导出_信息_来源: &str = "来源";
 pub const 导出_信息_输出: &str = "输出";
 pub const 导出_信息_视频: &str = "视频";
@@ -1062,12 +867,6 @@ pub const 导出_音频_跟随: &str = "跟随剪切（原样复制）";
 pub const 导出_音频_不导出: &str = "无（不导出）";
 pub const 导出_音频_跟随格式: &str = "跟随原格式";
 
-// ═══════════════════════ 日志文案拼装 ═══════════════════════
-//
-// 日志的最终文本在这里拼好，再交给 `crate::log::记日志` 落盘/显示 ——
-// log.rs 不碰任何业务文案（2026-10-26 定案）。
-
-/// 界面文案纯函数测试（不碰 egui 状态）。
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1105,15 +904,15 @@ mod tests {
 
     #[test]
     fn 悬停音频行_响度换算() {
-        // 0.5 映射到 -60..0 → -30 dB
+
         let s = 悬停_音频行(120, 4.0, Some(0.5), -60.0, 0.0);
         assert!(s.contains("帧 120"), "{s}");
         assert!(s.contains("4.000s"), "{s}");
         assert!(s.contains("-30.0 dB"), "{s}");
-        // 近似静音
+
         let 静 = 悬停_音频行(0, 0.0, Some(0.0), -60.0, 0.0);
         assert!(静.contains("≤ -60 dB"), "{静}");
-        // 没有响度数据
+
         let 无 = 悬停_音频行(0, 0.0, None, -60.0, 0.0);
         assert!(无.contains("响度 —"), "{无}");
     }
@@ -1180,7 +979,6 @@ mod tests {
     }
 }
 
-/// 时间轴悬停/右键文案测试。
 #[cfg(test)]
 mod 悬停与右键测试 {
     use super::*;
@@ -1202,7 +1000,7 @@ mod 悬停与右键测试 {
         assert!(s.contains("帧 10–20（10 帧 · 杂鱼）"), "{s}");
         assert!(s.contains("0.33s – 0.67s"), "{s}");
         assert!(s.contains("（右键可翻转处置）"), "{s}");
-        // fps=0 时按 1 兜底，不除零
+
         let 零 = 悬停_段条(0, 0, 1, 0.0, "x", "y");
         assert!(零.contains("段 #1"), "{零}");
     }
@@ -1213,4 +1011,3 @@ mod 悬停与右键测试 {
         assert_eq!(右键_当前状态("正常"), "当前：正常");
     }
 }
-

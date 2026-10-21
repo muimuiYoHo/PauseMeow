@@ -1,9 +1,7 @@
-//! 喵加密 / 喵字编码 / URL 编码 —— 纯函数，无副作用（单测主战场）。
+//! 喵加密喵 不是真加密 别把秘密塞进来
 
-/// 喵字母表：**只有这四个字符**（4 个符号 = 2 bit，一个字节正好 4 个字符）。
 const 喵表: [char; 4] = ['喵', 'M', 'u', 'i'];
 
-/// 密钥流：固定种子 + 位置扰动（开发端 `喵解密` 用同一份）。
 fn 密钥字节(i: usize) -> u8 {
     let x = (i as u32)
         .wrapping_mul(2_654_435_761)
@@ -11,7 +9,6 @@ fn 密钥字节(i: usize) -> u8 {
     (x >> 13) as u8
 }
 
-/// 喵加密：见模块头注。
 pub fn 喵加密(明文: &[u8]) -> String {
     let 密: Vec<u8> = 明文
         .iter()
@@ -24,7 +21,6 @@ pub fn 喵加密(明文: &[u8]) -> String {
     喵字编码(&密)
 }
 
-/// 喵解密（开发端 / 自测用；bin 构建没有调用点，测试里验回环）。
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn 喵解密(密文: &str) -> Vec<u8> {
     let 密 = 喵字解码(密文);
@@ -37,7 +33,6 @@ pub fn 喵解密(密文: &str) -> Vec<u8> {
         .collect()
 }
 
-/// 字节 → 喵字（每个字节固定 4 个字符，高位在前）。
 pub fn 喵字编码(数据: &[u8]) -> String {
     let mut s = String::with_capacity(数据.len() * 4);
     for &b in 数据 {
@@ -48,7 +43,6 @@ pub fn 喵字编码(数据: &[u8]) -> String {
     s
 }
 
-/// 喵字 → 字节（不认识的字符按 `喵` 处理，绝不 panic）。
 #[cfg_attr(not(test), allow(dead_code))]
 pub fn 喵字解码(文本: &str) -> Vec<u8> {
     fn 值(c: char) -> u8 {
@@ -56,7 +50,7 @@ pub fn 喵字解码(文本: &str) -> Vec<u8> {
             'M' => 1,
             'u' => 2,
             'i' => 3,
-            _ => 0, // 「喵」和任何杂字符
+            _ => 0,
         }
     }
     let 值列: Vec<u8> = 文本.chars().map(值).collect();
@@ -71,9 +65,6 @@ pub fn 喵字解码(文本: &str) -> Vec<u8> {
     出
 }
 
-/// 最小 URL 编码：字母数字 `-_.~` 原样，其余 `%XX`（按 UTF-8 字节）。
-///
-/// 喵密文里有中文，**必须编码**，否则 form body 会被服务端按别的编码解出乱码。
 pub fn 编码URL参数(s: &str) -> String {
     let mut 出 = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
@@ -111,8 +102,6 @@ mod tests {
         assert!(!密.contains('@'), "不该残留明文标点");
     }
 
-    /// 给后端互通验证用：把固定明文的密文写到 `target/collect_cipher.txt`，
-    /// 再用 `node -e` 读它解密比对。
     #[test]
     fn 喵加密_给后端验证() {
         let 原 = "暂停喵 test 123 · email=a@b.c";
@@ -121,7 +110,6 @@ mod tests {
         println!("{原} | {} 字符", 密.chars().count());
     }
 
-    /// 肉眼看一下输出长什么样：`cargo test 喵加密_示例 -- --nocapture`
     #[test]
     fn 喵加密_示例() {
         let 密 = 喵加密("版本=0.3.1 设备=i9-14900HX + RTX 4060".as_bytes());
@@ -152,9 +140,9 @@ mod tests {
     fn url编码_保留安全字符并转义中文与标点() {
         assert_eq!(编码URL参数("abc-_.~123"), "abc-_.~123");
         assert_eq!(编码URL参数("a b&c=d"), "a%20b%26c%3Dd");
-        // 中文按 UTF-8 逐字节 %XX
+
         assert_eq!(编码URL参数("喵"), "%E5%96%B5");
-        // 编码结果应全是 ASCII（form body 安全）
+
         assert!(编码URL参数("暂停喵 Mui").is_ascii());
     }
 }

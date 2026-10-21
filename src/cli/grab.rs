@@ -1,10 +1,9 @@
-//! 无头取帧（从 main.rs 拆出，2026-10-21）。
+//! 抓一帧喵 验证取帧链路
 
 use crate::engine;
 
 use super::退出错误;
 
-/// 无头取一帧并写成 PNG —— 用来验证「时间轴指针 → 预览」的取帧逻辑
 pub(crate) fn run_grab(path: &str, frame: usize) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,

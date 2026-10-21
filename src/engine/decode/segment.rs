@@ -1,47 +1,40 @@
-//! 段级扫描与锚点：缩略图锚点、重放状态机、scan_合并_段（从 decode.rs 拆出）。
+//! 分段和锚点喵 段版扫描很挑素材
 
 use super::*;
 
-/// 段的对齐结果（见各字段文档）。
 #[derive(Clone, Copy, Debug, Default)]
 pub struct 段落点 {
-    /// 管道第 0 帧的全局帧号
+
     pub 首帧: i64,
-    /// 段起点 S 在管道中的位置
+
     pub 起点: usize,
-    /// 时钟相位（喂时钟的起始管道帧号）
+
     pub 相位: usize,
 }
 
-/// 段扫描的产出（产出区 = 全局 `[S, S+实产)`）。
 #[derive(Default)]
 pub struct 段扫描产物 {
     pub 差: Vec<f32>,
     pub 掩码: Vec<bool>,
-    /// 产出区 HUD（`要hud=false` 时为空）
+
     pub hud: Vec<HudState>,
-    /// 产出区微型签名（[`签名字节`] B/帧；与产出帧一一对应；10-19）
+
     pub 签名: Vec<u8>,
     pub 对齐: 段落点,
     pub 读计数: usize,
-    /// 诊断：读帧累计秒（`read_exact` 阻塞 = 等解码 + 管道传输）
+
     pub 读帧秒: f64,
-    /// 诊断：本地计算累计秒（拆帧 + 差分 + NCC 送池）
+
     pub 本地秒: f64,
-    /// 诊断：段尾收尾秒（EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚）
+
     pub 收尾秒: f64,
 }
 
-/// 段间锚通道：上游发布「全局 S−1 / S−2 的画面」，下游等待取用。
 pub struct 锚通道 {
     pub(super) 槽: Mutex<Option<Result<(Vec<u8>, Vec<u8>), String>>>,
     pub(super) 变: Condvar,
 }
 
-/// 缩略图：400×225 裁到 220 行后按 10×10 块平均 → 22×40 = 880 维。
-///
-/// 为什么要缩略：`-ss` 的像素与顺序解码有 ±4 灰阶噪声（11 万像素级），
-/// 精确哈希找不到唯一匹配；缩略图 + MAD 最近邻是稳健的（β 离线验证过）。
 pub(super) fn 取缩略图(p1: &[u8]) -> Vec<f32> {
     let mut out = vec![0f32; 22 * 40];
     for br in 0..22usize {
@@ -60,8 +53,7 @@ pub(super) fn 取缩略图(p1: &[u8]) -> Vec<f32> {
     out
 }
 
-/// 在缓冲缩略图里为锚缩略图找最近邻（MAD）。返回 `(位置, MAD)`。
-#[cfg_attr(not(test), allow(dead_code))] // 生产路径用 寻找锚点对；单测直接验它的单锚实现
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn 寻找锚点(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
     let mut 最佳 = (0usize, f32::MAX);
     for (j, fr) in 缓冲缩.iter().enumerate() {
@@ -77,17 +69,6 @@ pub(super) fn 寻找锚点(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f3
     最佳
 }
 
-/// **锚对联合搜索**（2026-10-17 修「锚双校验失败 → 段版回退」）。
-///
-/// 旧版：两个锚**各自** argmin，再检查「锚2 位置 = 锚1 位置 − 1」。静帧场景下
-/// 相邻多帧内容几乎全同（MAD 全 0.00 并列），两个 argmin 会各自挑到**不同
-/// 偏移**，双校验就误杀——动漫片段4 实测：锚1@21（对，seek 落点精确）、锚2 在
-/// 18/19/20 三个 0.00 并列里「先到先得」挑了 18 → 白白回退单管道（+35s）。
-///
-/// 这里把「成对约束」放进搜索本身：给「锚1@j 且 锚2@j−1」**整对**打分取最小，
-/// 并列时自动落到一致的偏移（实测该案例 j=21 得分 0.000 精确命中真位）。
-/// 返回 `(j, 锚1 的 MAD, 锚2 的 MAD)`；`j` = 锚1（全局 S′−1）在缓冲里的位置；
-/// 缓冲不足 2 帧返回 None。
 pub(super) fn 寻找锚点对(锚1缩: &[f32], 锚2缩: &[f32], 缓冲缩: &[Vec<f32>]) -> Option<(usize, f32, f32)> {
     if 缓冲缩.len() < 2 {
         return None;
@@ -110,16 +91,6 @@ pub(super) fn 寻找锚点对(锚1缩: &[f32], 锚2缩: &[f32], 缓冲缩: &[Vec
     最佳
 }
 
-/// **状态机重放**（数组版）——把在线帧差状态机的像素操作翻译成查表操作。
-///
-/// 输入按**管道下标**索引：
-/// * `相邻差[p]` = `|帧[p] − 帧[p−1]|`（回补帧 + 首两帧特例用）
-/// * `周期差[p]` = `|帧[p] − 帧[p−周期]|`（采样帧用；周期 = skip+1）
-///
-/// 重放从管道帧 `d` 起（时钟局部下标 0），与 [`scan_小`]/`scan_合并` 的
-/// 在线逻辑**逐位一致**（见 `mod tests` 的等价性单测 + 端到端 cmp 验收）。
-///
-/// ⚠️ 任何逻辑改动必须**同时**同步在线版（两处是镜像）。
 pub fn 重放状态机(
     局部帧数: usize,
     相位: usize,
@@ -138,7 +109,7 @@ pub fn 重放状态机(
     let mut 基准差: f32 = 0.0;
     for i in 0..局部帧数 {
         let p = 相位 + i;
-        // ── 采样判决（镜像 跳帧器::喂）──
+
         let 采样 = if i == 0 {
             true
         } else if 跳过剩余 > 0 {
@@ -150,8 +121,7 @@ pub fn 重放状态机(
             true
         };
         if 采样 {
-            // 采样帧差：局部 0 = 首帧特例（基准 None → 0.0）；
-            // 局部 1 = 与上一帧差（d1）；其余 = 与 P 帧前（上一个采样帧）差（dP）。
+
             let cur = if i == 0 {
                 0.0
             } else if i == 1 {
@@ -170,9 +140,7 @@ pub fn 重放状态机(
                 for (位置, j) in 中间.iter().enumerate() {
                     let j = *j;
                     if 位置 % 步长 == 0 {
-                        // 回补 = 帧[j] 与帧[j−1] 的相邻差。
-                        // 在线版「环里找 j / j−1」在环容 = skip+2 内恒成功
-                        // （待补最深 j−1 ≥ i−skip−1，环恰覆盖），故此处直接查表。
+
                         差[j] = 相邻差[相位 + j];
                         掩码[j] = true;
                     } else if 跳.继承未分析() {
@@ -190,15 +158,6 @@ pub fn 重放状态机(
     (差, 掩码)
 }
 
-/// 段版合并链扫描：一段一个 ffmpeg，产出全局 `[S, S+实产)` 的帧差/掩码/HUD。
-///
-/// 见模块头「段版（多段合并链）」的设计。要点：
-/// * 全程流式，只存 `d1/dP`（4B/帧）+ 开头 96 帧缩略 + 末尾 32 帧 p1；
-/// * `锚入` 到手后缩略图 MAD 对齐（双校验），失败即 `Err`（调用方回退单管道）；
-/// * 对齐后重放 + 切片；`锚出` 把「全局 S′−1 / S′−2」画面发布给下一段。
-///
-/// `解码参数前` = 放在 `-i` 之前的参数（`-threads`、非首段的 `-ss`）；
-/// `取帧数` = `-frames:v`（放 `-i` 之后，见 [`spawn_段`]）。
 #[allow(clippy::too_many_arguments)]
 pub fn scan_合并_段(
     共享状态: &Arc<Mutex<Shared>>,
@@ -229,10 +188,6 @@ pub fn scan_合并_段(
     use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
     let 池化 = 要hud && 池线程 >= 2;
 
-    // ── 段内时间线（ZT_TIMELINE=1 时打印到 stderr；性能分析用）──
-    // 段的一生 = 启动（spawn→首帧读完，含进程装载/seek/首批解码）
-    //          + 读循环（读阻塞 ‖ 本地预计算）
-    //          + 收尾（EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚）
     let 计时线 = std::env::var_os("ZT_TIMELINE").is_some();
     let t派出 = Instant::now();
     let mut 首读秒: Option<f64> = None;
@@ -241,7 +196,7 @@ pub fn scan_合并_段(
     let Some(stdout) = child.stdout.take() else {
         return Err("ffmpeg 没有给出标准输出".into());
     };
-    // 诊断档：并发收段进程 stderr（info 日志 + bench 行），结束一起打出来
+
     let mut 诊断线程 = None;
     if 计时线 {
         if let Some(mut err) = child.stderr.take() {
@@ -259,12 +214,11 @@ pub fn scan_合并_段(
     let mut 小环: VecDeque<(usize, Vec<u8>)> = VecDeque::new();
     let mut 相邻差: Vec<f32> = Vec::with_capacity(取帧数);
     let mut 周期差: Vec<f32> = Vec::with_capacity(取帧数);
-    // 微型签名（10-19）：逐读帧顺带收集；收尾按「起点 + k」切片（见收尾注释）
+
     let mut 签名v: Vec<u8> = Vec::with_capacity(取帧数 * 签名字节);
     let mut 读计数 = 0usize;
     let mut 槽: Vec<Option<HudState>> = Vec::new();
 
-    // NCC 池（任务有界 = 背压；结果无界 = 防死锁；同 `scan_合并`）
     let mut tx任务: Option<SyncSender<(usize, Vec<u8>)>> = None;
     let mut tx果: Option<Sender<(usize, HudState)>> = None;
     let mut rx任务: Option<Arc<Mutex<Receiver<(usize, Vec<u8>)>>>> = None;
@@ -278,14 +232,13 @@ pub fn scan_合并_段(
         rx果 = Some(r3);
     }
 
-    // ── 流式循环（scope 内：NCC workers 与读取并发）──
     let mut 读帧累计 = 0.0f64;
     let mut 本地累计 = 0.0f64;
     std::thread::scope(|s| {
         if 池化 {
             for _ in 0..池线程 {
                 let (Some(rx池), Some(tx果池)) = (rx任务.as_ref(), tx果.as_ref()) else {
-                    // 池化 = true 时上面一定建好了；真出现 None 就少一个 worker，不 panic。
+
                     continue;
                 };
                 let rx任务 = Arc::clone(rx池);
@@ -323,16 +276,14 @@ pub fn scan_合并_段(
             if p == 0 {
                 首读秒 = Some(t派出.elapsed().as_secs_f64());
             }
-            // 诊断（ZT_SEGDIAG=1）：段 4 附近逐帧 hash（定位「Rust 读到的帧」与 CLI 的差异）
+
             if 段起点 > 20000 && p < 4 && std::env::var_os("ZT_SEGDIAG").is_some() {
                 let h: u64 = buf.iter().fold(0u64, |a, &b| a.wrapping_mul(31).wrapping_add(b as u64));
                 eprintln!("[FRAMEHASH] 段S={} idx={} hash={:016x} 首16B={:02x?}", 段起点, p, h, &buf[..16]);
             }
             let p1 = &buf[..PX];
-            采样签名(p1, &mut 签名v); // 微型签名（10-19）：逐读帧收集
+            采样签名(p1, &mut 签名v);
 
-            // 相邻差[p] = |帧[p] − 帧[p−1]|；周期差[p] = |帧[p] − 帧[p−周期]|
-            // （相位无关的预计算——重放阶段按对齐结果选用）
             let 邻 = 小环
                 .back()
                 .filter(|(q, _)| *q + 1 == p)
@@ -372,14 +323,7 @@ pub fn scan_合并_段(
 
             if let Ok(mut g) = 共享状态.lock() {
                 g.tick += 1;
-                // 段版进度（2026-10-17「前后抽搐」→ 同日二次修正「一半就走完 /
-                // 帧率只显示 700+」）：本段只写**自己的槽**——值是「**本段已读
-                // 帧数**」（局部计数）。总进度 = 各段之和 ÷ 总帧 = **真实总进度**；
-                // 单段单调 ⇒ 求和单调（不抽搐、也不假性到顶）。
-                // ⚠️ 此前用「各段取 min」：min 实际等于**段1 的绝对位置**——段1
-                //    读满也只到总帧的 1/段数，进度条走到 ~1/4~1/2 就悬停、随后
-                //    直接跳到完成；而状态栏「帧/s」= 进度增量×总帧 ⇒ 只显示单段
-                //    速率（4 段时约真实总量的 1/4——用户实测显示 700+，真实 ~2.8k）。
+
                 g.段进度[段序.min(7)] = p as f32;
                 if g.段数 > 0 {
                     let n = g.段数.min(8);
@@ -396,19 +340,8 @@ pub fn scan_合并_段(
     });
     let 读毕秒 = t派出.elapsed().as_secs_f64();
 
-    // ── 收尾计时：EOF 回退 + 收 NCC + 对齐 + 重放 + 切片 + 锚 ──
     let t收尾 = Instant::now();
 
-    // ── EOF 残帧回退 ──
-    //
-    // seek 路径到 EOF 会多吐一个**与末帧完全相同的重复残帧**（failed/seg 时代
-    // 的实证现象；单片无 seek 无此现象）。不丢它：① 末段产出会多 1 帧；
-    // ② 残帧（相邻差 0）若落在采样点上，会把末尾本应悬空的窗错误结算成
-    // 「冻结」——与单片不一致（实测末尾 3 行差异 + 冻结 2708 vs 2705）。
-    //
-    // 只在「EOF 截断」（实际读到的 < 请求的 `-frames:v`）时检查，且**只丢最后
-    // 1 帧**：真视频的连续相同帧只可能被误丢最后一帧，方向是「漏分析」= 安全侧。
-    // 丢帧后重放范围自动缩短，末尾悬空窗自然回到 255/false，与单片一致。
     if 读计数 < 取帧数 && 读计数 >= 2 {
         let 末帧 = 末尾环
             .iter()
@@ -429,7 +362,6 @@ pub fn scan_合并_段(
 
     let t_eof = t收尾.elapsed();
 
-    // ── 收 NCC 结果（乱序 → 按帧号落槽）──
     if 要hud {
         if let Some(rx) = rx果.take() {
             for (p, h) in rx {
@@ -448,9 +380,8 @@ pub fn scan_合并_段(
     let _ = child.wait();
     let t_wait = t收尾.elapsed();
 
-    // ── 对齐 ──
     let 对齐 = if 段起点 == 0 {
-        // 首段从全局帧 0 起（无 -ss）——首帧=0、起点=0、相位=0 天然已知
+
         段落点 { 首帧: 0, 起点: 0, 相位: 0 }
     } else {
         let 锚 = 锚入
@@ -458,8 +389,7 @@ pub fn scan_合并_段(
             .等待完成(std::time::Duration::from_secs(300))?;
         let 锚1缩 = 取缩略图(&锚.0);
         let 锚2缩 = 取缩略图(&锚.1);
-        // 成对联合搜索（2026-10-17）——见 `找锚对` 文档：静帧并列时两个独立
-        // argmin 会挑到不同偏移，旧「双校验」要相邻就误杀（动漫片段4 实测）。
+
         let Some((pos, mad, mad2)) = 寻找锚点对(&锚1缩, &锚2缩, &开头缩略) else {
             return Err("锚搜索失败：开头缓冲不足 2 帧".to_string());
         };
@@ -471,14 +401,12 @@ pub fn scan_合并_段(
             return Err(format!("对齐位置 {起点} 超出合理范围 [8,64]"));
         }
         let 首帧 = 段起点 as i64 - 起点 as i64;
-        // 相位：让「管道第 相位 帧」扮演全局帧 0 的角色（≡0 mod 周期）——
-        // 即 (首帧 + 相位) ≡ 0 (mod 3)，也即 相位 = (−首帧) mod 3。
+
         let 相位 = ((3 - 首帧.rem_euclid(3)) % 3) as usize;
         段落点 { 首帧, 起点, 相位 }
     };
     let t_align = t收尾.elapsed();
 
-    // ── 诊断（ZT_SEGDIAG=1）：对齐参数 + 相邻/周期差关键区（stderr，绕过日志队列）──
     if std::env::var_os("ZT_SEGDIAG").is_some() {
         eprintln!(
             "[SEGDIAG] S={} 读计数={} 起点={} 相位={} 首帧={}",
@@ -491,7 +419,6 @@ pub fn scan_合并_段(
         eprintln!("[SEGDIAG] S={} 邻/周[0..48]: {}", 段起点, 片.join(" "));
     }
 
-    // ── 重放 + 切片 ──
     let (差v, 掩码v) = 重放状态机(
         读计数.saturating_sub(对齐.相位),
         对齐.相位,
@@ -518,7 +445,6 @@ pub fn scan_合并_段(
         return Err(format!("段产出不足：{实产}/{段长}（非末段不允许截断）"));
     }
 
-    // ── HUD：全算槽 + 重放掩码 → 继承语义（与在线版逐位同构）──
     let mut hud: Vec<HudState> = Vec::new();
     if 要hud {
         let mut h: Vec<HudState> = Vec::with_capacity(差v.len());
@@ -538,7 +464,6 @@ pub fn scan_合并_段(
         hud = h[起点局部..起点局部 + 实产].to_vec();
     }
 
-    // ── 锚发布：把「全局 S′−1 / S′−2」的画面交给下一段 ──
     if let Some(通道) = 锚出 {
         let 下一起点 = 下一段起点.ok_or_else(|| "要求发锚但没有下一段".to_string())?;
         let i1 = (下一起点 as i64 - 1) - 对齐.首帧;
@@ -562,11 +487,7 @@ pub fn scan_合并_段(
     out.差 = 差v[起点局部..起点局部 + 实产].to_vec();
     out.掩码 = 掩码v[起点局部..起点局部 + 实产].to_vec();
     out.hud = hud;
-    // 微型签名切片（10-19）：产出第 k 帧 ↔ 读帧「对齐.起点 + k」。
-    // ⚠️ 别改成 `起点局部`（= 起点 − 相位）——实测会错位：s3 第二块的 cross 从
-    //    2.08（与离线 160×90 真值 3.36 同量级）跳到 30.8，分类从「无效」变「杂鱼」。
-    //    `差` 用 `起点局部` 是对的（读帧序列 → 产出帧序列），但签名按**绝对帧号**排，
-    //    两者起点语义不同，不要「顺手统一」。
+
     let 签起 = 对齐.起点 * 签名字节;
     let 签终 = 签起 + 实产 * 签名字节;
     if 签终 > 签名v.len() {
@@ -581,7 +502,7 @@ pub fn scan_合并_段(
     if 计时线 {
         let 首 = 首读秒.unwrap_or(0.0);
         let 读循环 = (读毕秒 - 首).max(0.0);
-        // 段进程的 ffmpeg 自账（-benchmark；rtime 是 main 内的墙钟，不含进程装载）
+
         let bench = 诊断线程
             .map(|t| t.join().unwrap_or_default())
             .unwrap_or_default()
