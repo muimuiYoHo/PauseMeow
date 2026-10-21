@@ -624,7 +624,7 @@ fn 时间码(帧: usize, fps: f32) -> String {
 
 /// 对话框的主按钮（主色底 + 白字）。
 fn 主按钮(ui: &mut egui::Ui, 文: &str) -> bool {
-    ui.add(
+    let r = ui.add(
         egui::Button::new(
             egui::RichText::new(文)
                 .size(14.0)
@@ -632,8 +632,8 @@ fn 主按钮(ui: &mut egui::Ui, 文: &str) -> bool {
         )
         .fill(egui::Color32::from_rgb(0x00, 0xA1, 0xD6))
         .min_size(egui::vec2(112.0, 34.0)),
-    )
-    .clicked()
+    );
+    r.clicked()
 }
 
 /// 对话框的次按钮（默认描边，尺寸跟主按钮对齐）。
@@ -652,10 +652,21 @@ fn 底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egui::Ui)
     crate::theme::内部分隔线(ui);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
         if !提示.is_empty() {
             ui.weak(提示);
         }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), 按钮);
+        // ⚠️ **不要用 `with_layout` 放按钮**（2026-10-21 真 bug）：
+        // `horizontal` 里嵌 `with_layout(right_to_left)` 时，里面的按钮**画得出来
+        // 但点不动**（交互矩形算错）。改成自己算剩余宽度往右推。
+        //
+        // 两个按钮的宽度得由调用方"声明"——这里用固定预留：主/次按钮各 112 + 间距 12。
+        let 预留 = 112.0 * 2.0 + 12.0;
+        let 剩 = ui.available_width() - 预留;
+        if 剩 > 0.0 {
+            ui.add_space(剩);
+        }
+        按钮(ui);
     });
 }
 
@@ -4299,82 +4310,23 @@ impl App {
         // 只在 `依赖/信息采集.ini` 不存在时弹（删掉 = 重新问）。
         // 用户选择写回 ini；同意则带可选邮箱走 `collect::上报`（喵加密后）。
         // 这个窗口以后会改成「反馈」—— 结构上把"文案"和"动作"分开就是为了那一天。
+        // ⚠️ **动作由子窗口自己处理**（2026-10-21 架构调整）：
+        // 主 viewport 在空闲时根本不重绘（`request_repaint` 在 `App::ui` 模式下唤不醒
+        // ROOT），所以"子窗口只写动作、主界面来执行"这条路**走不通** ——
+        // 表现就是用户点按钮毫无反应。改成子窗口闭包里直接干活。
+        if self.采集窗
+            && ctx
+                .data(|d| d.get_temp::<bool>(egui::Id::new("采集已关")))
+                .unwrap_or(false)
+        {
+            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("采集已关")));
+            self.采集窗 = false;
+        }
         if self.采集窗 {
             let 视口 = egui::ViewportId::from_hash_of("信息采集");
             let 关id = egui::Id::new("采集关闭");
             let 态 = self.采集态.clone();
-            let mut 要显示 = true;
-            {
-                let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                match g.动作 {
-                    // ① 点「同意并上传」→ **丢后台线程**（HTTP 最长 20s，绝不能卡 UI）
-                    1 if g.阶段 == 0 => {
-                        g.动作 = 0;
-                        g.阶段 = 1;
-                        g.结果.clear();
-                        let 态2 = 态.clone();
-                        let 邮箱 = g.邮箱.clone();
-                        std::thread::spawn(move || {
-                            let 设 = crate::collect::采集设置 {
-                                同意: 1,
-                                邮箱: 邮箱.clone(),
-                                已上传: false,
-                            };
-                            if let Err(e) = crate::collect::写(&设) {
-                                crate::log::记日志(
-                                    "Warn-Core-002",
-                                    &[&format!("写 ini：{e}")],
-                                    true,
-                                );
-                            }
-                            crate::log::记日志("Info-Core-011", &["同意"], true);
-                            let (阶段, 结果) = match crate::collect::上报(&邮箱) {
-                                Ok(摘) => {
-                                    crate::log::记日志("Info-Core-012", &[&摘], true);
-                                    (2u8, 摘)
-                                }
-                                Err(e) => {
-                                    crate::log::记日志("Warn-Core-002", &[&e], true);
-                                    (3u8, e)
-                                }
-                            };
-                            let mut g = 态2.lock().unwrap_or_else(|e| e.into_inner());
-                            g.阶段 = 阶段;
-                            g.结果 = 结果;
-                        });
-                    }
-                    // ② 「暂不上传」按钮 / 关窗（**上传中关窗不能算拒绝**）
-                    2 => {
-                        g.动作 = 0;
-                        if g.阶段 == 0 {
-                            let 设 = crate::collect::采集设置 {
-                                同意: 2,
-                                邮箱: g.邮箱.clone(),
-                                已上传: false,
-                            };
-                            if let Err(e) = crate::collect::写(&设) {
-                                crate::log::记日志(
-                                    "Warn-Core-002",
-                                    &[&format!("写 ini：{e}")],
-                                    true,
-                                );
-                            }
-                            crate::log::记日志("Info-Core-011", &["暂不上传"], true);
-                        }
-                        要显示 = false;
-                        self.采集窗 = false;
-                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                    }
-                    // ③ 结果页点了「完成/关闭」→ 收尾
-                    3 => {
-                        g.动作 = 0;
-                        要显示 = false;
-                        self.采集窗 = false;
-                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                    }
-                    _ => {}
-                }
-            }
+            let 要显示 = true;
             if 要显示 {
                 let 构 = egui::ViewportBuilder::default()
                     .with_title("信息采集")
@@ -4382,7 +4334,7 @@ impl App {
                     .with_min_inner_size([560.0, 200.0])
                     .with_resizable(true)
                     .with_minimize_button(true)
-                    .with_transparent(true);
+                    .with_transparent(false);
                 ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
                         ui.ctx().data_mut(|d| d.insert_temp(关id, true));
@@ -4412,8 +4364,10 @@ impl App {
                     } else {
                         egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
                     };
-                    // 后台线程改状态时不会自己唤醒 UI —— 这一屏就一直重绘
+                    // 自己这屏要重绘（转圈/进度），也**明确请求主 viewport 重绘**
+                    // —— 主界面读不到共享态的话，点了按钮也不会有人处理。
                     ui.ctx().request_repaint();
+                    ui.ctx().request_repaint_of(egui::ViewportId::ROOT);
                     // **铺满整个客户区**：`Frame` 只占内容大小，窗口最大化/拉大时
                     // 下面那片没画东西 → 透明 → 直接露出桌面（2026-10-20 用户实拍）
                     ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
@@ -4460,11 +4414,76 @@ impl App {
                                     ui.add_space(22.0);
                                     底部栏(ui, "以后可以在 ini 里改", |ui| {
                                         if 主按钮(ui, "同意并上传") {
-                                            g.动作 = 1;
+                                            // **自己不阻塞**：立刻切「上传中」，HTTP 丢线程
+                                            g.阶段 = 1;
+                                            g.结果.clear();
+                                            let 态2 = 态.clone();
+                                            let 邮箱 = g.邮箱.clone();
+                                            std::thread::spawn(move || {
+                                                let 设 = crate::collect::采集设置 {
+                                                    同意: 1,
+                                                    邮箱: 邮箱.clone(),
+                                                    已上传: false,
+                                                };
+                                                if let Err(e) = crate::collect::写(&设) {
+                                                    crate::log::记日志(
+                                                        "Warn-Core-002",
+                                                        &[&format!("写 ini：{e}")],
+                                                        true,
+                                                    );
+                                                }
+                                                crate::log::记日志("Info-Core-011", &["同意"], true);
+                                                let (阶段, 结果) =
+                                                    match crate::collect::上报(&邮箱) {
+                                                        Ok(摘) => {
+                                                            crate::log::记日志(
+                                                                "Info-Core-012",
+                                                                &[&摘],
+                                                                true,
+                                                            );
+                                                            (2u8, 摘)
+                                                        }
+                                                        Err(e) => {
+                                                            crate::log::记日志(
+                                                                "Warn-Core-002",
+                                                                &[&e],
+                                                                true,
+                                                            );
+                                                            (3u8, e)
+                                                        }
+                                                    };
+                                                let mut g2 = 态2
+                                                    .lock()
+                                                    .unwrap_or_else(|e| e.into_inner());
+                                                g2.阶段 = 阶段;
+                                                g2.结果 = 结果;
+                                            });
                                         }
                                         ui.add_space(12.0);
                                         if 次按钮(ui, "暂不上传") {
-                                            g.动作 = 2;
+                                            let 设 = crate::collect::采集设置 {
+                                                同意: 2,
+                                                邮箱: g.邮箱.clone(),
+                                                已上传: false,
+                                            };
+                                            if let Err(e) = crate::collect::写(&设) {
+                                                crate::log::记日志(
+                                                    "Warn-Core-002",
+                                                    &[&format!("写 ini：{e}")],
+                                                    true,
+                                                );
+                                            }
+                                            crate::log::记日志(
+                                                "Info-Core-011",
+                                                &["暂不上传"],
+                                                true,
+                                            );
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(egui::Id::new("采集已关"), true)
+                                            });
+                                            ui.ctx().send_viewport_cmd(
+                                                egui::ViewportCommand::Close,
+                                            );
                                         }
                                     });
                                 }
@@ -4495,7 +4514,12 @@ impl App {
                                     ui.add_space(22.0);
                                     底部栏(ui, "这条已经存进数据库了", |ui| {
                                         if 主按钮(ui, "完成") {
-                                            g.动作 = 3;
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(egui::Id::new("采集已关"), true)
+                                            });
+                                            ui.ctx().send_viewport_cmd(
+                                                egui::ViewportCommand::Close,
+                                            );
                                         }
                                     });
                                 }
@@ -4511,7 +4535,12 @@ impl App {
                                     ui.add_space(22.0);
                                     底部栏(ui, "记录已写进日志", |ui| {
                                         if 次按钮(ui, "关闭") {
-                                            g.动作 = 3;
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(egui::Id::new("采集已关"), true)
+                                            });
+                                            ui.ctx().send_viewport_cmd(
+                                                egui::ViewportCommand::Close,
+                                            );
                                         }
                                     });
                                 }
@@ -4609,6 +4638,7 @@ impl App {
                             let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
                             // 顶栏：说明（小字弱色）+ 右侧「刷新」
                             ui.horizontal(|ui| {
+                                ui.set_min_height(30.0);
                                 ui.label(
                                     egui::RichText::new(T::插件_说明)
                                         .size(12.5)
@@ -7410,6 +7440,16 @@ impl App {
 
 
     // ── 总布局 ──
+    /// 是否还有子窗口开着（决定主界面要不要保持重绘）。
+    fn 有子窗(&self) -> bool {
+        self.采集窗
+            || self.show_components
+            || self.show_picker
+            || self.export_report.is_some()
+            || self.show_about.iter().any(|&b| b)
+            || self.新建窗
+    }
+
     fn 布局(&mut self, ui: &mut egui::Ui) {
         // 设备信息：**启动首帧**就记一次（诊断/复现问题时要看硬件）
         if !self.设备已记 && self.frames_drawn >= 1 {
@@ -7691,6 +7731,16 @@ impl eframe::App for App {
         // 子窗口画在所有面板之后（模态感：盖在内容上）
         let ctx = ui.ctx().clone();
         self.新建项目窗(&ctx);
+        // ⚠️ **只要有子窗口开着，主界面就一直重绘**（2026-10-21 真 bug）：
+        // 子窗口里的按钮只往共享态写「动作」，由**主界面**读取并执行；
+        // 但主 viewport 没事干时 egui 不会重绘 → 点了按钮永远没人处理，
+        // 表现就是「控件无效」。子窗口自己的 `request_repaint` 只作用于它自己。
+        if self.有子窗() {
+            // 尽力而为：子窗口开着时请求主 viewport 重绘。
+            // （实测 `App::ui` 模式下唤不醒 ROOT，所以**真正的动作处理不要依赖它** ——
+            // 子窗口的动作一律在子窗口闭包里自己做完。）
+            ctx.request_repaint();
+        }
     }
 
     /// 退出前把「待落盘」的性能设置刷掉 —— 覆盖合并窗口内的最后一次变更
