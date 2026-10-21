@@ -583,6 +583,8 @@ pub struct App {
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
     /// 上面那个 channel 当前**是为选 ffmpeg 开的**（否则按选视频处理）
     file_rx_是ffmpeg: bool,
+    /// 选择器窗当前是不是在「挑 ffmpeg.exe」模式（否则挑视频）
+    picker_选exe: bool,
 
     // ── ffmpeg 定位 / 下载 ──
     /// 检测到的可用 ffmpeg 路径（None = 还没找到）
@@ -890,6 +892,7 @@ impl App {
             吸附停留: 0,
             file_rx: None,
             file_rx_是ffmpeg: false,
+            picker_选exe: false,
             自检已跑过: false,
             自检已因失败弹出: false,
 
@@ -2072,45 +2075,20 @@ impl App {
         self.更新存档();
     }
 
-    /// 系统文件对话框：**必须放到独立线程**。
-    ///
-    /// rfd 在 Windows 上会 `CoInitializeEx(STA)`；而 winit 的事件循环线程已经以
-    /// 另一种 apartment 初始化过 COM，直接同步调用会冲突（RPC_E_CHANGED_MODE）
-    /// —— 这正是一点「系统对话框」就闪退的原因。改成独立线程 + channel 回传。
+    /// 打开「选视频」—— 走**自研选择器窗**（2026-10-21 删掉 rfd 系统文件对话框）。
     fn open_system_dialog(&mut self) {
-        码::静默记日志(码::系统对话框, "打开系统文件对话框");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let r = rfd::FileDialog::new()
-                .add_filter("视频", &["mp4", "mkv", "mov", "avi", "flv", "ts", "m4s"])
-                .pick_file();
-            let _ = tx.send(r);
-        });
-        self.file_rx = Some(rx);
-        self.file_rx_是ffmpeg = false;
+        码::静默记日志(码::系统对话框, "打开选择器窗（选视频）");
+        self.picker_选exe = false;
+        self.show_picker = true;
     }
 
-    /// 选一个自定义的 `ffmpeg.exe`（用户 2026-10-11 要求）。
-    ///
-    /// ⚠️ 与 [`Self::open_system_dialog`] 一样：**必须放独立线程**。
-    /// rfd 在 Windows 上要 `CoInitializeEx(STA)`，而 winit 的事件循环线程
-    /// 已经以别的 apartment 初始化过 COM，同步调用会 `RPC_E_CHANGED_MODE` 闪退。
+    /// 选一个自定义的 `ffmpeg.exe` —— 同样走自研选择器窗（exe 模式）。
     fn 选ffmpeg(&mut self) {
-        if self.file_rx.is_some() {
-            return; // 已经有一个对话框在跑了
+        if self.show_picker {
+            return;
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let r = rfd::FileDialog::new()
-                .set_title(T::ffmpeg_自定义标题)
-                // exe 只列一种，但必须允许「所有文件」—— 用户可能拿的是改名过的
-                .add_filter("ffmpeg.exe", &["exe"])
-                .pick_file();
-            let _ = tx.send(r);
-        });
-        self.file_rx = Some(rx);
-        // 记住这次收到的结果是 ffmpeg 而不是视频（见 ffmpeg_tick 的分支）
-        self.file_rx_是ffmpeg = true;
+        self.picker_选exe = true;
+        self.show_picker = true;
     }
 
     /// 每帧的公共逻辑（轮询结果、fps、dump）
@@ -4825,6 +4803,10 @@ impl App {
                         self.show_picker = false;
                         ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
                         要显示 = false;
+                        // 子窗口「分析」按钮写的待办（普通关窗时是 None）
+                        去分析 =
+                            ctx.data(|d| d.get_temp::<String>(egui::Id::new("待分析路径")));
+                        ctx.data_mut(|d| d.remove::<String>(egui::Id::new("待分析路径")));
                     }
                     1 => {
                         g.动作 = 0;
@@ -4837,11 +4819,34 @@ impl App {
                 }
             }
             if let Some(路径) = 去分析 {
-                self.start_real(&路径);
+                let 是exe = ctx
+                    .data(|d| d.get_temp::<bool>(egui::Id::new("待分析是exe")))
+                    .unwrap_or(false);
+                ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("待分析是exe")));
+                if 是exe {
+                    // 选的是 ffmpeg.exe：记住路径 + 重新探测
+                    match engine::ffmpeg_setup::记住路径(&路径) {
+                        Ok(()) => 码::记日志(码::自定义FFmpeg路径, T::ffmpeg_自定义已存(&路径)),
+                        Err(e) => 码::记日志(
+                            码::自定义FFmpeg路径保存失败,
+                            T::ffmpeg_自定义存不下(&e),
+                        ),
+                    }
+                    self.ff_已检测 = false;
+                    self.检测ffmpeg();
+                } else {
+                    self.start_real(&路径);
+                }
             }
             if 要显示 {
+                let 选exe = self.picker_选exe;
+                let 题 = if 选exe {
+                    T::ffmpeg_自定义标题
+                } else {
+                    T::选择器_窗口标题
+                };
                 let 构 = egui::ViewportBuilder::default()
-                    .with_title(T::选择器_窗口标题)
+                    .with_title(题)
                     .with_inner_size([620.0, 430.0])
                     .with_min_inner_size([420.0, 300.0])
                     .with_resizable(true)
@@ -4932,12 +4937,15 @@ impl App {
                                             } else if let Some(x) =
                                                 p.extension().and_then(|s| s.to_str())
                                             {
-                                                if [
-                                                    "mp4", "mkv", "mov", "avi", "flv", "ts",
-                                                    "m4s",
-                                                ]
-                                                .contains(&x.to_lowercase().as_str())
-                                                {
+                                                let 后缀: &[&str] = if 选exe {
+                                                    &["exe"]
+                                                } else {
+                                                    &[
+                                                        "mp4", "mkv", "mov", "avi",
+                                                        "flv", "ts", "m4s",
+                                                    ]
+                                                };
+                                                if 后缀.contains(&x.to_lowercase().as_str()) {
                                                     files.push(p);
                                                 }
                                             }
@@ -4991,7 +4999,19 @@ impl App {
                             };
                             绘制底部栏(ui, &选中提示, 112.0, |ui| {
                                 if 绘制主按钮(ui, T::选择器_分析) {
-                                    g.动作 = 1;
+                                    // 自处理：待分析路径写进 ctx.data，自己关窗；
+                                    // 主界面在解除遮挡后的下一次重绘里读到它再开跑。
+                                    if let Some(p) = &g.sel {
+                                        let 路 = p.to_string_lossy().to_string();
+                                        ui.ctx().data_mut(|d| {
+                                            d.insert_temp(egui::Id::new("待分析路径"), 路);
+                                            d.insert_temp(egui::Id::new("待分析是exe"), 选exe);
+                                        });
+                                    }
+                                    ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                                    ui.ctx().send_viewport_cmd(
+                                        egui::ViewportCommand::Close,
+                                    );
                                 }
                             });
                         });
@@ -5100,8 +5120,12 @@ impl App {
                             ui.add_space(22.0);
                             绘制底部栏(ui, "", 112.0, |ui| {
                                 if 绘制主按钮(ui, T::导出结果_确定) {
-                                    ui.ctx()
-                                        .data_mut(|d| d.insert_temp(关id, true));
+                                    // 自处理：写标记 + 自己关窗。
+                                    // 主窗口解除遮挡后会重绘，那时把 export_report 清掉。
+                                    ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                                    ui.ctx().send_viewport_cmd(
+                                        egui::ViewportCommand::Close,
+                                    );
                                 }
                             });
                         });
