@@ -184,7 +184,7 @@ pub fn 上报采集信息(邮箱: &str) -> Result<String, String> {
     ))
 }
 
-/// 程序版本（`0.3.0`）。
+/// 程序版本（`0.3.1`）。
 pub fn 读取程序版本() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
@@ -373,7 +373,7 @@ mod tests {
     /// 肉眼看一下输出长什么样：`cargo test 喵加密_示例 -- --nocapture`
     #[test]
     fn 喵加密_示例() {
-        let 密 = 喵加密("版本=0.3.0 设备=i9-14900HX + RTX 4060".as_bytes());
+        let 密 = 喵加密("版本=0.3.1 设备=i9-14900HX + RTX 4060".as_bytes());
         println!("喵加密示例（{} 字符）：{密}", 密.chars().count());
     }
 

@@ -275,6 +275,13 @@ impl Default for 插件窗态 {
     }
 }
 
+/// 「子窗口开着」= 需要后台线程敲 ROOT 重绘（见 `App::new` 里的保活线程）。
+///
+/// ⚠️ eframe 0.36 实测：`App::ui` 里的 `request_repaint` 有时唤不醒 ROOT，
+/// 而子窗口自己的重绘请求只作用于它自己 —— 于是「子窗点 X」这种需要主界面
+/// 收尾的动作（把窗口从 show_viewport_deferred 里撤掉）就可能永远等不到。
+static 子窗保活: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub struct App {
     shared: Arc<Mutex<Shared>>,
     /// 当前页面（路由）
@@ -697,7 +704,7 @@ fn 绘制详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
 }
 
 impl App {
-    pub fn new(_cc: &eframe::CreationContext<'_>, dump: bool, open_path: Option<String>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, dump: bool, open_path: Option<String>) -> Self {
         // 默认深色（PR 风格）；用户可在「视图」里切浅色。
         // `ZT_THEME=light` 可强制浅色启动（抓屏/对比用）。
         let dark = std::env::var("ZT_THEME").map(|v| v != "light").unwrap_or(true);
@@ -933,6 +940,18 @@ impl App {
         // 调试/自动化：ZT_SHOW=details（或 all）一次打开 4 个插件详情窗
         if 要显示窗("details") {
             app.插件详情 = [true; 4];
+        }
+
+        // ── ROOT 保活线程：子窗口开着时每 200ms 敲一次 ROOT 重绘 ──
+        // （子窗按钮/关闭要主界面收尾；ROOT 空闲时不会自己醒，见 子窗保活 注释）
+        {
+            let 保活ctx = cc.egui_ctx.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                if 子窗保活.load(std::sync::atomic::Ordering::Relaxed) {
+                    保活ctx.request_repaint_of(egui::ViewportId::ROOT);
+                }
+            });
         }
 
         // ── Core：信息采集询问判定（ini 状态 + 是否弹窗 + 环境覆盖）──
@@ -4240,15 +4259,8 @@ impl App {
                 if ui.ctx().input(|i| i.viewport().close_requested()) {
                     ui.ctx().data_mut(|d| d.insert_temp(关id, true));
                 }
-                // 首帧：开 Acrylic（每个窗口只试一次；失败就纯色，不炸）
-                let 标 = egui::Id::new(("关于亚克力", i));
-                if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
-                    ui.ctx().data_mut(|d| d.insert_temp(标, true));
-                    if std::env::var("ZT_NO_ACRYLIC").is_err() {
-                        let 深 = ui.visuals().dark_mode;
-                        let _ = crate::acrylic::设亚克力(T::帮助_条目[i], 深, false, 0);
-                    }
-                }
+                // 亚克力（失败可重试；`ZT_NO_ACRYLIC` 关闭）
+                子窗开亚克力(ui, T::帮助_条目[i], ui.visuals().dark_mode);
                 // 半透明遮罩：亚克力透上来，文字也读得清（和新建窗同款）
                 let 遮罩 = if ui.visuals().dark_mode {
                     egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
@@ -4283,13 +4295,27 @@ impl App {
         // 主 viewport 在空闲时根本不重绘（`request_repaint` 在 `App::ui` 模式下唤不醒
         // ROOT），所以"子窗口只写动作、主界面来执行"这条路**走不通** ——
         // 表现就是用户点按钮毫无反应。改成子窗口闭包里直接干活。
-        if self.采集窗
-            && ctx
+        if self.采集窗 {
+            let 标记已关 = ctx
                 .data(|d| d.get_temp::<bool>(egui::Id::new("采集已关")))
-                .unwrap_or(false)
-        {
-            ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("采集已关")));
-            self.采集窗 = false;
+                .unwrap_or(false);
+            // 兜底：子窗「点 X」会写 动作=2；两条路径任何一条到了都收尾。
+            let 动作已关 = {
+                let g = self.采集态.lock().unwrap_or_else(|e| e.into_inner());
+                g.动作 == 2
+            };
+            if 标记已关 || 动作已关 {
+                ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("采集已关")));
+                self.采集态
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .动作 = 0;
+                self.采集窗 = false;
+                ctx.send_viewport_cmd_to(
+                    egui::ViewportId::from_hash_of("信息采集"),
+                    egui::ViewportCommand::Close,
+                );
+            }
         }
         if self.采集窗 {
             let 视口 = egui::ViewportId::from_hash_of("信息采集");
@@ -4307,7 +4333,13 @@ impl App {
                     .with_transparent(true);
                 ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
-                        ui.ctx().data_mut(|d| d.insert_temp(关id, true));
+                        // ⚠️ 主循环读的是「采集已关」（同一个 egui Context 的 data）。
+                        // 老写法只写「采集关闭」，主界面不知道 → 窗口每帧被重新 show，
+                        // 表现就是「信息采集窗口关不掉」。
+                        ui.ctx().data_mut(|d| {
+                            d.insert_temp(egui::Id::new("采集已关"), true);
+                            d.insert_temp(关id, true);
+                        });
                     }
                     if ui
                         .ctx()
@@ -4320,18 +4352,11 @@ impl App {
                             码::记日志(码::采集窗口关闭, "用户点 X 关闭（视为暂不上传）");
                         }
                         g.动作 = 2;
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         return;
                     }
-                    let 标 = egui::Id::new("采集亚克力");
-                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
-                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
-                        let _ = crate::acrylic::设亚克力(
-                            "信息采集",
-                            ui.visuals().dark_mode,
-                            false,
-                            0,
-                        );
-                    }
+                    // 亚克力（失败可重试；`ZT_NO_ACRYLIC` 关闭）
+                    子窗开亚克力(ui, "信息采集", ui.visuals().dark_mode);
                     let 遮 = if ui.visuals().dark_mode {
                         egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
                     } else {
@@ -4606,16 +4631,8 @@ impl App {
                         g.动作 = 9;
                         return;
                     }
-                    let 标 = egui::Id::new("插件亚克力");
-                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
-                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
-                        let _ = crate::acrylic::设亚克力(
-                            T::插件_窗口标题,
-                            ui.visuals().dark_mode,
-                            false,
-                            0,
-                        );
-                    }
+                    // 亚克力（失败可重试；`ZT_NO_ACRYLIC` 关闭）
+                    子窗开亚克力(ui, T::插件_窗口标题, ui.visuals().dark_mode);
                     let 遮 = if ui.visuals().dark_mode {
                         egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
                     } else {
@@ -4764,17 +4781,8 @@ impl App {
                     if ui.ctx().input(|i| i.viewport().close_requested()) {
                         ui.ctx().data_mut(|d| d.insert_temp(关id, true));
                     }
-                    // 首帧：Acrylic
-                    let 标 = egui::Id::new("导出结果亚克力");
-                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
-                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
-                        let _ = crate::acrylic::设亚克力(
-                            T::导出结果_窗口标题,
-                            ui.visuals().dark_mode,
-                            false,
-                            0,
-                        );
-                    }
+                    // 亚克力（失败可重试；`ZT_NO_ACRYLIC` 关闭）
+                    子窗开亚克力(ui, T::导出结果_窗口标题, ui.visuals().dark_mode);
                     let 遮 = if ui.visuals().dark_mode {
                         egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
                     } else {
@@ -7462,8 +7470,8 @@ impl App {
         let 深色 = self.dark;
         let 构 = egui::ViewportBuilder::default()
             .with_title(标题)
-            .with_inner_size([560.0, 360.0])
-            .with_min_inner_size([380.0, 220.0])
+            .with_inner_size([520.0, 240.0])
+            .with_min_inner_size([380.0, 150.0])
             .with_resizable(true)
             .with_minimize_button(true)
             .with_transparent(true);
@@ -7473,62 +7481,70 @@ impl App {
             if ui.ctx().input(|i2| i2.viewport().close_requested()) {
                 *态.lock().unwrap_or_else(|e| e.into_inner()) = 2;
             }
+            // 亚克力：子窗口按标题找 HWND，失败可重试（窗口刚建好时可能枚举不到）
+            子窗开亚克力(ui, 标题, 深色);
             let 遮 = if ui.visuals().dark_mode {
                 egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
             } else {
                 egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
             };
             ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
-            egui::CentralPanel::default()
-                .frame(
-                    egui::Frame::NONE
-                        .inner_margin(egui::Margin::same(14))
-                        .fill(遮),
-                )
-                .show_inside(ui, |ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            ui.label(说明);
-                            ui.add_space(6.0);
-                            crate::theme::内部分隔线(ui);
-                            ui.add_space(6.0);
-                            for (名, 就绪, 版本) in &行们 {
-                                组件子行(ui, 名, *就绪, 版本);
-                            }
-                            ui.add_space(8.0);
-                            if i == 3 {
-                                ui.label(
-                                    egui::RichText::new(crate::ui_text::插件_筹备中)
-                                        .color(crate::theme::弱文字色(ui)),
-                                );
-                            } else if let Some((已, 总)) = 进度 {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    if 总 > 0 {
-                                        crate::theme::下载进度条(ui, 已, 总);
-                                    } else {
-                                        ui.label(crate::ui_text::组件_下载中);
-                                    }
-                                });
-                            } else if 组成缺 {
-                                ui.horizontal(|ui| {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(230, 170, 70),
-                                        crate::ui_text::组件_缺失,
-                                    );
-                                    if ui.button(crate::ui_text::组件_下载).clicked() {
-                                        *态.lock().unwrap_or_else(|e| e.into_inner()) = 1;
-                                    }
-                                });
+            // 窗口被拉高 / 最大化时内容**垂直居中**（同采集窗）
+            {
+                let 键 = egui::Id::new(("自适应高度", ui.ctx().viewport_id()));
+                let 高 = ui.ctx().data(|d| d.get_temp::<f32>(键)).unwrap_or(0.0);
+                let 偏移 = ((ui.available_height() - 高) / 2.0).max(0.0);
+                if 偏移 > 4.0 {
+                    ui.add_space(偏移);
+                }
+            }
+            // 内容高自适应：`Frame` 只占内容大小（`CentralPanel` 会撑满窗口，取不到内容高）
+            let 内容 = egui::Frame::NONE
+                .inner_margin(egui::Margin::same(14))
+                .show(ui, |ui| {
+                    let 宽 = ui.available_width().min(560.0);
+                    ui.set_min_width(宽);
+                    ui.set_max_width(宽);
+                    ui.label(说明);
+                    ui.add_space(6.0);
+                    crate::theme::内部分隔线(ui);
+                    ui.add_space(6.0);
+                    for (名, 就绪, 版本) in &行们 {
+                        组件子行(ui, 名, *就绪, 版本);
+                    }
+                    ui.add_space(8.0);
+                    if i == 3 {
+                        ui.label(
+                            egui::RichText::new(crate::ui_text::插件_筹备中)
+                                .color(crate::theme::弱文字色(ui)),
+                        );
+                    } else if let Some((已, 总)) = 进度 {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            if 总 > 0 {
+                                crate::theme::下载进度条(ui, 已, 总);
                             } else {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(80, 190, 110),
-                                    crate::ui_text::组件_就绪,
-                                );
+                                ui.label(crate::ui_text::组件_下载中);
                             }
                         });
+                    } else if 组成缺 {
+                        ui.horizontal(|ui| {
+                            ui.colored_label(
+                                egui::Color32::from_rgb(230, 170, 70),
+                                crate::ui_text::组件_缺失,
+                            );
+                            if ui.button(crate::ui_text::组件_下载).clicked() {
+                                *态.lock().unwrap_or_else(|e| e.into_inner()) = 1;
+                            }
+                        });
+                    } else {
+                        ui.colored_label(
+                            egui::Color32::from_rgb(80, 190, 110),
+                            crate::ui_text::组件_就绪,
+                        );
+                    }
                 });
+            crate::theme::自适应高度(ui, 内容.response.rect.height(), 150.0);
         });
     }
 
@@ -7551,6 +7567,9 @@ impl App {
     fn 判断有子窗(&self) -> bool {
         self.采集窗
             || self.show_components
+            // 插件详情是独立原生窗 —— 插件主窗关掉后它还能单独开着，
+            // 漏掉它会让「保活线程」停摆（详情窗的关闭/下载按钮就点不动了）。
+            || self.插件详情.iter().any(|&b| b)
             || self.export_report.is_some()
             || self.show_about.iter().any(|&b| b)
             || self.新建窗
@@ -7852,11 +7871,11 @@ impl eframe::App for App {
         // 子窗口里的按钮只往共享态写「动作」，由**主界面**读取并执行；
         // 但主 viewport 没事干时 egui 不会重绘 → 点了按钮永远没人处理，
         // 表现就是「控件无效」。子窗口自己的 `request_repaint` 只作用于它自己。
-        if self.判断有子窗() {
-            // 尽力而为：子窗口开着时请求主 viewport 重绘。
-            // （实测 `App::ui` 模式下唤不醒 ROOT，所以**真正的动作处理不要依赖它** ——
-            // 子窗口的动作一律在子窗口闭包里自己做完。）
+        let 有子窗 = self.判断有子窗();
+        子窗保活.store(有子窗, std::sync::atomic::Ordering::Relaxed);
+        if 有子窗 {
             ctx.request_repaint();
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -8001,6 +8020,41 @@ enum 插件态 {
 
 /// 插件列表的一行：**项名可点**（→ 该项详情子窗，子窗标题 = 项名称）+
 /// 右侧状态/进度/按钮。返回 (项名被点, 按钮被点)。
+/// 原生子窗口开亚克力（**可重试**）。
+///
+/// 窗口刚创建的那一帧，`设亚克力` 可能枚举不到 HWND —— 老写法先置"已试过"标记，
+/// 一次失败就**永久没有模糊**。这里改成成功才置标记，失败隔 250ms 再试
+/// （最多重试 40 次 ≈ 10 秒，之后放弃，不无限骚扰）。
+/// `ZT_NO_ACRYLIC` 一律不试。
+fn 子窗开亚克力(ui: &egui::Ui, 标题: &str, 深色: bool) {
+    if std::env::var("ZT_NO_ACRYLIC").is_ok() {
+        return;
+    }
+    let 标 = egui::Id::new(("子窗亚克力", 标题));
+    if ui.ctx().data(|d| d.get_temp::<bool>(标)).unwrap_or(false) {
+        return;
+    }
+    let 次mark = egui::Id::new(("子窗亚克力_次数", 标题));
+    let 次数: u8 = ui.ctx().data(|d| d.get_temp(次mark)).unwrap_or(0);
+    match crate::acrylic::设亚克力(标题, 深色, false, 0) {
+        Ok(()) => {
+            ui.ctx().data_mut(|d| d.insert_temp(标, true));
+            码::静默记日志(码::亚克力成功, format!("{标题}（Acrylic）"));
+        }
+        Err(错误) => {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(次mark, 次数.saturating_add(1)));
+            if 次数 == 0 {
+                码::记日志(码::亚克力失败, format!("{标题}：{错误}"));
+            }
+            if 次数 < 40 {
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(250));
+            }
+        }
+    }
+}
+
 fn 插件行(ui: &mut egui::Ui, 名: &str, 态: 插件态, 按钮: Option<&str>) -> (bool, bool) {
     let mut 点名 = false;
     let mut 点钮 = false;
