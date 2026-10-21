@@ -326,6 +326,8 @@ pub struct App {
     /// 窗口风格：0 自动 / 1 Win11 亚克力 / 2 Win10 高斯 / 3 关
     窗口风格: u8,
     /// 文件选择器的共享态（原生窗口）
+    /// ⚠️ 已无入口（2026-10-21 用户：系统文件选择更好，不要两个一样的功能）
+    #[allow(dead_code)]
     picker_态: std::sync::Arc<std::sync::Mutex<选择器态>>,
     /// 插件窗口的共享态（原生窗口）
     插件态: std::sync::Arc<std::sync::Mutex<插件窗态>>,
@@ -488,8 +490,11 @@ pub struct App {
     show_about: [bool; 3],
     /// 插件详情子窗各自的开合（索引 = 插件列表项；窗口标题 = 项名称 —— 2026-10-17 用户要求）
     插件详情: [bool; 4],
+    #[allow(dead_code)]
     show_picker: bool,
+    #[allow(dead_code)]
     picker_dir: std::path::PathBuf,
+    #[allow(dead_code)]
     picker_sel: Option<std::path::PathBuf>,
     log_filter: String,
 
@@ -583,7 +588,8 @@ pub struct App {
     file_rx: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
     /// 上面那个 channel 当前**是为选 ffmpeg 开的**（否则按选视频处理）
     file_rx_是ffmpeg: bool,
-    /// 选择器窗当前是不是在「挑 ffmpeg.exe」模式（否则挑视频）
+    /// ⚠️ 已无入口（同上）
+    #[allow(dead_code)]
     picker_选exe: bool,
 
     // ── ffmpeg 定位 / 下载 ──
@@ -2075,20 +2081,45 @@ impl App {
         self.更新存档();
     }
 
-    /// 打开「选视频」—— 走**自研选择器窗**（2026-10-21 删掉 rfd 系统文件对话框）。
+    /// 系统文件对话框：**必须放到独立线程**。
+    ///
+    /// rfd 在 Windows 上会 `CoInitializeEx(STA)`；而 winit 的事件循环线程已经以
+    /// 另一种 apartment 初始化过 COM，直接同步调用会冲突（RPC_E_CHANGED_MODE）
+    /// —— 这正是一点「系统对话框」就闪退的原因。改成独立线程 + channel 回传。
     fn open_system_dialog(&mut self) {
-        码::静默记日志(码::系统对话框, "打开选择器窗（选视频）");
-        self.picker_选exe = false;
-        self.show_picker = true;
+        码::静默记日志(码::系统对话框, "打开系统文件对话框");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = rfd::FileDialog::new()
+                .add_filter("视频", &["mp4", "mkv", "mov", "avi", "flv", "ts", "m4s"])
+                .pick_file();
+            let _ = tx.send(r);
+        });
+        self.file_rx = Some(rx);
+        self.file_rx_是ffmpeg = false;
     }
 
-    /// 选一个自定义的 `ffmpeg.exe` —— 同样走自研选择器窗（exe 模式）。
+    /// 选一个自定义的 `ffmpeg.exe`（用户 2026-10-11 要求）。
+    ///
+    /// ⚠️ 与 [`Self::open_system_dialog`] 一样：**必须放独立线程**。
+    /// rfd 在 Windows 上要 `CoInitializeEx(STA)`，而 winit 的事件循环线程
+    /// 已经以别的 apartment 初始化过 COM，同步调用会 `RPC_E_CHANGED_MODE` 闪退。
     fn 选ffmpeg(&mut self) {
-        if self.show_picker {
-            return;
+        if self.file_rx.is_some() {
+            return; // 已经有一个对话框在跑了
         }
-        self.picker_选exe = true;
-        self.show_picker = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let r = rfd::FileDialog::new()
+                .set_title(T::ffmpeg_自定义标题)
+                // exe 只列一种，但必须允许「所有文件」—— 用户可能拿的是改名过的
+                .add_filter("ffmpeg.exe", &["exe"])
+                .pick_file();
+            let _ = tx.send(r);
+        });
+        self.file_rx = Some(rx);
+        // 记住这次收到的结果是 ffmpeg 而不是视频（见 ffmpeg_tick 的分支）
+        self.file_rx_是ffmpeg = true;
     }
 
     /// 每帧的公共逻辑（轮询结果、fps、dump）
@@ -2374,28 +2405,6 @@ impl App {
                 ui.menu_button(T::菜单_文件, |ui| {
                     if ui.button(T::文件_打开_系统对话框).clicked() {
                         self.open_system_dialog();
-                        ui.close();
-                    }
-                    if ui.button(T::文件_打开_内置选择器).clicked() {
-                        self.show_picker = true;
-            {
-                let mut g = self
-                    .picker_态
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                g.dir = self.picker_dir.clone();
-                g.sel = self.picker_sel.clone();
-                g.动作 = 0;
-            }
-                        {
-                            let mut g = self
-                                .picker_态
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner());
-                            g.dir = self.picker_dir.clone();
-                            g.sel = self.picker_sel.clone();
-                            g.动作 = 0;
-                        }
                         ui.close();
                     }
                     // ⚠️ 「模拟分析」（`engine::sim` 造的假数据）**已删除** ——
@@ -4810,247 +4819,6 @@ impl App {
             }
         }
 
-        if self.show_picker {
-            if ctx
-                .data(|d| d.get_temp::<bool>(egui::Id::new("选择器首次")))
-                .is_none()
-            {
-                ctx.data_mut(|d| d.insert_temp(egui::Id::new("选择器首次"), true));
-                码::记日志(码::打开选择器, "");
-            }
-            // ── 文件选择器：**原生窗口**（2026-10-20 改造）──
-            let 视口 = egui::ViewportId::from_hash_of("文件选择器");
-            let 关id = egui::Id::new("选择器关闭");
-            let 态 = self.picker_态.clone();
-            let mut 要显示 = true;
-            let mut 去分析: Option<String> = None;
-            {
-                let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                // 窗口里的改动同步回主状态
-                self.picker_dir = g.dir.clone();
-                self.picker_sel = g.sel.clone();
-                match g.动作 {
-                    2 => {
-                        g.动作 = 0;
-                        self.show_picker = false;
-                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                        要显示 = false;
-                        // 子窗口「分析」按钮写的待办（普通关窗时是 None）
-                        去分析 =
-                            ctx.data(|d| d.get_temp::<String>(egui::Id::new("待分析路径")));
-                        ctx.data_mut(|d| d.remove::<String>(egui::Id::new("待分析路径")));
-                    }
-                    1 => {
-                        g.动作 = 0;
-                        self.show_picker = false;
-                        ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                        要显示 = false;
-                        去分析 = g.sel.as_ref().map(|p| p.to_string_lossy().to_string());
-                    }
-                    _ => {}
-                }
-            }
-            if let Some(路径) = 去分析 {
-                let 是exe = ctx
-                    .data(|d| d.get_temp::<bool>(egui::Id::new("待分析是exe")))
-                    .unwrap_or(false);
-                ctx.data_mut(|d| d.remove::<bool>(egui::Id::new("待分析是exe")));
-                if 是exe {
-                    // 选的是 ffmpeg.exe：记住路径 + 重新探测
-                    match engine::ffmpeg_setup::记住路径(&路径) {
-                        Ok(()) => 码::记日志(码::自定义FFmpeg路径, T::ffmpeg_自定义已存(&路径)),
-                        Err(e) => 码::记日志(
-                            码::自定义FFmpeg路径保存失败,
-                            T::ffmpeg_自定义存不下(&e),
-                        ),
-                    }
-                    self.ff_已检测 = false;
-                    self.检测ffmpeg();
-                } else {
-                    self.start_real(&路径);
-                }
-            }
-            if 要显示 {
-                let 选exe = self.picker_选exe;
-                let 题 = if 选exe {
-                    T::ffmpeg_自定义标题
-                } else {
-                    T::选择器_窗口标题
-                };
-                let 构 = egui::ViewportBuilder::default()
-                    .with_title(题)
-                    .with_inner_size([620.0, 430.0])
-                    .with_min_inner_size([420.0, 300.0])
-                    .with_resizable(true)
-                    .with_minimize_button(true)
-                    .with_transparent(true);
-                ctx.show_viewport_deferred(视口, 构, move |ui, _类| {
-                    if ui.ctx().input(|i| i.viewport().close_requested()) {
-                        ui.ctx().data_mut(|d| d.insert_temp(关id, true));
-                    }
-                    // 系统 X 也要回主界面
-                    if ui
-                        .ctx()
-                        .data(|d| d.get_temp::<bool>(关id))
-                        .unwrap_or(false)
-                    {
-                        let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                        g.动作 = 2;
-                        return;
-                    }
-                    // 首帧：Acrylic
-                    let 标 = egui::Id::new("选择器亚克力");
-                    if ui.ctx().data(|d| d.get_temp::<bool>(标)).is_none() {
-                        ui.ctx().data_mut(|d| d.insert_temp(标, true));
-                        let _ = crate::acrylic::设亚克力(
-                            T::选择器_窗口标题,
-                            ui.visuals().dark_mode,
-                            false,
-                            0,
-                        );
-                    }
-                    let 遮 = if ui.visuals().dark_mode {
-                        egui::Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x1A, 178)
-                    } else {
-                        egui::Color32::from_rgba_unmultiplied(0xF2, 0xF2, 0xF2, 178)
-                    };
-                    // **铺满整个客户区**：`Frame` 只占内容大小，窗口最大化/拉大时
-                    // 下面那片没画东西 → 透明 → 直接露出桌面（2026-10-20 用户实拍）
-                    ui.painter().rect_filled(ui.max_rect(), 0.0, 遮);
-                    let 内容 = egui::Frame::NONE
-                        .inner_margin(egui::Margin::same(14))
-                        .show(ui, |ui| {
-                            // 宽度上限 760：最大化时不会把输入框拉成一条
-                            let 宽 = ui.available_width().min(760.0);
-                            ui.set_min_width(宽);
-                            ui.set_max_width(宽);
-                            let mut g = 态.lock().unwrap_or_else(|e| e.into_inner());
-                            // 路径栏：上级按钮 + 路径（小字弱色，超长截断）
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(
-                                            egui::RichText::new(T::选择器_上级).size(14.0),
-                                        )
-                                        .min_size(egui::vec2(96.0, 32.0)),
-                                    )
-                                    .clicked()
-                                {
-                                    if let Some(p) = g.dir.parent() {
-                                        g.dir = p.to_path_buf();
-                                    }
-                                }
-                                ui.add_space(6.0);
-                                let 路 = g.dir.display().to_string();
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(&路)
-                                            .size(12.5)
-                                            .color(crate::theme::弱文字色(ui)),
-                                    )
-                                    .truncate(),
-                                )
-                                .on_hover_text(&路);
-                            });
-                            ui.add_space(10.0);
-                            crate::theme::内部分隔线(ui);
-                            ui.add_space(4.0);
-                            egui::ScrollArea::vertical()
-                                .max_height(300.0)
-                                .auto_shrink([false, false])
-                                .show(ui, |ui| {
-                                    let mut dirs = Vec::new();
-                                    let mut files = Vec::new();
-                                    if let Ok(rd) = std::fs::read_dir(&g.dir) {
-                                        for e in rd.flatten() {
-                                            let p = e.path();
-                                            if p.is_dir() {
-                                                dirs.push(p);
-                                            } else if let Some(x) =
-                                                p.extension().and_then(|s| s.to_str())
-                                            {
-                                                let 后缀: &[&str] = if 选exe {
-                                                    &["exe"]
-                                                } else {
-                                                    &[
-                                                        "mp4", "mkv", "mov", "avi",
-                                                        "flv", "ts", "m4s",
-                                                    ]
-                                                };
-                                                if 后缀.contains(&x.to_lowercase().as_str()) {
-                                                    files.push(p);
-                                                }
-                                            }
-                                        }
-                                    }
-                                    dirs.sort();
-                                    files.sort();
-                                    for d in dirs {
-                                        let name = d
-                                            .file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                            .to_string();
-                                        if ui
-                                            .selectable_label(false, T::选择器_目录(&name))
-                                            .clicked()
-                                        {
-                                            g.dir = d;
-                                        }
-                                    }
-                                    for f in files {
-                                        let sel = g.sel.as_ref() == Some(&f);
-                                        let sz =
-                                            std::fs::metadata(&f).map(|m| m.len()).unwrap_or(0);
-                                        let name = f
-                                            .file_name()
-                                            .unwrap_or_default()
-                                            .to_string_lossy()
-                                            .to_string();
-                                        // 名称靠左、大小靠右（右对齐才像文件列表）
-                                        ui.horizontal(|ui| {
-                                            if ui.selectable_label(sel, &name).clicked() {
-                                                g.sel = Some(f.clone());
-                                            }
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    ui.weak(format!(
-                                                        "{:.1} MB",
-                                                        sz as f64 / 1048576.0
-                                                    ));
-                                                },
-                                            );
-                                        });
-                                    }
-                                });
-                            ui.add_space(8.0);
-                            let 选中提示 = match &g.sel {
-                                Some(p) => p.display().to_string(),
-                                None => T::选择器_未选择.to_string(),
-                            };
-                            绘制底部栏(ui, &选中提示, 112.0, |ui| {
-                                if 绘制主按钮(ui, T::选择器_分析) {
-                                    // 自处理：待分析路径写进 ctx.data，自己关窗；
-                                    // 主界面在解除遮挡后的下一次重绘里读到它再开跑。
-                                    if let Some(p) = &g.sel {
-                                        let 路 = p.to_string_lossy().to_string();
-                                        ui.ctx().data_mut(|d| {
-                                            d.insert_temp(egui::Id::new("待分析路径"), 路);
-                                            d.insert_temp(egui::Id::new("待分析是exe"), 选exe);
-                                        });
-                                    }
-                                    ui.ctx().data_mut(|d| d.insert_temp(关id, true));
-                                    ui.ctx().send_viewport_cmd(
-                                        egui::ViewportCommand::Close,
-                                    );
-                                }
-                            });
-                        });
-                    crate::theme::自适应高度(ui, 内容.response.rect.height(), 320.0);
-                });
-            }
-        }
 
         // ⚠️ 「确认导出」模态框**已删除**。它的入口本来就只有 帮助 → 对话框
         //    （一个演示），导出按钮一直是直接开跑的 —— 于是它就是一块**够不到的死代码**，
@@ -6129,6 +5897,19 @@ impl App {
     /// **借不到 `&mut App`** —— 所以窗口与主界面只能靠 [`新建窗态`] 通信：
     /// 窗口写 `动作`，这里每帧读出来执行。
     fn 新建项目窗(&mut self, ctx: &egui::Context) {
+        // 子窗口「创建」写下的待办 —— 它自己已经校验过并关窗，这里补建成
+        if let Some((名, 源)) = ctx
+            .data(|d| d.get_temp::<(String, String)>(egui::Id::new("新建待办")))
+        {
+            ctx.data_mut(|d| d.remove::<(String, String)>(egui::Id::new("新建待办")));
+            self.新建窗 = false;
+            self.当前项目 = Some(名.clone());
+            码::记日志(码::新建项目, format!("{名}（源：{源}）"));
+            self.当前页 = 页面::工作;
+            if !源.is_empty() {
+                self.start_real(&源);
+            }
+        }
         // 没开就彻底不碰（否则每帧都会给一个不存在的 viewport 发 Close）
         if !self.新建窗 {
             return;
@@ -6313,7 +6094,31 @@ impl App {
                                         )
                                         .clicked()
                                     {
-                                        g.动作 = 1;
+                                        // 自处理：校验放这儿（窗口还开着，错了能显示），
+                                        // 通过就写待办 + 自己关窗，主窗口重绘时真正建项目。
+                                        let 源 = g.源.trim().to_string();
+                                        let mut 名 = g.名称.trim().to_string();
+                                        if 名.is_empty() && 源.is_empty() {
+                                            g.错误 = T::新建_错_都空.into();
+                                        } else if !源.is_empty()
+                                            && !std::path::Path::new(&源).exists()
+                                        {
+                                            g.错误 = T::新建_错_找不到(&源);
+                                        } else {
+                                            if 名.is_empty() {
+                                                名 = 文件名主干(&源);
+                                            }
+                                            ui.ctx().data_mut(|d| {
+                                                d.insert_temp(
+                                                    egui::Id::new("新建待办"),
+                                                    (名, 源),
+                                                )
+                                            });
+                                            g.要开 = false;
+                                            ui.ctx().send_viewport_cmd(
+                                                egui::ViewportCommand::Close,
+                                            );
+                                        }
                                     }
                                     if ui
                                         .add_sized(
