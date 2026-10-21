@@ -12,7 +12,7 @@
 //! * 显卡名称（注册表 `DriverDesc`，取枚举到的第一块）
 //! * 系统 build（复用 [`crate::acrylic::系统build`]）
 //!
-//! 全部**只采一次**（`OnceLock` 缓存），之后 `采集()` 直接拿引用。
+//! 全部**只采一次**（`OnceLock` 缓存），之后 `采集设备信息()` 直接拿引用。
 
 use std::sync::OnceLock;
 
@@ -28,32 +28,32 @@ pub struct 设备信息 {
     pub 系统build: u32,
     /// 系统版本（`Windows 11 Pro 24H2`）
     pub 系统版本: String,
-    /// 所有屏幕分辨率（`2560x1600 + 1920x1080`）
+    /// 收集所有屏幕分辨率（`2560x1600 + 1920x1080`）
     pub 屏幕: String,
 }
 
 /// 采集（首次调用真的去读，之后走缓存）。
-pub fn 采集() -> &'static 设备信息 {
+pub fn 采集设备信息() -> &'static 设备信息 {
     static 缓: OnceLock<设备信息> = OnceLock::new();
     缓.get_or_init(|| 设备信息 {
-        cpu型号: 注_读串(
+        cpu型号: 读取注册表字符串(
             r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
             "ProcessorNameString",
         ),
         cpu核心: std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(0),
-        内存MB: 物理内存MB(),
-        gpu名称: 所有gpu(),
-        显存GB: 显存GB(),
-        系统版本: 系统版本(),
-        屏幕: 所有屏幕(),
+        内存MB: 读取物理内存MB(),
+        gpu名称: 收集所有GPU(),
+        显存GB: 读取显存GB(),
+        系统版本: 读取系统版本(),
+        屏幕: 收集所有屏幕(),
         系统build: crate::acrylic::系统build(),
     })
 }
 
 /// 拼成一条给人看/给日志用的文本。
-pub fn 一行(设: &设备信息) -> String {
+pub fn 拼装设备信息行(设: &设备信息) -> String {
     let 核 = if 设.cpu核心 == 0 {
         "?".to_string()
     } else {
@@ -95,13 +95,13 @@ pub fn 一行(设: &设备信息) -> String {
 /// 枚举所有显卡（注册表 `Class\{显卡类}\0000..0003` 的 `DriverDesc`）。
 ///
 /// 只取 `\0000` 会**只拿到核显**（Intel UHD），独显（NVIDIA）通常在 `\0001`。
-pub fn 所有gpu() -> String {
+pub fn 收集所有GPU() -> String {
     let mut 名: Vec<String> = Vec::new();
     for i in 0..4 {
         let 路径 = format!(
             r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"
         );
-        let n = 注_读串(&路径, "DriverDesc");
+        let n = 读取注册表字符串(&路径, "DriverDesc");
         if !n.is_empty() && !名.contains(&n) {
             名.push(n);
         }
@@ -110,13 +110,13 @@ pub fn 所有gpu() -> String {
 }
 
 /// 显存（GB）：`Class\{显卡}\NNNN\HardwareInformation` 的 `qwMemorySize`（QWORD）。
-pub fn 显存GB() -> u64 {
+pub fn 读取显存GB() -> u64 {
     for i in 0..4 {
         let 键 = format!(
             r"SYSTEM\CurrentControlSet\Control\Class\{{4d36e968-e325-11ce-bfc1-08002be10318}}\{i:04}"
         );
         // ⚠️ `HardwareInformation.qwMemorySize` 是**值名**（带点），不是子键
-        let 字节 = 注_读qword(&键, "HardwareInformation.qwMemorySize");
+        let 字节 = 读取注册表QWORD值(&键, "HardwareInformation.qwMemorySize");
         if 字节 > 0 {
             return 字节 / (1024 * 1024 * 1024);
         }
@@ -125,15 +125,15 @@ pub fn 显存GB() -> u64 {
 }
 
 /// 系统版本：`ProductName` + `DisplayVersion`。
-pub fn 系统版本() -> String {
+pub fn 读取系统版本() -> String {
     let 键 = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
-    let mut 名 = 注_读串(键, "ProductName");
+    let mut 名 = 读取注册表字符串(键, "ProductName");
     // ⚠️ Win11 的 `ProductName` 注册表里**仍然写着 "Windows 10"**（微软自己的遗留），
     // 按 build 号改回来。
     if crate::acrylic::系统build() >= 22000 && 名.contains("Windows 10") {
         名 = 名.replace("Windows 10", "Windows 11");
     }
-    let 版 = 注_读串(键, "DisplayVersion");
+    let 版 = 读取注册表字符串(键, "DisplayVersion");
     if 名.is_empty() && 版.is_empty() {
         "?".to_string()
     } else if 版.is_empty() {
@@ -145,9 +145,9 @@ pub fn 系统版本() -> String {
     }
 }
 
-/// 所有屏幕分辨率。
+/// 收集所有屏幕分辨率。
 #[cfg(windows)]
-pub fn 所有屏幕() -> String {
+pub fn 收集所有屏幕() -> String {
     use windows::core::BOOL;
     use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
     use windows::Win32::Graphics::Gdi::{
@@ -173,14 +173,14 @@ pub fn 所有屏幕() -> String {
 }
 
 #[cfg(not(windows))]
-pub fn 所有屏幕() -> String {
+pub fn 收集所有屏幕() -> String {
     String::new()
 }
 
 // ══════════════════════ 底层 ══════════════════════
 
 #[cfg(windows)]
-fn 注_读串(路径: &str, 值名: &str) -> String {
+fn 读取注册表字符串(路径: &str, 值名: &str) -> String {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::*;
     unsafe {
@@ -221,7 +221,7 @@ fn 注_读串(路径: &str, 值名: &str) -> String {
 
 /// 读 REG_QWORD（8 字节）。
 #[cfg(windows)]
-fn 注_读qword(路径: &str, 值名: &str) -> u64 {
+fn 读取注册表QWORD值(路径: &str, 值名: &str) -> u64 {
     use windows::core::HSTRING;
     use windows::Win32::System::Registry::*;
     unsafe {
@@ -257,12 +257,12 @@ fn 注_读qword(路径: &str, 值名: &str) -> u64 {
 }
 
 #[cfg(not(windows))]
-fn 注_读qword(_路径: &str, _值名: &str) -> u64 {
+fn 读取注册表QWORD值(_路径: &str, _值名: &str) -> u64 {
     0
 }
 
 #[cfg(windows)]
-fn 物理内存MB() -> u64 {
+fn 读取物理内存MB() -> u64 {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
     unsafe {
         let mut 状 = MEMORYSTATUSEX {
@@ -277,11 +277,11 @@ fn 物理内存MB() -> u64 {
 }
 
 #[cfg(not(windows))]
-fn 注_读串(_路径: &str, _值名: &str) -> String {
+fn 读取注册表字符串(_路径: &str, _值名: &str) -> String {
     String::new()
 }
 
 #[cfg(not(windows))]
-fn 物理内存MB() -> u64 {
+fn 读取物理内存MB() -> u64 {
     0
 }

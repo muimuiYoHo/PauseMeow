@@ -23,6 +23,8 @@ pub mod preview;
 // ⚠️ `sim`（造 2400 帧假数据的"模拟分析"）**已删除** —— 它让界面上分不清
 //    哪些色块是真分析出来的。现在没有素材就是空的，要数据必须真打开一个视频。
 
+use crate::log_codes as 码;
+
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
@@ -180,7 +182,10 @@ pub struct Shared {
     pub stage: String,
     pub result: Option<Analysis>,
     pub preview: Option<PreviewFrame>,
-    pub log: Vec<String>,
+    /// 日志面板的行（只收要显示的行，最多 300 条，老的滚动丢弃）。
+    pub 日志行: Vec<String>,
+    /// 日志面板累计行号（裁掉老行后序号也不会重复/倒退）。
+    pub 日志序号: u64,
     pub tick: u64,
     /// 导出时从源视频探到的编码家族（`h264` / `hevc` …）—— 只用于日志与信息展示。
     pub 源编码: Option<String>,
@@ -231,39 +236,25 @@ pub struct Shared {
     pub 总帧: usize,
 }
 
-/// 统一的日志入口（过渡期）：自由文本 → [`crate::log`]（**落盘 + 显示端**）。
-///
-/// 2026-10-18 起（用户定案）：**全部日志无论是否显示都落盘**——
-/// `依赖/日志/yymmddhh.log`，只追加、不重建。`sh` 参数退役中：
-/// 显示端由 [`安装日志显示端`] 安装（创建 `Shared` 后立刻调一次）。
-/// 新代码直接用 `crate::log::记日志(码, 参, 显)`，文案写在 `log::文案`。
-pub fn push_log(_sh: &Arc<Mutex<Shared>>, msg: impl Into<String>) {
-    let m: String = msg.into();
-    crate::log::记文本(m.clone(), true);
-    // 诊断口（2026-10-17，保留）：`ZT_LOGFILE=<路径>` → epoch 秒.毫秒 追加
-    //（旧口子带毫秒、新系统只到秒；排查黑盒问题时继续可用）
-    if let Some(path) = std::env::var_os("ZT_LOGFILE") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-            let t = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0);
-            let _ = writeln!(f, "{t:.3} {m}");
-        }
-    }
-}
-
 /// 把 UI 日志面板装成「显示端」（创建 `Shared` 后立刻调一次）。
-pub fn 安装日志显示端(sh: &Arc<Mutex<Shared>>) {
-    let sh = sh.clone();
-    crate::log::安装显示端(move |文本| {
-        if let Ok(mut g) = sh.lock() {
-            let idx = g.log.len() + 1;
-            g.log.push(format!("[{}] {}", idx, 文本));
-            if g.log.len() > 300 {
-                g.log.remove(0);
-            }
+///
+/// 回调跑在**打日志的线程**上：这里用 `try_lock` —— 面板正忙就丢这一行
+/// （磁盘里已经留痕），**绝不等锁**，避免日志锁与 UI 锁形成死锁。
+pub fn 安装日志显示端(共享状态: &Arc<Mutex<Shared>>) {
+    /// 面板最多保留多少行（超过就滚掉最老的）。
+    const 日志面板行数上限: usize = 300;
+
+    let 共享状态 = Arc::clone(共享状态);
+    crate::log::安装日志显示端(move |日志文本| {
+        let Ok(mut 状态) = 共享状态.try_lock() else {
+            return;
+        };
+        状态.日志序号 += 1;
+        let 面板行号 = 状态.日志序号;
+        状态.日志行.push(format!("[{面板行号}] {日志文本}"));
+        let 超出条数 = 状态.日志行.len().saturating_sub(日志面板行数上限);
+        if 超出条数 > 0 {
+            状态.日志行.drain(0..超出条数);
         }
     });
 }
@@ -392,7 +383,7 @@ pub struct Cfg {
     ///
     /// 2026-10-11 用户要求「预留 NCC 计算硬件选择」。CPU 档内部会按
     /// `is_x86_feature_detected!("avx2")` 自动分派 SIMD/标量；
-    /// CUDA 档是**预留接口**（`就绪()` 恒 false，选了会退回 CPU 并写日志）。
+    /// CUDA 档是**预留接口**（`判断是否就绪()` 恒 false，选了会退回 CPU 并写日志）。
     pub ncc硬件: usize,
     /// **第 2 遍（NCC）工作池线程数**：`0/1` = 关（串行匹配），`>=2` = 开。
     ///
@@ -500,7 +491,7 @@ fn 限线程(参数: &[String], n: usize) -> Vec<String> {
 /// （调用方回退单管道；失败原因已逐段留痕，不静默）。
 #[allow(clippy::too_many_arguments)]
 fn 跑段版(
-    sh: &Arc<Mutex<Shared>>,
+    共享状态: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
     总帧: usize,
@@ -607,7 +598,7 @@ fn 跑段版(
     let 结果们 = Mutex::new(Vec::<(usize, Result<decode::段扫描产物, String>)>::new());
     let 起 = Instant::now();
     // 段版进度注册（2026-10-17）：各段槽清零——段内写全局帧位，总进度 = 各段 min。
-    if let Ok(mut g) = sh.lock() {
+    if let Ok(mut g) = 共享状态.lock() {
         g.段数 = 段数;
         g.段进度 = [0.0; 8];
     }
@@ -662,11 +653,7 @@ fn 跑段版(
                 解码参数前.push(format!("{秒:.6}"));
             }
             if 用gpu {
-                crate::log::记日志(
-                    "Info-Data-006",
-                    &[&(idx + 1).to_string(), &段起点.to_string()],
-                    true,
-                );
+                码::记日志(码::段版GPU行, format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", idx + 1, 段起点));
             }
             let 取帧数 = if 段起点 == 0 {
                 段长 + 尾窗
@@ -674,13 +661,13 @@ fn 跑段版(
                 前缀 + 段长 + 尾窗 + 4
             };
             let 结果们 = &结果们;
-            let sh = sh;
+            let 共享状态 = 共享状态;
             let video = video;
             let 跳帧 = 跳帧;
             s.spawn(move || {
                 let mut 产物 = decode::段扫描产物::default();
                 let 果 = decode::scan_合并_段(
-                    sh, 段ffmpeg, video, 段vf, 段起点, 段长, 下一段起点,
+                    共享状态, 段ffmpeg, video, 段vf, 段起点, 段长, 下一段起点,
                     idx, 总帧,
                     跳帧, true, ncc档, 每段池,
                     &解码参数前, 取帧数, 继承,
@@ -700,7 +687,7 @@ fn 跑段版(
     });
 
     // 段版进度注销（成功/失败都会走到这；回退单管道后恢复常规进度写入）
-    if let Ok(mut g) = sh.lock() {
+    if let Ok(mut g) = 共享状态.lock() {
         g.段数 = 0;
     }
 
@@ -708,34 +695,23 @@ fn 跑段版(
     let mut 结果们 = 结果们.into_inner().unwrap_or_else(|e| e.into_inner());
     结果们.sort_by_key(|(i, _)| *i);
     if 结果们.len() != 段数 {
-        crate::log::记日志(
-            "Warn-Data-003",
-            &[&结果们.len().to_string(), &段数.to_string()],
-            true,
-        );
+        码::记日志(码::段版缺段, format!("段版：只收到 {}/{} 段结果（回退单管道）", 结果们.len(), 段数));
         return false;
     }
     let mut 有败 = false;
     for (idx, 果) in &结果们 {
         match 果 {
-            Ok(产) => crate::log::记日志(
-                "Info-Data-007",
-                &[
-                    &(idx + 1).to_string(),
-                    &界[*idx].to_string(),
-                    &产.差.len().to_string(),
-                    &产.对齐.起点.to_string(),
-                    &产.对齐.相位.to_string(),
-                    &产.对齐.首帧.to_string(),
-                ],
-                true,
-            ),
+            Ok(产) => 码::记日志(码::段版确认行, format!(
+                    "段版：段{} S={} 产出 {} 帧 · 对齐 起点={} 相位={} 首帧={} ✓",
+                    idx + 1,
+                    界[*idx],
+                    产.差.len(),
+                    产.对齐.起点,
+                    产.对齐.相位,
+                    产.对齐.首帧
+                ), ),
             Err(e) => {
-                crate::log::记日志(
-                    "Warn-Data-002",
-                    &[&(idx + 1).to_string(), &e.to_string()],
-                    true,
-                );
+                码::记日志(码::段版段失败, format!("段版：段{} 失败——{}（回退单管道）", idx + 1, e));
                 有败 = true;
             }
         }
@@ -767,51 +743,45 @@ fn 跑段版(
     *已分析 = 掩2;
     *hud = hud2;
     *签名 = 签名2;
-    crate::log::记日志(
-        "Info-Data-008",
-        &[
-            &段数.to_string(),
-            &总产出.to_string(),
-            &实采样.to_string(),
-            &每段线程.to_string(),
-            &每段池.to_string(),
-            &format!("{:.1}", 起.elapsed().as_secs_f32()),
-        ],
-        true,
-    );
+    码::记日志(码::段版拼接行, format!(
+            "段版：{} 段拼接 · {} 帧（采样 {}）· 每段 {} 线程 / NCC 池 {} · 用时 {:.1}s",
+            段数,
+            总产出,
+            实采样,
+            每段线程,
+            每段池,
+            起.elapsed().as_secs_f32()
+        ), );
     // 段版耗时细分（每段均值）—— 与单管道的「合并链细分」对齐，定位瓶颈用
     let n = 段数 as f64;
-    crate::log::记日志(
-        "Info-Data-009",
-        &[
-            &format!("{:.2}", 读帧和 / n),
-            &format!("{:.2}", 本地和 / n),
-            &format!("{:.2}", 收尾和 / n),
-            &段数.to_string(),
-        ],
-        true,
-    );
+    码::记日志(码::段版细分行, format!(
+            "段版细分（每段均值 · {} 段并行）：读帧(等解码+管道) {:.2}s · 本地计算 {:.2}s · 收尾(对齐+重放+切片) {:.2}s",
+            段数,
+            读帧和 / n,
+            本地和 / n,
+            收尾和 / n
+        ), );
     true
 }
 
-pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f32, cfg: Cfg) {
+pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f32, cfg: Cfg) {
     // 帧哈希表（v2）：每次分析开头清空 —— 只有合并链会重新填。
     // 段版/两遍/预览路径不产表 → 导出见空表不锚定（正确性优先）。
     // （分析引擎存真实路径：探测必须同二进制——见 `Shared::分析引擎`。）
-    if let Ok(mut g) = sh.lock() {
+    if let Ok(mut g) = 共享状态.lock() {
         g.帧哈希表.clear();
         g.分析解码参数.clear();
         g.分析引擎 = Some(ffmpeg.clone());
     }
     thread::spawn(move || {
         {
-            let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             g.running = true;
             g.progress = 0.0;
             g.stage = crate::ui_text::阶段_探测视频.into();
             g.result = None;
         }
-        crate::log::记日志("Info-Data-001", &[&video], true);
+        码::记日志(码::分析开始, format!("{video}"));
         let t0 = Instant::now();
         let 探测 = decode::probe_帧数率(&ffmpeg, &video);
         // ★ 真帧率（2026-10-17 修「非 30fps 素材分析只有 1k」）——
@@ -833,13 +803,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let total = 探测.map(|(n, _)| n);
         if let Some(n) = total {
             // 探测耗时写进日志（用户反馈「探测视频好慢」——先让这一步可度量）
-            crate::log::记日志(
-                "Info-Data-002",
-                &[&n.to_string(), &format!("{:.1}", t0.elapsed().as_secs_f64() * 1000.0)],
-                true,
-            );
+            码::记日志(码::分析帧数, crate::ui_text::拼装日志_探测帧数(n, t0.elapsed().as_secs_f64() * 1000.0), );
         }
-        if let Ok(mut g) = sh.lock() {
+        if let Ok(mut g) = 共享状态.lock() {
             g.总帧 = total.unwrap_or(0); // 状态栏「帧/s」换算用
             // 探测完成 → 进入准备（硬件解析 / 模板加载）。
             // ⚠️ 从前这里到重活开始之间不切阶段：界面一直挂着「探测视频」，
@@ -860,7 +826,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             let 位深 = decode::probe_source_video(&ffmpeg, &video).位深;
             if 位深 > 8 {
                 cfg.gpu段数 = 0;
-                crate::log::记日志("Info-Data-010", &[], true);
+                码::记日志(码::GPU混合高位深, "");
             }
         }
 
@@ -869,16 +835,12 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         //    CUDA 目前按用户要求直接路由到 CPU；
         //    混合档 = 第 1 遍 CPU 软解 + 第 2 遍 GPU 硬解，两条管道并行。
         //    无论落在哪一档都写一行日志留痕。
-        let 硬件方案 = hw::解析(cfg.冻结解码, cfg.冻结计算, &ffmpeg, &video);
-        crate::log::记日志(
-            "Info-Data-003",
-            &[
-                硬件方案.实际解码.短名(),
-                硬件方案.实际计算.短名(),
+        let 硬件方案 = hw::解析方案(cfg.冻结解码, cfg.冻结计算, &ffmpeg, &video);
+        码::记日志(码::分析硬件, crate::ui_text::拼装日志_分析硬件(
+                硬件方案.实际解码.取短名(),
+                硬件方案.实际计算.取短名(),
                 硬件方案.备注.as_deref().unwrap_or(""),
-            ],
-            true,
-        );
+            ), );
         // ── GPU 混合会话（`--gpu-seg` + ffmpeg_mui 就绪）：像素基线统一为非 skip_lf ──
         //
         // NVDEC 无法 skip_loop_filter（硬解必经 deblock）；若 CPU 段带 skip_lf 而
@@ -888,7 +850,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         let 混合启用 = cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_some();
         let 有效跳过去块滤波 = cfg.跳过去块滤波 && !混合启用;
         if cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_none() {
-            crate::log::记日志("Warn-Data-004", &[], true);
+            码::记日志(码::GPU混合缺MUI, "");
         }
 
         // 第 2 遍（HUD/NCC）的解码**固定 CPU** —— 实测它配硬解慢 49%：
@@ -917,7 +879,12 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         } else {
             cfg.cpu线程.to_string()
         };
-        crate::log::记日志("Info-Data-004", &[&线程文案], true);
+        let 线程说明 = if 线程文案 == "auto" {
+            "CPU 线程：交给 ffmpeg 自己定".to_owned()
+        } else {
+            format!("CPU 线程：{线程文案}")
+        };
+        码::记日志(码::分析CPU线程, 线程说明);
 
         let 跳帧 = decode::跳帧参 {
             窗口: cfg.skip,
@@ -925,27 +892,30 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             子步长: cfg.跳帧子步长,
             冻结阈值: cfg.freeze_diff,
         };
-        crate::log::记日志(
-            "Info-Data-005",
-            &[
-                match cfg.跳帧判据 {
-                    crate::engine::跳帧判据::状态窗口 => "帧状态",
-                    crate::engine::跳帧判据::定长 => "定长",
-                },
-                &cfg.skip.to_string(),
-                &cfg.跳帧子步长.max(1).to_string(),
-            ],
-            true,
-        );
+        let 跳帧判据文案 = match cfg.跳帧判据 {
+            crate::engine::跳帧判据::状态窗口 => "帧状态",
+            crate::engine::跳帧判据::定长 => "定长",
+        };
+        let 跳帧说明 = if cfg.skip == 0 {
+            format!("跳帧：{跳帧判据文案} · 窗口 0（逐帧全算）")
+        } else {
+            format!(
+                "跳帧：{跳帧判据文案} · 窗口 {}（每 {} 帧采一帧）· 窗口内抽样步长 {}",
+                cfg.skip,
+                cfg.skip + 1,
+                cfg.跳帧子步长.max(1)
+            )
+        };
+        码::记日志(码::分析跳帧策略, 跳帧说明);
 
         // ── NCC 计算硬件（CPU 内部自动 AVX2 分派 / CUDA 预留未启用）──
         let ncc档 = crate::engine::hud::计算硬件::表
             .get(cfg.ncc硬件)
             .copied()
             .unwrap_or(crate::engine::hud::计算硬件::Cpu);
-        if !ncc档.就绪() {
+        if !ncc档.判断是否就绪() {
             // 选了未就绪的档必须**明写一行日志**，绝不静默换档
-            push_log(&sh, crate::ui_text::日志_NCC硬件(ncc档.短名(), false));
+            码::记日志(码::分析链降级, crate::ui_text::拼装日志_NCC硬件(ncc档.取短名(), false));
         }
 
         // ── 可选：跳过 H.264 去块滤波（实测解码提速 ~9.5%）──
@@ -958,14 +928,14 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             参数1.insert(1, "all".into());
             参数2.insert(0, "-skip_loop_filter".into());
             参数2.insert(1, "all".into());
-            crate::log::记日志("Warn-Data-001", &[], true);
+            码::记日志(码::启用跳过去块滤波, "", );
         } else if 混合启用 && cfg.跳过去块滤波 {
-            crate::log::记日志("Info-Data-011", &[], true);
+            码::记日志(码::GPU混合像素基线, "");
         }
         // v2（2026-10-17）：第 1 遍（合并链）解码参数定稿 → 存 Shared。
         // 导出侧「快进锚定」探测用它保持同口径（-skip_loop_filter 改像素，
         // 口径不一致哈希必不对位）。
-        if let Ok(mut g) = sh.lock() {
+        if let Ok(mut g) = 共享状态.lock() {
             g.分析解码参数 = 参数1.clone();
         }
 
@@ -989,32 +959,26 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         // 与合并链的 vstack 图不兼容 —— 选 CUDA 时自动走旧两遍路径（留痕）。
         let 合并链用 = cfg.合并链 && !并行 && 硬件方案.实际解码 == hw::解码硬件::CPU;
         if cfg.合并链 && !合并链用 && !并行 {
-            push_log(
-                &sh,
-                crate::ui_text::日志_合并链退两遍(
+            码::记日志(码::分析链降级, crate::ui_text::拼装日志_合并链退两遍(
                     if 并行 { "混合档占着" } else { "CUDA 档与合并链不兼容" },
-                ),
-            );
+                ));
         }
         // 段版（并行分段数）挂在合并链路径下 —— 合并链不生效时它也不会跑。
         // UI 已按同样条件置灰，但 CLI / 配置差异没有那道界面 —— 绝不静默。
         if cfg.分片段数 > 1 && !合并链用 {
-            push_log(
-                &sh,
-                crate::ui_text::日志_段版未启用(
+            码::记日志(码::分析链降级, crate::ui_text::拼装日志_段版未启用(
                     cfg.分片段数,
                     "合并链未生效（段版只在 CPU 解码路径可用）",
-                ),
-            );
+                ));
         }
 
         if 合并链用 {
             let t = Instant::now();
             let det = if cfg.use_hud {
-                match hud::Detector::载(ncc档) {
+                match hud::Detector::载入检测器(ncc档) {
                     Ok(d) => Some(d),
                     Err(e) => {
-                        push_log(&sh, crate::ui_text::日志_模板失败退回顾(e.to_string()));
+                        码::记日志(码::分析链降级, crate::ui_text::拼装日志_模板失败退回顾(e.to_string()));
                         None
                     }
                 }
@@ -1042,11 +1006,11 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 } else {
                     "总帧数未知（探测失败）"
                 };
-                push_log(&sh, crate::ui_text::日志_段版未启用(cfg.分片段数, 因));
+                码::记日志(码::分析链降级, crate::ui_text::拼装日志_段版未启用(cfg.分片段数, 因));
             }
 
             // 重活开始（段版合并链 / 单管道回退都在下面）——阶段切到「解码分析」
-            if let Ok(mut g) = sh.lock() {
+            if let Ok(mut g) = 共享状态.lock() {
                 g.stage = crate::ui_text::阶段_解码分析.into();
             }
 
@@ -1058,7 +1022,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             if cfg.分片段数 > 1 && cfg.use_hud && 池线程 >= 2 {
                 if let Some(总) = total {
                     段版成 = 跑段版(
-                        &sh,
+                        &共享状态,
                         &ffmpeg,
                         &video,
                         总,
@@ -1077,31 +1041,25 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         &mut 签名,
                     );
                     if !段版成 {
-                        push_log(&sh, crate::ui_text::日志_段版回退单片);
+                        码::记日志(码::段版回退单片, "");
                     }
                 }
             }
             if 段版成 {
-                push_log(
-                    &sh,
-                    crate::ui_text::日志_单遍耗时("段版合并链", t.elapsed().as_secs_f32()),
-                );
-                push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时("段版合并链", t.elapsed().as_secs_f32()));
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧差完成(diffs.len()));
                 let 实算 = 已分析.iter().filter(|b| **b).count();
                 if cfg.skip > 0 {
-                    push_log(
-                        &sh,
-                        crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
-                    );
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
                 }
                 if cfg.use_hud {
-                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_HUD完成(hud.len()));
                 }
             } else {
 
                 let mut 产物 = decode::合并产物::default();
                 decode::scan_合并(
-                    &sh,
+                    &共享状态,
                     &ffmpeg,
                     &video,
                     total,
@@ -1115,37 +1073,25 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                     &mut 产物,
                 );
                 if 池线程 >= 2 {
-                    push_log(
-                        &sh,
-                        crate::ui_text::日志_合并细分池(
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_合并细分池(
                             产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次,
                             池线程, 产物.池等秒, 产物.池尾秒,
-                        ),
-                    );
+                        ));
                 } else {
-                    push_log(
-                        &sh,
-                        crate::ui_text::日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次),
-                    );
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次));
                 }
                 diffs = 产物.diff;
                 已分析 = 产物.掩码;
                 hud = 产物.hud;
                 签名 = 产物.签名;
-                push_log(
-                    &sh,
-                    crate::ui_text::日志_单遍耗时("合并链", t.elapsed().as_secs_f32()),
-                );
-                push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时("合并链", t.elapsed().as_secs_f32()));
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧差完成(diffs.len()));
                 let 实算 = 已分析.iter().filter(|b| **b).count();
                 if cfg.skip > 0 {
-                    push_log(
-                        &sh,
-                        crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
-                    );
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
                 }
                 if cfg.use_hud {
-                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_HUD完成(hud.len()));
             }
             }
         } else if 并行 && !cfg.流水线 {
@@ -1153,7 +1099,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             //
             // 第 1 遍（帧差）走 CPU 软解、第 2 遍（HUD）走 GPU 硬解。
             // 两条线程用 `scope` 借本地变量，不需要 Arc/Mutex 打包来打包去。
-            if let Ok(mut g) = sh.lock() {
+            if let Ok(mut g) = 共享状态.lock() {
                 g.并行中 = true;
                 g.并行进度 = [0.0; 4];
                 g.stage = crate::ui_text::阶段_并行分析.into();
@@ -1162,7 +1108,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 let 帧差线程 = s.spawn(|| {
                     let t = Instant::now();
                     decode::scan_small(
-                        &sh,
+                        &共享状态,
                         &ffmpeg,
                         &video,
                         total,
@@ -1174,10 +1120,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         None,
                         None,
                     );
-                    push_log(
-                        &sh,
-                        crate::ui_text::日志_单遍耗时(crate::ui_text::阶段名_帧差, t.elapsed().as_secs_f32()),
-                    );
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(crate::ui_text::阶段名_帧差, t.elapsed().as_secs_f32()));
                 });
                 let hud线程 = if cfg.use_hud {
                     Some(s.spawn(|| {
@@ -1185,11 +1128,11 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         //    `scan_hud` 里"空掩码 = 逐帧全算"，多花的只是那点定点匹配；
                         //    换来的是两遍真正并行（否则只能串行等掩码）。
                         //    跳帧间隔 > 0 时这确实多算了 —— 日志里会说清楚。
-                        match hud::Detector::载(ncc档) {
+                        match hud::Detector::载入检测器(ncc档) {
                             Ok(det) => {
                                 let t = Instant::now();
                                 decode::scan_hud(
-                                    &sh,
+                                    &共享状态,
                                     &ffmpeg,
                                     &video,
                                     total.unwrap_or(0),
@@ -1199,17 +1142,14 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                                     &参数2,
                                     跳帧.继承未分析(),
                                 );
-                                push_log(
-                                    &sh,
-                                    crate::ui_text::日志_单遍耗时(
+                                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(
                                         crate::ui_text::阶段名_HUD,
                                         t.elapsed().as_secs_f32(),
-                                    ),
-                                );
-                                push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                                    ));
+                                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_HUD完成(hud.len()));
                             }
                             Err(e) => {
-                                push_log(&sh, crate::ui_text::日志_模板失败退回顾(e.to_string()));
+                                码::记日志(码::分析链降级, crate::ui_text::拼装日志_模板失败退回顾(e.to_string()));
                             }
                         }
                     }))
@@ -1221,33 +1161,27 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                     t.join().ok();
                 }
             });
-            if let Ok(mut g) = sh.lock() {
+            if let Ok(mut g) = 共享状态.lock() {
                 g.并行中 = false;
                 g.progress = 0.99;
             }
-            push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧差完成(diffs.len()));
             let 实算 = 已分析.iter().filter(|b| **b).count();
             if cfg.skip > 0 {
-                push_log(
-                    &sh,
-                    crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
-                );
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
                 // 并行时掩码派不上用场，等于白算了一部分 HUD —— 明说，别让用户以为跳帧在这档失效了
-                push_log(&sh, crate::ui_text::日志_混合档掩码失效);
+                码::记日志(码::混合档掩码失效, "");
             }
             // 硬解与软解万一差帧：**整份 HUD 作废**（退回"只看冻结"）。
             // 错位的 HUD 比没有 HUD 危险得多 —— 判据会张冠李戴。
             if cfg.use_hud && !hud.is_empty() && hud.len() != diffs.len() {
-                push_log(
-                    &sh,
-                    crate::ui_text::日志_HUD帧数不符(hud.len(), diffs.len()),
-                );
+                码::记日志(码::HUD帧数不符, crate::ui_text::拼装日志_HUD帧数不符(hud.len(), diffs.len()));
                 hud.clear();
             }
         } else if !cfg.流水线 {
             let t = Instant::now();
             decode::scan_small(
-                &sh,
+                &共享状态,
                 &ffmpeg,
                 &video,
                 total,
@@ -1259,17 +1193,11 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 None,
                 None,
             );
-            push_log(
-                &sh,
-                crate::ui_text::日志_单遍耗时(crate::ui_text::阶段名_帧差, t.elapsed().as_secs_f32()),
-            );
-            push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(crate::ui_text::阶段名_帧差, t.elapsed().as_secs_f32()));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧差完成(diffs.len()));
             let 实算 = 已分析.iter().filter(|b| **b).count();
             if cfg.skip > 0 {
-                push_log(
-                    &sh,
-                    crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实算),
-                );
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
             }
         }
 
@@ -1294,18 +1222,18 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             } else {
                 "两遍并行占着"
             };
-            push_log(&sh, crate::ui_text::日志_流水线未生效(因));
+            码::记日志(码::分析链降级, crate::ui_text::拼装日志_流水线未生效(因));
         }
         if 流水线 {
             let 总起 = Instant::now();
             let 闸门 = decode::帧号闸门::new();
             {
-                let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+                let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
                 g.并行中 = true;
                 g.并行进度 = [0.0; 4];
                 g.stage = crate::ui_text::阶段_并行分析.into();
             }
-            push_log(&sh, crate::ui_text::日志_流水线启动(cfg.工作池));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_流水线启动(cfg.工作池));
 
             // 两边各分一半解码线程（实测 16+16 与 12+12 等价）
             let 半 = (cfg.cpu线程 / 2).max(2);
@@ -1319,22 +1247,22 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 // 两个闭包都只捕获**引用**，外层的值之后还能继续用
                 let 帧差线程 = s.spawn(|| {
                     let t = Instant::now();
-                    let sh_ = &sh;
+                    let 共享状态借用 = &共享状态;
                     let 闸 = 闸门.clone();
                     decode::scan_small(
-                        sh_, &ffmpeg, &video, total,
+                        共享状态借用, &ffmpeg, &video, total,
                         &mut diffs, 跳帧, &mut 已分析, &参数1p, &帧差滤镜, Some(&闸),
                         Some(&共享掩码),
                     );
-                    push_log(sh_, crate::ui_text::日志_单遍耗时(
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(
                         crate::ui_text::阶段名_帧差, t.elapsed().as_secs_f32()));
                 });
                 s.spawn(|| {
                     let t = Instant::now();
-                    let sh_ = &sh;
+                    let 共享状态借用 = &共享状态;
                     let 闸 = 闸门.clone();
                     let n = decode::scan_hud_池(
-                        sh_, &ffmpeg, &video, 0, 池线程, &mut hud,
+                        共享状态借用, &ffmpeg, &video, 0, 池线程, &mut hud,
                         &[], &参数2p, 跳帧.继承未分析(), Some(&闸),
                         Some(&共享掩码),
                     );
@@ -1342,32 +1270,32 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         // ⚠️ 流水线**无法降级**：第 1 遍的掩码已经被消费掉了，
                         //    重跑一遍就得从头再来。所以这里直接把 HUD 清空，
                         //    退回"只看冻结"判据 —— 慢，但绝不拿错位的 HUD 往下走。
-                        push_log(sh_, crate::ui_text::日志_工作池退回);
+                        码::记日志(码::工作池退回, "");
                         hud.clear();
                     }
-                    push_log(sh_, crate::ui_text::日志_单遍耗时(
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(
                         crate::ui_text::阶段名_HUD, t.elapsed().as_secs_f32()));
                 });
                 帧差线程.join().ok();
             });
             // 收尾保险：万一第 1 遍 panic 了，确保第 2 遍不会死等
-            闸门.收尾();
-            if let Ok(mut g) = sh.lock() {
+            闸门.收尾统计();
+            if let Ok(mut g) = 共享状态.lock() {
                 g.并行中 = false;
             }
-            push_log(&sh, crate::ui_text::日志_单遍耗时(
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(
                 "两遍合计", 总起.elapsed().as_secs_f32()));
-            push_log(&sh, crate::ui_text::日志_帧差完成(diffs.len()));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧差完成(diffs.len()));
             let 实 = 已分析.iter().filter(|b| **b).count();
             if cfg.skip > 0 {
-                push_log(&sh, crate::ui_text::日志_跳帧统计(cfg.skip, diffs.len(), 实));
+                码::记日志(码::分析进度快照, crate::ui_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实));
             }
             // ⚠️ 帧数不符 → 整份 HUD 作废（错位的 HUD 比没有 HUD 危险得多）
             if !hud.is_empty() && hud.len() != diffs.len() {
-                push_log(&sh, crate::ui_text::日志_HUD帧数不符(hud.len(), diffs.len()));
+                码::记日志(码::HUD帧数不符, crate::ui_text::拼装日志_HUD帧数不符(hud.len(), diffs.len()));
                 hud.clear();
             }
-            push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_HUD完成(hud.len()));
         }
 
 
@@ -1392,24 +1320,24 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
             if cfg.工作池 >= 2 {
                 let t = Instant::now();
                 let n = decode::scan_hud_池(
-                    &sh, &ffmpeg, &video, frames, cfg.工作池, &mut hud,
+                    &共享状态, &ffmpeg, &video, frames, cfg.工作池, &mut hud,
                     &已分析, &参数2, 跳帧.继承未分析(), None, None,
                 );
                 if n > 0 {
-                    push_log(&sh, crate::ui_text::日志_工作池(cfg.工作池, 实算));
-                    push_log(&sh, crate::ui_text::日志_单遍耗时(
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_工作池(cfg.工作池, 实算));
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(
                         crate::ui_text::阶段名_HUD, t.elapsed().as_secs_f32()));
-                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_HUD完成(hud.len()));
                 } else {
-                    push_log(&sh, crate::ui_text::日志_工作池退回);
+                    码::记日志(码::工作池退回, "");
                 }
             }
             if cfg.工作池 < 2 || hud.is_empty() {
-              match hud::Detector::载(ncc档) {
+              match hud::Detector::载入检测器(ncc档) {
                 Ok(det) => {
                     let t = Instant::now();
                     decode::scan_hud(
-                        &sh,
+                        &共享状态,
                         &ffmpeg,
                         &video,
                         frames,
@@ -1419,17 +1347,14 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                         &参数2,
                         跳帧.继承未分析(),
                     );
-                    push_log(
-                        &sh,
-                        crate::ui_text::日志_单遍耗时(
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_单遍耗时(
                             crate::ui_text::阶段名_HUD,
                             t.elapsed().as_secs_f32(),
-                        ),
-                    );
-                    push_log(&sh, crate::ui_text::日志_HUD完成(hud.len()));
+                        ));
+                    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_HUD完成(hud.len()));
                 }
                 Err(e) => {
-                    push_log(&sh, crate::ui_text::日志_模板失败退回顾(e.to_string()));
+                    码::记日志(码::分析链降级, crate::ui_text::拼装日志_模板失败退回顾(e.to_string()));
                 }
               }
             }
@@ -1437,7 +1362,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
 
         // ── 判定 ──
         if !diffs.is_empty() && 签名.len() != diffs.len() * decode::签名字节 {
-            push_log(&sh, "微型签名不可用（该分析路径未采集）——类型判定降级为缓冲处理");
+            码::记日志(码::微型签名不可用, "");
         }
         let mut states = classify::classify(&diffs, &hud, &签名, &cfg);
         let segments = classify::build_segments(&mut states, &diffs, &hud, &签名, &cfg);
@@ -1452,7 +1377,7 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
                 .map(|(k, v)| format!("{k}×{v}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            push_log(&sh, format!("段类型统计：{汇}"));
+            码::记日志(码::分析进度快照, format!("段类型统计：{汇}"));
         }
         let scores: Vec<f32> = if hud.len() == frames {
             hud.iter().map(|h| h.btn_pause).collect()
@@ -1467,15 +1392,15 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         // ── 音频响度（时间轴音频轨；2026-10-17 用户报「音频序列没有响度」）──
         // 解码音频（单声道 8k s16）→ 逐帧 RMS → 0..1。全片 1 秒级；
         // 无音频/失败 → 空表（轨道只画底色）。用与分析同一个 ffmpeg（mui 有全套音频解码）。
-        if let Ok(mut g) = sh.lock() {
+        if let Ok(mut g) = 共享状态.lock() {
             g.stage = crate::ui_text::阶段_响度.into();
         }
         let 响度 = decode::音频响度(&ffmpeg, &video, fps, frames);
         if !响度.is_empty() {
-            push_log(&sh, crate::ui_text::日志_响度(响度.len()));
+            码::记日志(码::分析进度快照, crate::ui_text::拼装日志_响度(响度.len()));
         }
 
-        let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
         g.result = Some(Analysis {
             frames,
             fps,
@@ -1497,9 +1422,9 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         drop(g);
         let 指标 = crate::ui_text::指标行(frames, (elapsed_ms / 1000.0) as f32, fps, 地板);
         // ★ 通知点（分析完成）——同码同文案：日志 + Windows 系统通知
-        crate::notify::通知(
-            "Info-Data-012",
-            &[&frames.to_string(), &format!("{:.0}", elapsed_ms), &指标],
+        crate::notify::发送系统通知(
+            码::分析完成,
+            format!("{frames} 帧 / {:.0} ms · {指标}", elapsed_ms),
         );
 
         // ── 帧效率基准懒测量（2026-10-15）──
@@ -1509,11 +1434,10 @@ pub fn spawn_real(sh: Arc<Mutex<Shared>>, video: String, ffmpeg: String, fps: f3
         if 地板.is_none() {
             let ff = ffmpeg.clone();
             let vid = video.clone();
-            let sh2 = sh.clone();
             thread::spawn(move || {
                 if let Some((f, 新测)) = decode::确保解码地板(&ff, &vid, frames, fps) {
                     if 新测 {
-                        push_log(&sh2, crate::ui_text::日志_地板已测(f));
+                        码::记日志(码::分析进度快照, crate::ui_text::拼装日志_地板已测(f));
                     }
                 }
             });

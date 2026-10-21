@@ -42,29 +42,29 @@ static 缓存: OnceLock<硬件信息> = OnceLock::new();
 
 /// 本机硬件（首次调用时探测，之后走缓存）
 pub fn 硬件() -> &'static 硬件信息 {
-    缓存.get_or_init(探测)
+    缓存.get_or_init(探测硬件)
 }
 
 const CPU键: &str = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0";
 const 显示适配器类: &str =
     r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
 
-fn 探测() -> 硬件信息 {
-    let cpu = reg::取值(CPU键, "ProcessorNameString")
-        .map(|s| 清洗(&s))
+fn 探测硬件() -> 硬件信息 {
+    let cpu = reg::读取注册表值(CPU键, "ProcessorNameString")
+        .map(|s| 清洗名称(&s))
         .unwrap_or_default();
 
     let mut 候选: Vec<(u8, String)> = Vec::new();
-    for 子 in reg::子键(显示适配器类) {
+    for 子 in reg::读取子键(显示适配器类) {
         // 只有 0000/0001/… 这种才是适配器；类键下还有 Properties/Configuration 等
         if 子.is_empty() || !子.chars().all(|c| c.is_ascii_digit()) {
             continue;
         }
-        let Some(原名) = reg::取值(&format!("{显示适配器类}\\{子}"), "DriverDesc") else {
+        let Some(原名) = reg::读取注册表值(&format!("{显示适配器类}\\{子}"), "DriverDesc") else {
             continue;
         };
-        let 名 = 清洗(&原名);
-        if 名.is_empty() || 是虚拟(&名) {
+        let 名 = 清洗名称(&原名);
+        if 名.is_empty() || 判断是否虚拟(&名) {
             continue;
         }
         if 候选.iter().any(|(_, n)| *n == 名) {
@@ -82,7 +82,7 @@ fn 探测() -> 硬件信息 {
 }
 
 /// 把厂商话术洗掉：`Intel(R) Core(TM) i9-14900HX` → `Intel Core i9-14900HX`
-fn 清洗(s: &str) -> String {
+fn 清洗名称(s: &str) -> String {
     let mut t = s
         .replace("(R)", "")
         .replace("(TM)", "")
@@ -97,7 +97,7 @@ fn 清洗(s: &str) -> String {
 }
 
 /// 虚拟/镜像适配器 —— 这些不是真显卡，摆在选项里只会让用户犯嘀咕
-fn 是虚拟(名: &str) -> bool {
+fn 判断是否虚拟(名: &str) -> bool {
     const 关键词: [&str; 7] = [
         "Virtual",
         "Basic Display",
@@ -201,7 +201,7 @@ pub const 解码硬件表: [解码硬件; 2] = [解码硬件::CPU, 解码硬件:
 pub const 计算硬件表: [计算硬件; 2] = [计算硬件::CPU, 计算硬件::CUDA];
 
 impl 解码硬件 {
-    pub fn 短名(self) -> &'static str {
+    pub fn 取短名(self) -> &'static str {
         match self {
             Self::CPU => "CPU",
             Self::CUDA => "CUDA",
@@ -209,15 +209,15 @@ impl 解码硬件 {
     }
 
     /// 下拉里显示的名字：`CPU · i9-14900HX`（读不到型号就只留档位名）
-    pub fn 显示名(self) -> String {
+    pub fn 取显示名(self) -> String {
         match self {
-            Self::CPU => 拼("CPU", 紧凑cpu()),
-            Self::CUDA => 拼("CUDA", 紧凑gpu()),
+            Self::CPU => 拼装参数("CPU", 紧凑cpu()),
+            Self::CUDA => 拼装参数("CUDA", 紧凑gpu()),
         }
     }
 
     /// 浮层说明
-    pub fn 说明(self) -> String {
+    pub fn 取说明(self) -> String {
         match self {
             Self::CPU => "\
 用 CPU 软件解码
@@ -241,21 +241,21 @@ impl 解码硬件 {
 }
 
 impl 计算硬件 {
-    pub fn 短名(self) -> &'static str {
+    pub fn 取短名(self) -> &'static str {
         match self {
             Self::CPU => "CPU",
             Self::CUDA => "CUDA",
         }
     }
 
-    pub fn 显示名(self) -> String {
+    pub fn 取显示名(self) -> String {
         match self {
-            Self::CPU => 拼("CPU", 紧凑cpu()),
-            Self::CUDA => 拼("CUDA", 紧凑gpu()),
+            Self::CPU => 拼装参数("CPU", 紧凑cpu()),
+            Self::CUDA => 拼装参数("CUDA", 紧凑gpu()),
         }
     }
 
-    pub fn 说明(self) -> String {
+    pub fn 取说明(self) -> String {
         match self {
             Self::CPU => "\
 用 CPU 做缩放（`scale=400:225:flags=area+accurate_rnd`）
@@ -276,7 +276,7 @@ impl 计算硬件 {
     }
 }
 
-fn 拼(档: &str, 型: String) -> String {
+fn 拼装参数(档: &str, 型: String) -> String {
     if 型.is_empty() {
         档.to_owned()
     } else {
@@ -422,7 +422,7 @@ pub const 帧差滤镜_仅解码CUDA: &str =
 ///
 /// `-hwaccels` / `-filters` 查能力，再拿**当前这条视频实测一帧**。
 /// 任何一关不过就回退 CPU 并写明原因 —— **绝不静默换档**。
-pub fn 解析(解码: 解码硬件, 计算: 计算硬件, ffmpeg: &str, video: &str) -> 解码方案 {
+pub fn 解析方案(解码: 解码硬件, 计算: 计算硬件, ffmpeg: &str, video: &str) -> 解码方案 {
     let mut 备注: Vec<String> = Vec::new();
     let mut 实解 = 解码;
     let mut 实算 = 计算;
@@ -629,7 +629,7 @@ mod reg {
     }
 
     /// 打开 `HKLM\<路径>` 的子键；拿到就交给 `f`，**无论成功与否都会关掉句柄**。
-    fn 用子键<T>(路径: &str, f: impl FnOnce(HKEY) -> T) -> Option<T> {
+    fn 使用子键<T>(路径: &str, f: impl FnOnce(HKEY) -> T) -> Option<T> {
         let 键 = 宽(路径);
         let mut h: HKEY = std::ptr::null_mut();
         // SAFETY: 传进去的都是合法指针；句柄在下面统一关闭。
@@ -651,8 +651,8 @@ mod reg {
     }
 
     /// 读一个字符串值（REG_SZ / REG_EXPAND_SZ 都按 UTF-16 处理）
-    pub fn 取值(路径: &str, 名: &str) -> Option<String> {
-        用子键(路径, |h| {
+    pub fn 读取注册表值(路径: &str, 名: &str) -> Option<String> {
+        使用子键(路径, |h| {
             let 值名 = 宽(名);
             let mut 类: u32 = 0;
             let mut 长: u32 = 0;
@@ -700,8 +700,8 @@ mod reg {
     }
 
     /// 列出一级子键名
-    pub fn 子键(路径: &str) -> Vec<String> {
-        用子键(路径, |h| {
+    pub fn 读取子键(路径: &str) -> Vec<String> {
+        使用子键(路径, |h| {
             let mut 出 = Vec::new();
             let mut buf = vec![0u16; 256];
             let mut i: u32 = 0;
@@ -733,16 +733,16 @@ mod reg {
 
 #[cfg(not(windows))]
 mod reg {
-    pub fn 取值(_路径: &str, _名: &str) -> Option<String> {
+    pub fn 读取注册表值(_路径: &str, _名: &str) -> Option<String> {
         None
     }
-    pub fn 子键(_路径: &str) -> Vec<String> {
+    pub fn 读取子键(_路径: &str) -> Vec<String> {
         Vec::new()
     }
 }
 
 /// 无头自检入口：`zanting-miao --hw` 打印探到的硬件（**不加载图形界面**）
-pub fn 打印() {
+pub fn 打印方案() {
     let h = 硬件();
     println!("CPU = {}", if h.cpu.is_empty() { "（读不到）" } else { &h.cpu });
     if h.gpu.is_empty() {
@@ -754,19 +754,19 @@ pub fn 打印() {
     }
     println!("—— 冻结分析·解码硬件 ——");
     for 档 in 解码硬件表 {
-        println!("  {} → {}", 档.短名(), 档.显示名());
+        println!("  {} → {}", 档.取短名(), 档.取显示名());
     }
     println!("—— 冻结分析·计算硬件 ——");
     for 档 in 计算硬件表 {
-        println!("  {} → {}", 档.短名(), 档.显示名());
+        println!("  {} → {}", 档.取短名(), 档.取显示名());
     }
     println!("—— NCC 计算硬件 ——");
     for 档 in crate::engine::hud::计算硬件::表 {
         println!(
             "  {} → {}（就绪：{}）",
-            档.短名(),
-            档.显示名(),
-            if 档.就绪() { "是" } else { "否" }
+            档.取短名(),
+            档.取显示名(),
+            if 档.判断是否就绪() { "是" } else { "否" }
         );
     }
 }
@@ -777,21 +777,21 @@ mod tests {
 
     #[test]
     fn 清洗_去掉厂商话术与频率尾巴() {
-        assert_eq!(清洗("Intel(R) Core(TM) i9-14900HX"), "Intel Core i9-14900HX");
+        assert_eq!(清洗名称("Intel(R) Core(TM) i9-14900HX"), "Intel Core i9-14900HX");
         assert_eq!(
-            清洗("Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz"),
+            清洗名称("Intel(R) Core(TM) i7-9750H CPU @ 2.60GHz"),
             "Intel Core i7-9750H"
         );
-        assert_eq!(清洗("  NVIDIA   GeForce  RTX 4060 "), "NVIDIA GeForce RTX 4060");
+        assert_eq!(清洗名称("  NVIDIA   GeForce  RTX 4060 "), "NVIDIA GeForce RTX 4060");
     }
 
     #[test]
     fn 虚拟适配器要被滤掉() {
         // 本机真实存在这三口（实测），第三口必须滤掉
-        assert!(!是虚拟("Intel(R) UHD Graphics"));
-        assert!(!是虚拟("NVIDIA GeForce RTX 4060 Laptop GPU"));
-        assert!(是虚拟("GameViewer Virtual Display Adapter"));
-        assert!(是虚拟("Microsoft Basic Render Driver"));
+        assert!(!判断是否虚拟("Intel(R) UHD Graphics"));
+        assert!(!判断是否虚拟("NVIDIA GeForce RTX 4060 Laptop GPU"));
+        assert!(判断是否虚拟("GameViewer Virtual Display Adapter"));
+        assert!(判断是否虚拟("Microsoft Basic Render Driver"));
     }
 
     #[test]
@@ -803,13 +803,13 @@ mod tests {
     ///
     /// 统一传「不存在的 ffmpeg」—— CUDA 那两档一查能力就失败，
     /// 正好用来验证**回退链路**是否完整。
-    fn 方案(解: 解码硬件, 算: 计算硬件) -> 解码方案 {
-        解析(解, 算, "不存在的ffmpeg.exe", "不存在的视频.mp4")
+    fn 选择方案(解: 解码硬件, 算: 计算硬件) -> 解码方案 {
+        解析方案(解, 算, "不存在的ffmpeg.exe", "不存在的视频.mp4")
     }
 
     #[test]
     fn 纯_cpu_不给硬解参数也不辩解() {
-        let s = 方案(解码硬件::CPU, 计算硬件::CPU);
+        let s = 选择方案(解码硬件::CPU, 计算硬件::CPU);
         assert!(s.参数.is_empty(), "纯 CPU 不该有输入参数");
         assert_eq!(s.滤镜, crate::engine::decode::VF_SMALL, "该用默认 CPU 滤镜");
         assert_eq!(s.实际解码, 解码硬件::CPU);
@@ -820,7 +820,7 @@ mod tests {
     /// ffmpeg 不存在 ⇒ CUDA 档要**优雅回退**，而不是给出半截参数。
     #[test]
     fn cuda_在能力不足时回退_cpu() {
-        let s = 方案(解码硬件::CUDA, 计算硬件::CPU);
+        let s = 选择方案(解码硬件::CUDA, 计算硬件::CPU);
         assert!(s.参数.is_empty(), "回退后不该留硬解参数");
         assert_eq!(s.实际解码, 解码硬件::CPU);
         assert!(s.备注.is_some(), "回退原因必须留痕，不能静默换档");
@@ -830,7 +830,7 @@ mod tests {
     /// —— 因为 `scale_cuda` 接不上内存里的帧（这就是拆成两个下拉后新加的规则）。
     #[test]
     fn 计算选_cuda_必然把解码也带上() {
-        let s = 方案(解码硬件::CPU, 计算硬件::CUDA);
+        let s = 选择方案(解码硬件::CPU, 计算硬件::CUDA);
         // 本用例的 ffmpeg 不存在 ⇒ 两道核查都过不了 ⇒ 最终两条都落回 CPU。
         assert_eq!(s.实际解码, 解码硬件::CPU);
         assert_eq!(s.实际计算, 计算硬件::CPU);
@@ -849,7 +849,7 @@ mod tests {
     fn 硬解参数与实际解码档永远一致() {
         for 解 in 解码硬件表 {
             for 算 in 计算硬件表 {
-                let s = 方案(解, 算);
+                let s = 选择方案(解, 算);
                 let 给了硬解 = s.参数.iter().any(|p| p.contains("hwaccel"));
                 assert_eq!(
                     给了硬解,

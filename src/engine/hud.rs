@@ -144,9 +144,9 @@ impl Detector {
     ///
     /// 选了未就绪的档（如当前的 CUDA）会**自动退回 CPU** 并照常返回 ——
     /// 调用方也可以先用 [`计算硬件::就绪`] 检查再决定要不要写日志。
-    pub fn 载(硬件: 计算硬件) -> Result<Self, String> {
+    pub fn 载入检测器(硬件: 计算硬件) -> Result<Self, String> {
         let mut d = Self::load()?;
-        d.硬件 = if 硬件.就绪() { 硬件 } else { 计算硬件::Cpu };
+        d.硬件 = if 硬件.判断是否就绪() { 硬件 } else { 计算硬件::Cpu };
         Ok(d)
     }
 
@@ -221,7 +221,7 @@ fn best_ncc(img: &[f32], iw: usize, ih: usize, p: &Probe, 硬件: 计算硬件) 
     let mut best = -1.0f32;
     for dy in -p.r..=p.r {
         for dx in -p.r..=p.r {
-            let v = 硬件.计算(img, iw, ih, &p.tpl, p.ax as i32 + dx, p.ay as i32 + dy);
+            let v = 硬件.计算匹配(img, iw, ih, &p.tpl, p.ax as i32 + dx, p.ay as i32 + dy);
             if v > best {
                 best = v;
             }
@@ -254,7 +254,7 @@ impl 累加 {
 
     /// 由三个 Σ 算出归一化互相关。
     #[inline(always)]
-    fn 收尾(self, 像素数: f32, t: &Tpl) -> f32 {
+    fn 收尾统计(self, 像素数: f32, t: &Tpl) -> f32 {
         // NCC = [ΣIT − ΣI·T̄] / [ sqrt(ΣI² − ΣI·Ī) · ‖T−T̄‖ ]
         //       分子 = cross − s1·T̄  ← 注意不是 Σ(v−T̄)·T（那会变成 cross − n·T̄²，是错的）
         let 分子 = self.互积 - self.和 * t.mean;
@@ -292,7 +292,7 @@ fn ncc_标量(img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32
             a.累加一个(img[row + xx], t.d[trow + xx]);
         }
     }
-    a.收尾((t.w * t.h) as f32, t)
+    a.收尾统计((t.w * t.h) as f32, t)
 }
 
 /// 单点归一化互相关 —— **SIMD 版**（AVX2，一次算 8 个 f32）。
@@ -361,7 +361,7 @@ fn ncc_simd(img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32 {
         平方和: v平方和.reduce_add() + 尾.平方和,
         互积: v互积.reduce_add() + 尾.互积,
     }
-    .收尾((w * t.h) as f32, t)
+    .收尾统计((w * t.h) as f32, t)
 }
 
 /// 运行时按 CPU 特性选实现 —— 全工程**唯一**一处做 SIMD 分派。
@@ -413,7 +413,7 @@ pub enum 计算硬件 {
     Cpu,
     /// NVIDIA GPU（CUDA compute）。
     ///
-    /// ⚠️ **尚未实现**（`就绪()` 恒返回 false）。原因见 [`就绪`]。
+    /// ⚠️ **尚未实现**（`判断是否就绪()` 恒返回 false）。原因见 [`就绪`]。
     Cuda,
 }
 
@@ -426,7 +426,7 @@ impl Default for 计算硬件 {
 impl 计算硬件 {
     pub const 表: [计算硬件; 2] = [计算硬件::Cpu, 计算硬件::Cuda];
 
-    pub fn 短名(self) -> &'static str {
+    pub fn 取短名(self) -> &'static str {
         match self {
             Self::Cpu => "CPU",
             Self::Cuda => "CUDA",
@@ -437,7 +437,7 @@ impl 计算硬件 {
     ///
     /// `CPU · i9-14900HX` / 读不到型号就只留 `CPU`（绝不因为探不到就让选项变灰）。
     /// 型号来自 `hw::紧凑cpu()`（注册表直读，进程内缓存一次）。
-    pub fn 显示名(self) -> String {
+    pub fn 取显示名(self) -> String {
         match self {
             Self::Cpu => {
                 let 型 = crate::engine::hw::紧凑cpu();
@@ -470,8 +470,8 @@ impl 计算硬件 {
     ///
     /// 所以**接口预留、默认关**。要真正启用需要三件事同时成立：
     /// 一个能用的 CUDA 解码管线 + 框架（wgpu/cuda 后端）+ 把 NCC 写成 kernel。
-    /// 那时只要把 `就绪()` 打开、`计算()` 加一个分支即可，UI/日志都不用动。
-    pub fn 就绪(self) -> bool {
+    /// 那时只要把 `判断是否就绪()` 打开、`计算匹配()` 加一个分支即可，UI/日志都不用动。
+    pub fn 判断是否就绪(self) -> bool {
         match self {
             Self::Cpu => true,
             Self::Cuda => false,
@@ -480,11 +480,11 @@ impl 计算硬件 {
 
     /// 真正执行 NCC 计算。
     ///
-    /// GPU 档若被选中但 `就绪()` 为 false，调用方会先退回 `Cpu`
+    /// GPU 档若被选中但 `判断是否就绪()` 为 false，调用方会先退回 `Cpu`
     /// （见 `engine/mod.rs` 的解析处），**这里永不返回错误**。
-    pub fn 计算(self, img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32 {
+    pub fn 计算匹配(self, img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32 {
         match self {
-            Self::Cuda if self.就绪() => {
+            Self::Cuda if self.判断是否就绪() => {
                 // 将来在这里调 CUDA kernel；现在走不到
                 ncc_标量(img, iw, ih, t, x, y)
             }
@@ -494,7 +494,7 @@ impl 计算硬件 {
     }
 
     /// 浮层说明
-    pub fn 说明(self) -> String {
+    pub fn 取说明(self) -> String {
         match self {
             Self::Cpu => {
                 let simd = if cfg!(target_arch = "x86_64") && simd可用() {
@@ -732,28 +732,28 @@ mod simd_tests {
     /// 计算硬件选择面：GPU 档接口在、但明确未就绪（且会退回 CPU）
     #[test]
     fn 计算硬件接口完整() {
-        assert!(计算硬件::Cpu.就绪(), "CPU 恒可用");
-        assert!(!计算硬件::Cuda.就绪(), "CUDA 预留但未启用（实测三条路都堵死）");
+        assert!(计算硬件::Cpu.判断是否就绪(), "CPU 恒可用");
+        assert!(!计算硬件::Cuda.判断是否就绪(), "CUDA 预留但未启用（实测三条路都堵死）");
         assert_eq!(计算硬件::表.len(), 2);
         // 选 CUDA 时 Detector 自动退回 CPU，算出的结果与纯 CPU 一致
         let (img, iw, ih, t) = 测试数据(29, 46);
         let 期望 = ncc(&img, iw, ih, &t, 49, 40);
-        assert_eq!(计算硬件::Cuda.计算(&img, iw, ih, &t, 49, 40), 期望);
-        assert_eq!(计算硬件::Cpu.计算(&img, iw, ih, &t, 49, 40), 期望);
+        assert_eq!(计算硬件::Cuda.计算匹配(&img, iw, ih, &t, 49, 40), 期望);
+        assert_eq!(计算硬件::Cpu.计算匹配(&img, iw, ih, &t, 49, 40), 期望);
     }
 
     /// 「NCC 计算硬件」的 CPU 档必须**带本机型号**（用户 2026-10-11 报缺）
     #[test]
     fn 计算硬件显示名带本机型号() {
         for 档 in 计算硬件::表 {
-            let 名 = 档.显示名();
+            let 名 = 档.取显示名();
             assert!(!名.is_empty(), "{档:?} 的显示名不能为空");
             assert!(
-                名.starts_with(档.短名()),
+                名.starts_with(档.取短名()),
                 "显示名必须以档位名开头（UI 靠它对齐）：{名}"
             );
         }
-        let cpu = 计算硬件::Cpu.显示名();
+        let cpu = 计算硬件::Cpu.取显示名();
         let 紧凑 = crate::engine::hw::紧凑cpu();
         if !紧凑.is_empty() {
             assert!(
@@ -764,13 +764,13 @@ mod simd_tests {
             assert_eq!(cpu, "CPU", "探不到型号时就只留档位名，不能留空");
         }
         // CUDA 档必须把"我没做"写在脸上，不能让用户以为是可用选项
-        assert!(计算硬件::Cuda.显示名().contains("我没做"));
+        assert!(计算硬件::Cuda.取显示名().contains("我没做"));
     }
 
     /// 浮层里也要能看到型号（全宽，不会被 132px 按钮截断）
     #[test]
     fn 计算硬件浮层含型号() {
-        assert!(计算硬件::Cpu.说明().contains("本机 CPU"));
+        assert!(计算硬件::Cpu.取说明().contains("本机 CPU"));
     }
 
     /// 本机是否支持 AVX2（只为让上面的分支可预测，值本身不作断言）

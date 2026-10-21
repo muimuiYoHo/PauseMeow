@@ -19,6 +19,7 @@ mod device; // 设备信息采集（10-20）：注册表 + Win32，不起进程 
 mod app;
 mod engine;
 mod log; // 日志系统（10-18）：统一出口 + 信息码 + 落盘
+mod log_codes; // 日志信息码表（唯一维护点）
 mod notify;
 mod palette; // 独立颜色管理（10-20）：依赖/颜色.ini + 热更新 // 系统通知（10-18）：同套信息码，只给"值得打断"的事件
 mod save; // 存档系统（10-19）：.MuiSave + 索引
@@ -27,6 +28,8 @@ mod theme;
 mod timeline;
 mod ui_text;
 
+use crate::log_codes as 码;
+
 use eframe::egui;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
@@ -34,7 +37,7 @@ use std::sync::{Arc, Mutex};
 static 启动时刻: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
 
 /// 距进程启动过了多少秒（没记上就返回 0）
-fn 启动以来() -> f64 {
+fn 计算启动以来秒数() -> f64 {
     启动时刻
         .get()
         .map(|t| t.elapsed().as_secs_f64())
@@ -65,6 +68,8 @@ fn 规范化路径(a: &str) -> String {
 }
 
 fn main() -> eframe::Result<()> {
+    // 日志目录注入（唯一入口；必须早于任何一条日志，panic 钩子也算）
+    log::初始化日志目录(engine::ffmpeg_setup::依赖目录().join("日志"));
     安装崩溃钩子();
     let _ = 启动时刻.set(std::time::Instant::now());
     let args: Vec<String> = 命令行参数();
@@ -76,8 +81,8 @@ fn main() -> eframe::Result<()> {
             .nth(1)
             .cloned()
             .unwrap_or_else(|| "test@example.com".to_string());
-        println!("上报地址：{}", collect::上报地址());
-        match collect::上报(&邮) {
+        println!("读取上报地址：{}", collect::读取上报地址());
+        match collect::上报采集信息(&邮) {
             Ok(s) => println!("✓ {s}"),
             Err(e) => println!("✗ {e}"),
         }
@@ -86,9 +91,9 @@ fn main() -> eframe::Result<()> {
 
     // `--notify-test`：系统通知自检（真弹一条，走完整的"共用信息码"链路）
     if args.iter().any(|a| a == "--notify-test") {
-        notify::通知(
-            "Info-Data-012",
-            &["600", "1028", "1.0s · 19.5× 实时（自检）"],
+        notify::发送系统通知(
+            码::分析完成,
+            "600 帧 / 1028 ms · 1.0s · 19.5× 实时（自检）",
         );
         return Ok(());
     }
@@ -101,10 +106,10 @@ fn main() -> eframe::Result<()> {
                 return run_matrix(p);
             }
             let r = run_bench(p);
-            crate::日志!("[Info-Core-002] 启动→run_bench返回: {:.3}s", 启动以来());
+            码::记日志(码::启动计时, format!("启动→run_bench返回: {:.3}s", 计算启动以来秒数()));
             return r;
         }
-        crate::日志!("[Info-Core-003] 用法: --bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
+        码::记日志(码::用法提示, "--bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N]");
         std::process::exit(2);
     }
 
@@ -115,7 +120,7 @@ fn main() -> eframe::Result<()> {
         if let Some(p) = p {
             return run_grab(p, f);
         }
-        crate::日志!("[Info-Core-003] 用法: --grab <视频路径> <帧号>");
+        码::记日志(码::用法提示, "--grab <视频路径> <帧号>");
         std::process::exit(2);
     }
 
@@ -133,14 +138,14 @@ fn main() -> eframe::Result<()> {
         if let Some(p) = p {
             return run_hudbench(p);
         }
-        crate::日志!("[Info-Core-003] 用法: --hudbench <视频路径> [--帧数 N]");
+        码::记日志(码::用法提示, "--hudbench <视频路径> [--帧数 N]");
         std::process::exit(2);
     }
 
     // 无头打印本机硬件（CPU/GPU 型号）—— 验证注册表读取这条链路。
     // 不起图形界面，所以可以在没有显示器/远程桌面里跑。
     if args.iter().any(|a| a == "--hw") {
-        engine::hw::打印();
+        engine::hw::打印方案();
         return Ok(());
     }
 
@@ -162,7 +167,7 @@ fn main() -> eframe::Result<()> {
     //    「不是忘了实现」，而是产品决策上砍掉了。
     if let Some(i) = args.iter().position(|a| a == "--export") {
         let Some(p) = args.get(i + 1) else {
-            crate::日志!("[Info-Core-003] 用法: --export <视频> [选项]");
+            码::记日志(码::用法提示, "--export <视频> [选项]");
             std::process::exit(2);
         };
         let 后 = &args[i + 2..];
@@ -284,7 +289,7 @@ fn main() -> eframe::Result<()> {
             // 通知户口 + 应用图标 PNG 落到「依赖/图标/」——**应用初始化就做**
             // （用户定 2026-10-19：别等第一次通知才释放；通知图标已确认必须走
             //   图片文件路径，指 exe 是不认的）
-            crate::notify::确保注册();
+            crate::notify::确保通知已注册();
             // 字体：系统字体优先，内嵌子集兜底（见 theme.rs）
             theme::安装字体(&cc.egui_ctx);
             // 默认深色（Premiere Pro 配色）；`ZT_THEME=light` 起浅色
@@ -363,7 +368,7 @@ fn 安装崩溃钩子() {
         }
         msg += "--- backtrace ---\n";
         msg += &std::backtrace::Backtrace::force_capture().to_string();
-        crate::日志!("{msg}");
+        码::记日志(码::程序崩溃, format!("{msg}"));
 
         let 路径 = std::env::temp_dir().join("zanting-miao-panic.log");
         let 落盘 = std::fs::write(&路径, &msg);
@@ -420,7 +425,7 @@ struct 跑次 {
 }
 
 /// 造一个矩阵配置（界面里判据/k 已定稿隐藏，这里靠 CLI 复现做 A/B）。
-fn 配置(名: &str, skip: usize, 判据: engine::跳帧判据, k: usize) -> (String, engine::Cfg) {
+fn 构建配置(名: &str, skip: usize, 判据: engine::跳帧判据, k: usize) -> (String, engine::Cfg) {
     let mut c = engine::Cfg::default();
     c.skip = skip;
     c.跳帧判据 = 判据;
@@ -429,33 +434,33 @@ fn 配置(名: &str, skip: usize, 判据: engine::跳帧判据, k: usize) -> (St
 }
 
 /// 跑一次完整分析（阻塞到出结果），把结论压成一行；顺便把 `Analysis` 交回给出题人。
-fn 跑一次(
+fn 跑一次分析(
     path: &str,
     ff: &str,
     cfg: engine::Cfg,
     名: &str,
     基准: Option<&engine::Analysis>,
 ) -> (跑次, Option<engine::Analysis>) {
-    let sh = Arc::new(Mutex::new(engine::Shared::default()));
-    engine::安装日志显示端(&sh);
+    let 共享状态 = Arc::new(Mutex::new(engine::Shared::default()));
+    engine::安装日志显示端(&共享状态);
     let t0 = std::time::Instant::now();
-    engine::spawn_real(sh.clone(), path.to_string(), ff.to_string(), 30.0, cfg);
+    engine::spawn_real(共享状态.clone(), path.to_string(), ff.to_string(), 30.0, cfg);
     loop {
         std::thread::sleep(std::time::Duration::from_millis(300));
         let (running, done) = {
-            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             (g.running, g.result.is_some())
         };
         if !running && done {
             break;
         }
         if t0.elapsed().as_secs() > 3600 {
-            crate::日志!("[Warn-Core-001] 超时: {名}");
+            码::记日志(码::关闭窗口超时, format!("超时: {名}"));
             break;
         }
     }
     let 毫秒 = t0.elapsed().as_secs_f64() * 1000.0;
-    let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+    let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = g.result.clone() else {
         return (
             跑次 { 名: 名.into(), 毫秒, 实算: 0, 段: 0, 删: 0, 漏删: 0, 误删: 0 },
@@ -507,7 +512,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志("Error-Core-001", &[], true);
+            码::记日志(码::未找到ffmpeg, "");
             std::process::exit(1);
         }
     };
@@ -529,7 +534,7 @@ fn run_hudbench(path: &str) -> eframe::Result<()> {
     let 帧 = engine::decode::取hud帧(&ff, path, n, &[]);
     let 解码秒 = t0.elapsed().as_secs_f64();
     if 帧.is_empty() {
-        crate::log::记日志("Error-Core-002", &[], true);
+        码::记日志(码::未取到帧, "");
         return Ok(());
     }
     let 实帧 = 帧.len();
@@ -599,7 +604,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志("Error-Core-001", &[], true);
+            码::记日志(码::未找到ffmpeg, "");
             std::process::exit(1);
         }
     };
@@ -610,16 +615,16 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     println!();
 
     let 表 = vec![
-        配置("基准 · 逐帧全算", 0, 状态窗口, 1),
-        配置("定长 n=1（旧）", 1, 定长, 1),
-        配置("定长 n=2（旧）", 2, 定长, 1),
-        配置("定长 n=3（旧）", 3, 定长, 1),
-        配置("帧状态 n=1 k=1", 1, 状态窗口, 1),
-        配置("帧状态 n=2 k=1", 2, 状态窗口, 1),
-        配置("帧状态 n=3 k=1", 3, 状态窗口, 1),
-        配置("帧状态 n=2 k=2", 2, 状态窗口, 2),
-        配置("帧状态 n=3 k=2", 3, 状态窗口, 2),
-        配置("帧状态 n=3 k=3", 3, 状态窗口, 3),
+        构建配置("基准 · 逐帧全算", 0, 状态窗口, 1),
+        构建配置("定长 n=1（旧）", 1, 定长, 1),
+        构建配置("定长 n=2（旧）", 2, 定长, 1),
+        构建配置("定长 n=3（旧）", 3, 定长, 1),
+        构建配置("帧状态 n=1 k=1", 1, 状态窗口, 1),
+        构建配置("帧状态 n=2 k=1", 2, 状态窗口, 1),
+        构建配置("帧状态 n=3 k=1", 3, 状态窗口, 1),
+        构建配置("帧状态 n=2 k=2", 2, 状态窗口, 2),
+        构建配置("帧状态 n=3 k=2", 3, 状态窗口, 2),
+        构建配置("帧状态 n=3 k=3", 3, 状态窗口, 3),
     ];
 
     // 可选过滤：`--cfg 基准,帧状态` 只跑名字里含这些关键词的配置（做局部复测用）。
@@ -646,7 +651,7 @@ fn run_matrix(path: &str) -> eframe::Result<()> {
     for (名, cfg) in 表 {
         print!("  跑 {名} … ");
         let _ = std::io::Write::flush(&mut std::io::stdout());
-        let (r, a) = 跑一次(path, &ff, cfg, &名, 参照.as_ref());
+        let (r, a) = 跑一次分析(path, &ff, cfg, &名, 参照.as_ref());
         if 参照.is_none() {
             参照 = a;
         }
@@ -792,19 +797,19 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志("Error-Core-001", &[], true);
+            码::记日志(码::未找到ffmpeg, "");
             std::process::exit(1);
         }
     };
-    crate::日志!("[Info-Core-002] 启动→ffmpeg定位: {:.3}s", 启动以来());
+    码::记日志(码::启动计时, format!("启动→ffmpeg定位: {:.3}s", 计算启动以来秒数()));
     println!("ffmpeg  = {}", ff);
     println!("video   = {}", path);
 
     let mut cfg = engine::Cfg::default();
     // 通用分析参数（--skip/--slug 等——见 `应用分析参数`）
     应用分析参数(&mut cfg);
-    let sh = Arc::new(Mutex::new(engine::Shared::default()));
-    engine::安装日志显示端(&sh);
+    let 共享状态 = Arc::new(Mutex::new(engine::Shared::default()));
+    engine::安装日志显示端(&共享状态);
     match engine::hud::Detector::load() {
         Ok(d) => println!("模板    = {}", d.describe_templates()),
         Err(e) => println!("模板加载失败: {e}"),
@@ -818,8 +823,8 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         cfg.跳帧判据,
         cfg.跳帧子步长,
         cfg.cpu线程,
-        cfg.冻结解码.短名(),
-        cfg.冻结计算.短名(),
+        cfg.冻结解码.取短名(),
+        cfg.冻结计算.取短名(),
         if cfg.工作池 >= 2 {
             cfg.工作池.to_string()
         } else if cfg.工作池 == 1 {
@@ -832,11 +837,11 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         }
     );
     {
-        let 实 = engine::hw::解析(cfg.冻结解码, cfg.冻结计算, &ff, path);
+        let 实 = engine::hw::解析方案(cfg.冻结解码, cfg.冻结计算, &ff, path);
         println!(
             "  硬件实际落点 = 解码 {} · 计算 {}{}",
-            实.实际解码.短名(),
-            实.实际计算.短名(),
+            实.实际解码.取短名(),
+            实.实际计算.取短名(),
             match &实.备注 {
                 Some(r) => format!(" —— {r}"),
                 None => String::new(),
@@ -845,13 +850,13 @@ fn run_bench(path: &str) -> eframe::Result<()> {
     }
 
     let t0 = Instant::now();
-    engine::spawn_real(sh.clone(), path.to_string(), ff, 30.0, cfg.clone());
-    crate::日志!("[Info-Core-002] 启动→引擎线程派出: {:.3}s", 启动以来());
+    engine::spawn_real(共享状态.clone(), path.to_string(), ff, 30.0, cfg.clone());
+    码::记日志(码::启动计时, format!("启动→引擎线程派出: {:.3}s", 计算启动以来秒数()));
 
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let (running, stage, done) = {
-            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             (g.running, g.stage.clone(), g.result.is_some())
         };
         println!("  {}", stage);
@@ -859,20 +864,20 @@ fn run_bench(path: &str) -> eframe::Result<()> {
             break;
         }
         if t0.elapsed().as_secs() > 1800 {
-            crate::日志!("[Warn-Core-001] 超时");
+            码::记日志(码::关闭窗口超时, "超时");
             break;
         }
     }
-    crate::日志!("[Info-Core-002] 启动→轮询发现完成: {:.3}s", 启动以来());
+    码::记日志(码::启动计时, format!("启动→轮询发现完成: {:.3}s", 计算启动以来秒数()));
 
-    let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+    let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return Ok(()) };
     let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &r.签名, &cfg);
 
     // 两遍各自的耗时 —— 优化性能时先看是哪一遍在吃时间（别再靠猜）
     // 「细分」= 合并链的次瓶颈拆分（帧差/拆帧/NCC）；「退回」= 静默降级留痕。
     let 耗时行: Vec<&String> = g
-        .log
+        .日志行
         .iter()
         .filter(|l| {
             l.contains("用时") || l.contains("工作池") || l.contains("分析硬件")
@@ -942,7 +947,10 @@ fn run_bench(path: &str) -> eframe::Result<()> {
         let _ = f.flush();
         println!("\n  已导出: {}（{} 行）", out, st.frames);
     }
-    crate::日志!("[Info-Core-002] 启动→CSV落盘: {:.3}s", 启动以来());
+    // ⚠️ 日志会走显示端（显示端要再拿 Shared 锁）——必须先放掉这里的守卫，
+    //    否则同线程二次加锁直接死锁（2026-10-26 修复 —— 这就是 --bench 跑完卡死的原因）
+    drop(g);
+    码::记日志(码::启动计时, format!("启动→CSV落盘: {:.3}s", 计算启动以来秒数()));
     Ok(())
 }
 
@@ -973,7 +981,7 @@ fn run_export(
     let ff = match engine::decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            crate::log::记日志("Error-Core-001", &[], true);
+            码::记日志(码::未找到ffmpeg, "");
             std::process::exit(1);
         }
     };
@@ -1000,7 +1008,7 @@ fn run_export(
     //    「计算 = CUDA」会**自动把解码也切到 CUDA**（`scale_cuda` 要求帧留在显存），
     //    而能力不足时两条会一起回退。只说所选会误导（实测踩过）。
     {
-        let 实 = engine::hw::解析(cfg.冻结解码, cfg.冻结计算, &ff, 视频);
+        let 实 = engine::hw::解析方案(cfg.冻结解码, cfg.冻结计算, &ff, 视频);
         let 标 = |改过: bool, 实际: &str| {
             if 改过 {
                 format!("（实际 {实际}）")
@@ -1010,10 +1018,10 @@ fn run_export(
         };
         println!(
             "分析硬件 = 解码 {}{} · 计算 {}{} · CPU 线程 = {}（上限 {}）",
-            cfg.冻结解码.短名(),
-            标(实.实际解码 != cfg.冻结解码, 实.实际解码.短名()),
-            cfg.冻结计算.短名(),
-            标(实.实际计算 != cfg.冻结计算, 实.实际计算.短名()),
+            cfg.冻结解码.取短名(),
+            标(实.实际解码 != cfg.冻结解码, 实.实际解码.取短名()),
+            cfg.冻结计算.取短名(),
+            标(实.实际计算 != cfg.冻结计算, 实.实际计算.取短名()),
             cfg.cpu线程,
             engine::hw::线程上限()
         );
@@ -1021,9 +1029,9 @@ fn run_export(
             println!("  └ {r}");
         }
     }
-    let sh = Arc::new(Mutex::new(engine::Shared::default()));
-    engine::安装日志显示端(&sh);
-    engine::spawn_real(sh.clone(), 视频.to_string(), ff.clone(), fps, cfg.clone());
+    let 共享状态 = Arc::new(Mutex::new(engine::Shared::default()));
+    engine::安装日志显示端(&共享状态);
+    engine::spawn_real(共享状态.clone(), 视频.to_string(), ff.clone(), fps, cfg.clone());
     // 与导出那段一样：**带进度打印，且只在内容变化时才打**。
     // 旧的写法每 400 ms 无条件打一次同样的 stage 行，日志里全是重复；
     // 而且不带百分比 —— 外部采集脚本就只能拿到"阶段"，画不出进度曲线。
@@ -1031,7 +1039,7 @@ fn run_export(
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let (running, stage, progress, done) = {
-            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             (g.running, g.stage.clone(), g.progress, g.result.is_some())
         };
         let 行 = format!("  [分析] {stage} · {:.1}%", progress * 100.0);
@@ -1044,7 +1052,7 @@ fn run_export(
         }
     }
     let (区间, 统计, 分析毫秒, 真fps) = {
-        let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+        let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
         let r = g.result.as_ref().expect("无分析结果");
         let iv = engine::export::保留区间(&r.states, r.frames);
         let st = engine::classify::stats(&r.diffs, &r.hud, &r.states, &r.segments, &r.签名, &cfg);
@@ -1142,16 +1150,16 @@ fn run_export(
     if 参.硬件() == engine::export::导出硬件::DLSS {
         println!(
             "DLSS：超分 {} · 插帧 {}（超分/插帧改动画面的场景不直通——自动使用视觉无损重编码）",
-            参.超分().名称(),
-            参.插帧().名称()
+            参.超分().取名称(),
+            参.插帧().取名称()
         );
     }
     println!(
         "导出 → {}（导出硬件 {} · 格式 {} · 编码效率 {} · 容器 {} · 音频 {}）",
         参.输出.display(),
-        参.硬件().显示名(),
-        参.格式档().名称(),
-        参.编码效率.名称(),
+        参.硬件().取显示名(),
+        参.格式档().取名称(),
+        参.编码效率.取名称(),
         参.容器().扩展名,
         if !要音频 {
             "不保留"
@@ -1174,15 +1182,15 @@ fn run_export(
     //    导出一行进度都打不出来（本轮采集就是这么翻的车：115 行分析进度、0 行导出进度）。
     //    循环出口是 `句柄.is_finished()`，本来就不需要 running。
     let 导出参 = 参.clone();
-    let 导出sh = sh.clone();
+    let 导出共享状态 = 共享状态.clone();
     let 导出ff = ff.clone();
     let 导始 = std::time::Instant::now();
-    let 句柄 = std::thread::spawn(move || engine::export::导出实跑(&导出sh, &导出ff, &导出参));
+    let 句柄 = std::thread::spawn(move || engine::export::实际运行导出(&导出共享状态, &导出ff, &导出参));
     let mut 上次 = String::new();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
         let (stage, progress) = {
-            let g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             (g.stage.clone(), g.progress)
         };
         let 行 = format!("  [导出] {stage} · {:.1}%", progress * 100.0);
@@ -1214,10 +1222,10 @@ fn run_export(
         engine::export::完成上报(&参, &r, 导始.elapsed().as_secs_f32());
     }
     // 引擎日志（关键帧判定 / 编码器回退 / 源无音频…）都进这里
-    let g = sh.lock().unwrap_or_else(|e| e.into_inner());
-    if !g.log.is_empty() {
+    let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
+    if !g.日志行.is_empty() {
         println!("\n[日志]");
-        for l in &g.log {
+        for l in &g.日志行 {
             println!("  {l}");
         }
     }
@@ -1233,12 +1241,12 @@ fn run_export(
 fn run_ffcheck() -> eframe::Result<()> {
     use engine::ffmpeg_setup as F;
     println!("候选顺序：");
-    for c in F::候选("") {
+    for c in F::收集候选("") {
         let 存在 = c == "ffmpeg" || std::path::Path::new(&c).exists();
         match F::核查缓存(&c) {
             Some(a) => println!(
                 "  {} [{}]  {}\n      {}",
-                if a.可用() { "✓ 可用" } else { "✗ 不可用" },
+                if a.判断是否可用() { "✓ 可用" } else { "✗ 不可用" },
                 if 存在 { "在" } else { "缺" },
                 c,
                 a.摘要()
@@ -1275,7 +1283,7 @@ fn run_ffget() -> eframe::Result<()> {
             上次 = 已;
         }
     };
-    match F::下载(&目标, &mut 报) {
+    match F::下载文件(&目标, &mut 报) {
         Ok((源, 路径)) => {
             println!("\n✓ 来源：{源}");
             println!("✓ 落盘：{}", 路径.display());

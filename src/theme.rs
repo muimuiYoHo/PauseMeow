@@ -82,7 +82,7 @@ pub fn 安装字体(ctx: &egui::Context) -> String {
                     .font_data
                     .insert("外挂".to_owned(), egui::FontData::from_owned(bytes).into());
                 外挂 = true;
-                format!("外挂 {} ＋ 内置子集（补符号）", 短名(&p))
+                format!("外挂 {} ＋ 内置子集（补符号）", 取短名(&p))
             }
             Err(e) => format!("读取 {p} 失败（{e}），回退内置子集"),
         },
@@ -101,7 +101,7 @@ pub fn 安装字体(ctx: &egui::Context) -> String {
     来源.get_or_init(|| 描述.clone()).clone()
 }
 
-fn 短名(p: &str) -> &str {
+fn 取短名(p: &str) -> &str {
     std::path::Path::new(p)
         .file_name()
         .and_then(|s| s.to_str())

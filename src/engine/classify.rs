@@ -157,7 +157,7 @@ impl 段类型 {
 }
 
 /// 置删（手动标记不动）
-fn 置删(states: &mut [u8], s: usize, e: usize) {
+fn 置为删除(states: &mut [u8], s: usize, e: usize) {
     let e = e.min(states.len());
     if s >= e {
         return;
@@ -170,7 +170,7 @@ fn 置删(states: &mut [u8], s: usize, e: usize) {
 }
 
 /// 置留（只还原自动删除；手动标记不动）
-fn 置留(states: &mut [u8], s: usize, e: usize) {
+fn 置为保留(states: &mut [u8], s: usize, e: usize) {
     let e = e.min(states.len());
     if s >= e {
         return;
@@ -184,7 +184,7 @@ fn 置留(states: &mut [u8], s: usize, e: usize) {
 
 /// 跨帧对拍：段前帧 s−1 vs 恢复帧 e 的**签名域 MAD**（越小越冻结）。
 /// 签名缺失/越界 → None（判定降级为保守缓冲处理）。
-fn 对拍(签名: &[u8], s: usize, e: usize) -> Option<f32> {
+fn 对拍统计(签名: &[u8], s: usize, e: usize) -> Option<f32> {
     if s == 0 {
         return None;
     }
@@ -244,7 +244,7 @@ fn 精修边界(s: usize, e: usize, 签名: &[u8], n: usize, 回看: usize, 下�
 }
 
 /// 单帧观察/操作标注：Some(true)=观察（倍速图标在）/ Some(false)=操作 / None=中间带
-fn 状态标(h: &HudState) -> Option<bool> {
+fn 取状态标记(h: &HudState) -> Option<bool> {
     let v = h.spd1.max(h.spd2);
     if v >= 状态_高 {
         Some(true)
@@ -263,7 +263,7 @@ fn 状态_前(hud: &[HudState], s: usize) -> Option<bool> {
     let 底 = s.saturating_sub(25);
     while i > 底 {
         i -= 1;
-        match 状态标(&hud[i]) {
+        match 取状态标记(&hud[i]) {
             Some(l) => {
                 if run == Some(l) {
                     len += 1;
@@ -292,7 +292,7 @@ fn 状态_后(hud: &[HudState], e: usize) -> Option<bool> {
     let mut i = e;
     let 顶 = (e + 25).min(n);
     while i < 顶 {
-        match 状态标(&hud[i]) {
+        match 取状态标记(&hud[i]) {
             Some(l) => {
                 if run == Some(l) {
                     len += 1;
@@ -366,26 +366,26 @@ pub fn build_segments(
     }
 
     // ① 候选 + ② 连通/桥接 + ③ 逐段判定
-    let 候选 = |states: &[u8], i: usize| -> bool {
+    let 收集候选 = |states: &[u8], i: usize| -> bool {
         states[i] == FRAME_AUTO_DEL
             || (跳暂停 && hud_ok && hud[i].btn_pause >= 跳跃_按钮线 && hud[i].btn_run <= 跳跃_运行线)
     };
     let mut i = 0usize;
     let mut 上段止 = 0usize; // 上一段的终点（精修下界，防止边界回退吃到上一段）
     while i < n {
-        if !候选(states, i) {
+        if !收集候选(states, i) {
             i += 1;
             continue;
         }
         let s = i;
         let mut e = i + 1;
         loop {
-            while e < n && 候选(states, e) {
+            while e < n && 收集候选(states, e) {
                 e += 1;
             }
             let g0 = e;
             let mut g = e;
-            while g < n && !候选(states, g) {
+            while g < n && !收集候选(states, g) {
                 g += 1;
             }
             if g < n && g - g0 < 碎片上限 {
@@ -400,7 +400,7 @@ pub fn build_segments(
         let len = e - s;
         // 最短段长（UI「最短段长」，帧数；默认 3 防单帧噪声）——比它短的候选段还原
         if len < cfg.min_seg.max(最短段_下限) {
-            置留(states, s, e);
+            置为保留(states, s, e);
             continue;
         }
         // 段边界精修（2026-10-19，跳帧专用）：HUD/帧差的跳过帧是继承值 → 候选边界
@@ -464,7 +464,7 @@ pub fn build_segments(
             }
         }
         let act = (s + 1..e).filter(|&k| !冻(k)).count();
-        let cross = 对拍(签名, s, e);
+        let cross = 对拍统计(签名, s, e);
         let (st前, st后) = if hud_ok {
             (状态_前(hud, s), 状态_后(hud, e))
         } else {
@@ -509,13 +509,13 @@ pub fn build_segments(
         let 双边冻 = a >= 边门槛 && b >= 边门槛;
         if 删无效 && 双边冻 && cross.map_or(true, |c| c <= 交叉_冻结) {
             // 无效外壳：两边都是没做事的冻结——不考虑中间，直接全删
-            置删(states, s, e);
+            置为删除(states, s, e);
             缓推(&mut segs, if act == 0 { 段类型::无效 } else { 段类型::无效外壳 }, 0, 0);
             continue;
         }
         if 删无效 && act == 0 && cross.map_or(false, |c| c <= 交叉_冻结) {
             // 前后冻结且段内无活动 → 无效（全删）
-            置删(states, s, e);
+            置为删除(states, s, e);
             缓推(&mut segs, 段类型::无效, 0, 0);
             continue;
         }
@@ -523,9 +523,9 @@ pub fn build_segments(
             // 混合核心：单边无效 → 剔除无效侧（全删）+ 核心头尾保留缓冲帧
             let 头无效 = a >= 边门槛;
             let (核心s, 核心e) = if 头无效 { (s + a, e) } else { (s, e - b) };
-            置删(states, s, e);
-            置留(states, 核心s, (核心s + keep_h).min(核心e));
-            置留(states, 核心e.saturating_sub(keep_t).max(核心s), 核心e);
+            置为删除(states, s, e);
+            置为保留(states, 核心s, (核心s + keep_h).min(核心e));
+            置为保留(states, 核心e.saturating_sub(keep_t).max(核心s), 核心e);
             let 类型 = if 状态变 || cross.map_or(false, |c| c >= 交叉_大) {
                 段类型::跳跃核心
             } else {
@@ -539,7 +539,7 @@ pub fn build_segments(
         //    这种段不记录（否则时间轴上有个段、导出却什么都没剪，统计也虚高）。
         //    实测通用-1：11 个 ≤8 帧的段里 3 个（2 行为 + 1 跳跃）正是这种。
         if len <= keep_h + keep_t {
-            置留(states, s, e);
+            置为保留(states, s, e);
             continue;
         }
         let 类型 = if 状态变 {
@@ -549,9 +549,9 @@ pub fn build_segments(
         } else {
             段类型::行为
         };
-        置删(states, s, e);
-        置留(states, s, (s + keep_h).min(e));
-        置留(states, e.saturating_sub(keep_t).max(s), e);
+        置为删除(states, s, e);
+        置为保留(states, s, (s + keep_h).min(e));
+        置为保留(states, e.saturating_sub(keep_t).max(s), e);
         缓推(&mut segs, 类型, keep_h, keep_t);
     }
     segs

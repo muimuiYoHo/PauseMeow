@@ -8,9 +8,9 @@
 //!
 //! # 现在的进度
 //!
-//! * ✅ 前端：询问窗口（原生 + Acrylic）、ini 读写、喵加密、待上传内容组装
-//! * ⏳ 后端：`上报()` 目前只把密文落到日志 / 返回文本 ——
-//!   等开发云的接口定了再接（`上报()` 里那一处 `TODO`）。
+//! * ✅ 前端：询问窗口（原生 + Acrylic）、ini 读写、喵加密、拼装待上传内容组装
+//! * ⏳ 后端：`上报采集信息()` 目前只把密文落到日志 / 返回文本 ——
+//!   等开发云的接口定了再接（`上报采集信息()` 里那一处 `TODO`）。
 //!
 //! # 喵加密
 //!
@@ -23,7 +23,7 @@
 use std::path::PathBuf;
 
 /// `依赖/信息采集.ini`
-pub fn ini路径() -> PathBuf {
+pub fn 读取采集配置路径() -> PathBuf {
     crate::engine::ffmpeg_setup::依赖目录().join("信息采集.ini")
 }
 
@@ -38,13 +38,13 @@ pub struct 采集设置 {
 }
 
 /// ini 不存在 = 还没问过 → 要弹窗。
-pub fn 要询问() -> bool {
-    !ini路径().exists()
+pub fn 检查是否需要询问() -> bool {
+    !读取采集配置路径().exists()
 }
 
 /// 读（文件不在 / 读坏了都返回默认值）。
-pub fn 读() -> 采集设置 {
-    let Ok(t) = std::fs::read_to_string(ini路径()) else {
+pub fn 读取采集设置() -> 采集设置 {
+    let Ok(t) = std::fs::read_to_string(读取采集配置路径()) else {
         return 采集设置::default();
     };
     let mut 设 = 采集设置::default();
@@ -68,7 +68,7 @@ pub fn 读() -> 采集设置 {
 }
 
 /// 写（原子替换，失败只返回错误，不 panic）。
-pub fn 写(设: &采集设置) -> std::io::Result<()> {
+pub fn 写入采集设置(设: &采集设置) -> std::io::Result<()> {
     let 文 = format!(
         "; 暂停喵 · 信息采集（删掉这个ini下次启动会重新询问）\n\
          ; 同意：0 未选择 / 1 同意 / 2 拒绝\n\
@@ -79,21 +79,21 @@ pub fn 写(设: &采集设置) -> std::io::Result<()> {
         设.邮箱,
         if 设.已上传 { 1 } else { 0 }
     );
-    let 路 = ini路径();
+    let 路 = 读取采集配置路径();
     let 临 = 路.with_extension("ini.tmp");
     std::fs::write(&临, 文)?;
     std::fs::rename(&临, &路)
 }
 
 /// 组装"要上传的内容"（明文，交给 [`喵加密`] 之前的样子）。
-pub fn 待上传内容(邮箱: &str) -> String {
-    let 设 = crate::device::采集();
-    let 行 = crate::device::一行(设);
+pub fn 拼装待上传内容(邮箱: &str) -> String {
+    let 设 = crate::device::采集设备信息();
+    let 行 = crate::device::拼装设备信息行(设);
     format!(
         "版本={}\n时间={}\n邮箱={}\n设备={}\n",
         env!("CARGO_PKG_VERSION"),
         {
-            let (yy, mm, dd, hh, mi, ss) = crate::log::时间::现在();
+            let (yy, mm, dd, hh, mi, ss) = crate::log::时间::读取本地时间();
             format!("{yy:04}-{mm:02}-{dd:02} {hh:02}:{mi:02}:{ss:02}")
         },
         邮箱.trim(),
@@ -101,10 +101,10 @@ pub fn 待上传内容(邮箱: &str) -> String {
     )
 }
 
-/// 上报地址：`ZT_COLLECT_URL` 覆盖；默认指向开发云（云函数 HTTP 触发）。
+/// 读取上报地址：`ZT_COLLECT_URL` 覆盖；默认指向开发云（云函数 HTTP 触发）。
 ///
 /// 没配地址 / 请求失败都**只返回错误**，绝不阻塞启动（调用方记一条 Warn 就完事）。
-pub fn 上报地址() -> String {
+pub fn 读取上报地址() -> String {
     std::env::var("ZT_COLLECT_URL").unwrap_or_else(|_| {
         "https://mui-d7gax0z2m2cc26e1a-1503326486.ap-shanghai.app.tcloudbase.com/collect".to_string()
     })
@@ -115,11 +115,11 @@ pub fn 上报地址() -> String {
 /// 约定：`application/x-www-form-urlencoded`，字段
 /// * `blob` = [`喵加密`] 的结果
 /// * `v`    = 程序版本（方便服务端分桶）
-pub fn 上报(邮箱: &str) -> Result<String, String> {
-    let 明文 = 待上传内容(邮箱);
+pub fn 上报采集信息(邮箱: &str) -> Result<String, String> {
+    let 明文 = 拼装待上传内容(邮箱);
     let 密 = 喵加密(明文.as_bytes());
-    let 体 = format!("v={}&blob={}", 版本(), url编码(&密));
-    let 址 = 上报地址();
+    let 体 = format!("v={}&blob={}", 读取程序版本(), 编码URL参数(&密));
+    let 址 = 读取上报地址();
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(8))
@@ -147,14 +147,14 @@ pub fn 上报(邮箱: &str) -> Result<String, String> {
 }
 
 /// 程序版本（`0.2.2`）。
-pub fn 版本() -> &'static str {
+pub fn 读取程序版本() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
 /// 最小 URL 编码：字母数字 `-_.~` 原样，其余 `%XX`（按 UTF-8 字节）。
 ///
 /// 喵密文里有中文，**必须编码**，否则 form body 会被服务端按别的编码解出乱码。
-pub fn url编码(s: &str) -> String {
+pub fn 编码URL参数(s: &str) -> String {
     let mut 出 = String::with_capacity(s.len() * 3);
     for b in s.as_bytes() {
         match b {

@@ -40,7 +40,7 @@ pub fn 存档目录() -> PathBuf {
 }
 
 /// 现在（unix 秒）—— 索引里的「最后操作」用它
-pub fn 时间戳() -> u64 {
+pub fn 生成时间戳() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -155,7 +155,7 @@ pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, String> 
     s.push('\n');
     s.push_str(&format!("名={名}\n"));
     s.push_str(&format!("源={}\n", a.source));
-    s.push_str(&format!("最后操作={}\n", 时间戳()));
+    s.push_str(&format!("最后操作={}\n", 生成时间戳()));
     s.push_str(&format!("工作区={工作区}\n"));
     s.push_str(&format!("帧率={:.4}\n", a.fps));
     s.push_str(&format!("帧数={}\n", a.frames));
@@ -170,7 +170,7 @@ pub fn 存(名: &str, 工作区: &str, a: &Analysis) -> Result<PathBuf, String> 
     let _ = 登记(索引条 {
         名: 名.to_string(),
         源: a.source.clone(),
-        最后操作: 时间戳(),
+        最后操作: 生成时间戳(),
         工作区: 工作区.to_string(),
         帧数: a.frames,
         删除: a.deleted_frames(),

@@ -770,7 +770,7 @@ pub const 阶段_导出读源参数: &str = "读取源视频参数…";
 /// 源视频参数的日志行（读到什么就报什么，读不到也明说）。
 /// 注：现在只用于**展示与编码器选型**（源编码家族决定「跟随源」落在哪）；
 /// 不再照抄码率 —— 编码一律视觉无损（见 `编码参数`）。
-pub fn 日志_源码参数(编码: Option<&str>, 码率_kbps: Option<u32>) -> String {
+pub fn 拼装日志_源码参数(编码: Option<&str>, 码率_kbps: Option<u32>) -> String {
     match (编码, 码率_kbps) {
         (Some(c), Some(k)) => format!("源视频参数：{c} · {k} kb/s"),
         (Some(c), None) => format!("源视频参数：{c}（源未标码率）"),
@@ -816,19 +816,9 @@ pub fn 阶段_AI超分(已: usize, 共: usize) -> String {
     format!("AI 超分 {已}/{共} 帧…")
 }
 
-pub const 日志_导出失败: &str = "导出失败：";
-pub const 日志_源无音频: &str = "源视频没有音频轨，将补一条等长静音";
-/// 完整导出模式下的无音频提示（没有可导出的音轨）
-pub const 日志_源无音频_完整导出: &str =
-    "源视频没有音频轨 —— 无法导出完整音频（视频照常输出）";
-pub const 日志_直通不满足: &str = "保留区间没有全部落在关键帧上，转视觉无损重编码";
-/// 「关键帧直通」档、但当前引擎与候选链都没有直通能力（showinfo/concat）。
-/// mui（min 构建）两者皆缺 —— 直通/吸附会静默失效，必须留痕（2026-10-15 B86）。
-pub const 日志_直通无引擎: &str =
-    "当前可用 ffmpeg 都不支持 showinfo/concat —— 跳过关键帧直通与吸附（转视觉无损重编码）";
 
 /// 开了「切点吸附关键帧」后的结果 —— 说清到底发生了什么、代价多大。
-pub fn 日志_吸附结果(
+pub fn 拼装日志_吸附结果(
     原区间数: usize,
     新区间数: usize,
     多留帧: usize,
@@ -847,75 +837,70 @@ pub fn 日志_吸附结果(
 /// 音频走通了复制流（这是**默认**路径，不是特例）。
 pub const 日志_音频复制流: &str = "音频按原样复制（不重编码）";
 /// 音频复制流走不通时的回退说明 —— 只有编码器/容器真不兼容才会看到这条。
-pub fn 日志_音频复制流回退(错: String) -> String {
+pub fn 拼装日志_音频复制流回退(错: String) -> String {
     format!("音频复制流不可行（{错}），改为重编码 AAC")
 }
 
 /// 完整导出模式：独立音频成功落盘
-pub fn 日志_完整音频已导出(路径: &str) -> String {
+pub fn 拼装日志_完整音频已导出(路径: &str) -> String {
     format!("完整音频已导出：{路径}")
 }
 
 /// 完整导出「跟随原格式」：音轨直接复制成功（未重编、原汁原味）
-pub fn 日志_完整音频复制(编码: &str) -> String {
+pub fn 拼装日志_完整音频复制(编码: &str) -> String {
     format!("音频按原格式复制（{编码}，未重编）")
 }
 
 /// 完整导出「跟随原格式」：复制失败 → 自动转 FLAC（无损兜底）
-pub fn 日志_完整音频复制回退(错: String) -> String {
+pub fn 拼装日志_完整音频复制回退(错: String) -> String {
     format!("音频原格式复制不可行（{错}），改为无损 FLAC")
 }
 
 /// 完整导出「跟随原格式」：源编码不在复制白名单 → 自动转 FLAC
-pub fn 日志_完整音频转flac(编码: &str) -> String {
+pub fn 拼装日志_完整音频转flac(编码: &str) -> String {
     format!("源音频为 {编码}（PR 兼容性不稳定），改为无损 FLAC 导出")
 }
 
 /// 完整导出模式：MP3 导出失败（视频不受影响——已成功产出）
-pub fn 日志_完整音频失败(错: String) -> String {
+pub fn 拼装日志_完整音频失败(错: String) -> String {
     format!("完整音频导出失败（{错}）—— 视频已照常输出")
 }
 
-pub fn 日志_直通失败回退(错: String) -> String {
+pub fn 拼装日志_直通失败回退(错: String) -> String {
     format!("关键帧直通失败（{错}），自动转视觉无损重编码")
 }
 
-pub fn 日志_编码器不可用(想用: &str, 退回: &str) -> String {
+pub fn 拼装日志_编码器不可用(想用: &str, 退回: &str) -> String {
     format!("ffmpeg 不含 {想用}，退回 {退回}")
 }
 
-/// CUDA 档真的给了零拷贝硬解时的留痕（同「必须留痕」哲学）。
-pub const 日志_输入硬解: &str = "输入侧硬解：NVDEC 零拷贝链（-hwaccel_output_format cuda）";
 
 /// 合并链收集到帧哈希表时的留痕（v2 快进锚定用）。
-pub fn 日志_帧哈希表(n: usize) -> String {
+pub fn 拼装日志_帧哈希表(n: usize) -> String {
     format!("帧哈希表：{n} 帧（导出快进锚定用）")
 }
 
 /// v2：导出并行路快进锚定成功。
-pub fn 日志_v2锚定成功(路: usize, t0: f64, f0: usize) -> String {
+pub fn 拼装日志_v2锚定成功(路: usize, t0: f64, f0: usize) -> String {
     format!("⏩ 并行路 {路} 快进锚定成功：-ss {t0:.6}（落点帧 {f0}，省 {f0} 帧解码）")
 }
 
 /// v2：导出并行路锚定尝试失败（回退全解，正确性不受影响）。
-pub fn 日志_v2锚定未果(路: usize, 原因: &str) -> String {
+pub fn 拼装日志_v2锚定未果(路: usize, 原因: &str) -> String {
     format!("⏩ 并行路 {路} 快进锚定未果（{原因}）——按全解导出")
 }
 
-/// 混合档下跳帧掩码派不上用场（并行时拿不到它）—— 明说，别让人以为跳帧失效了
-pub const 日志_混合档掩码失效: &str = "\
-混合档下跳帧掩码没用，不是失效了";
 
 /// 单遍（帧差 / HUD）各自的耗时 —— 分析慢的时候，先看是哪一遍在吃时间。
 ///
 /// 并行（混合）时这两行会**互相交叠**：两遍的耗时之和会明显大于总耗时，
 /// 那就是真并行了；若两者之和≈总耗时，说明它们其实在抢同一份算力。
-pub fn 日志_单遍耗时(名: &str, 秒: f32) -> String {
+pub fn 拼装日志_单遍耗时(名: &str, 秒: f32) -> String {
     format!("{名} 用时 {秒:.1} s")
 }
 
 /// 两遍帧数对不上 → 整份 HUD 作废（退回"只看冻结"判据）
-pub fn 日志_HUD帧数不符(得到: usize, 期望: usize) -> String {
+pub fn 拼装日志_HUD帧数不符(得到: usize, 期望: usize) -> String {
     format!("HUD 帧数 {得到} 与帧差帧数 {期望} 对不上，整份 HUD 作废，本次只按「冻结」判定")
 }
 
@@ -926,25 +911,22 @@ pub const 导出失败_无产出: &str = "ffmpeg 跑完了但没有产出文件"
 pub const 导出失败_引擎缺失: &str =
     "未检测到 AI 超分引擎（需要安装 NVIDIA App；引擎是硬件自带能力，借用系统组件、不随本工具分发）；或改用 CPU / GPU / CUDA 档";
 
-/// 超分引擎**首次启用**时的复制提示（仅日志；用户定案：不要确认弹窗）。
-pub const 日志_超分引擎已复制: &str =
-    "AI 超分引擎已从 NVIDIA App 复制到本地（56MB，仅首次；借用系统组件，不随本工具分发）";
 
 /// 插帧目标 ≤ 源帧率时跳过（留痕，不静默）。
 #[allow(dead_code)]
-pub fn 日志_插帧跳过(源fps: f32, 目标: f32) -> String {
+pub fn 拼装日志_插帧跳过(源fps: f32, 目标: f32) -> String {
     format!("源帧率 {源fps:.0}fps 已达到插帧目标 {目标:.0}fps，跳过插帧")
 }
 
 /// AI 插帧需要 `minterpolate` 滤镜、当前引擎没有 → 已自动切换（用户定案：
 /// 「开发中先用原版」；mui 是精简构建，没编这个滤镜）。
 #[allow(dead_code)]
-pub fn 日志_插帧换引擎(实际: &str) -> String {
+pub fn 拼装日志_插帧换引擎(实际: &str) -> String {
     format!("AI 插帧需要 minterpolate 滤镜（当前引擎不支持），已切换到：{实际}")
 }
 
 /// 高位深（10bit+）源：**静默降 8bit** 编码（用户定案——不拒绝、不报错）。
-pub fn 日志_高位深降位(位深: u8) -> String {
+pub fn 拼装日志_高位深降位(位深: u8) -> String {
     let 称呼 = if 位深 <= 16 {
         format!("{位深}bit")
     } else {
@@ -1027,38 +1009,36 @@ pub const HUD_倍速无: &str = "无";
 
 pub const 自检_说明: &str = "\n说明：○ 需要真实鼠标/键盘输入才能验证（拖动、滚轮、右键、悬停、快捷键、拖放、剪贴板）";
 
-pub const 日志_未找到ffmpeg: &str = "未找到 ffmpeg";
 pub const 日志_模板加载失败: &str = "游戏 HUD 模板加载失败";
-pub const 日志_拖入文件: &str = "拖入文件:";
 
 /// 音频推进不可用时改为静默时钟（预览不卡，留痕可查）
-pub fn 日志_音频降级(因: &str) -> String {
+pub fn 拼装日志_音频降级(因: &str) -> String {
     format!("音频播放不可用（{因}），预览改用静默时钟推进")
 }
 
 /// 播放中、音频还没起播（等首块数据）——状态栏小提示
 pub const 状态_缓冲音频: &str = "音频缓冲…";
-pub fn 日志_ffmpeg路径(路径: &str) -> String {
+pub fn 拼装日志_ffmpeg路径(路径: &str) -> String {
     format!("ffmpeg = {}", 路径)
 }
-pub fn 日志_模板清单(清单: &str) -> String {
+pub fn 拼装日志_模板清单(清单: &str) -> String {
     format!("模板 = {}", 清单)
 }
-pub fn 日志_判据参数(冻结: f32, 阈值: f32, 模式: &str) -> String {
+pub fn 拼装日志_判据参数(冻结: f32, 阈值: f32, 模式: &str) -> String {
     format!(
         "判据: 帧差<{:.3} AND 大按钮=▶ AND 倍速图标在（阈值 {:.2}，{}）",
         冻结, 阈值, 模式
     )
 }
-pub fn 日志_帧差完成(帧: usize) -> String {
+pub fn 拼装日志_帧差完成(帧: usize) -> String {
     format!("帧差完成：{} 帧", 帧)
 }
-pub fn 日志_HUD完成(帧: usize) -> String {
+pub fn 拼装日志_HUD完成(帧: usize) -> String {
     format!("HUD 识别完成：{} 帧", 帧)
 }
 
 /// 跳帧统计 —— 让用户看到「省了多少」，不然调大跳帧心里没底
-pub fn 日志_跳帧统计(skip: usize, 总帧: usize, 实算: usize) -> String {
+pub fn 拼装日志_跳帧统计(skip: usize, 总帧: usize, 实算: usize) -> String {
     let 省 = if 总帧 > 0 {
         100.0 - (实算 as f32 / 总帧 as f32) * 100.0
     } else {
@@ -1069,12 +1049,12 @@ pub fn 日志_跳帧统计(skip: usize, 总帧: usize, 实算: usize) -> String 
         省.max(0.0)
     )
 }
-pub fn 日志_模板失败退回顾(错误: String) -> String {
+pub fn 拼装日志_模板失败退回顾(错误: String) -> String {
     format!("{}（{}），退回纯帧差判据", 日志_模板加载失败, 错误)
 }
 
 /// 帧效率基准（纯解码地板）首测完成的留痕 —— 之后分析/导出直接显示帧效率。
-pub fn 日志_地板已测(fps: f64) -> String {
+pub fn 拼装日志_地板已测(fps: f64) -> String {
     format!(
         "帧效率基准：本视频纯解码 {fps:.0} 帧/秒（已记住——此后分析/导出的完成信息将带帧效率）"
     )
@@ -1098,7 +1078,7 @@ pub const 阶段_解码分析: &str = "解码分析…";
 pub const 阶段_响度: &str = "音频响度分析…";
 
 /// 响度表收集完成的留痕
-pub fn 日志_响度(n: usize) -> String {
+pub fn 拼装日志_响度(n: usize) -> String {
     format!("音频响度：{n} 帧点（时间轴音频轨）")
 }
 
@@ -1138,7 +1118,7 @@ pub fn 阶段_合并分析(当前: usize, 总数: Option<usize>) -> String {
 ///
 /// 「读帧」= `read_exact` 的阻塞时间（等 ffmpeg 解码 + 管道传输）；
 /// 「本地计算」= 拆帧 + 帧差 / NCC 的耗时。
-pub fn 日志_耗时分解(遍: &str, 读秒: f64, 算秒: f64, 帧: usize) -> String {
+pub fn 拼装日志_耗时分解(遍: &str, 读秒: f64, 算秒: f64, 帧: usize) -> String {
     format!("{遍}用时分解：读帧(解码+管道) {读秒:.1}s · 本地计算 {算秒:.1}s · {帧} 帧")
 }
 
@@ -1146,7 +1126,7 @@ pub fn 日志_耗时分解(遍: &str, 读秒: f64, 算秒: f64, 帧: usize) -> S
 ///
 /// 为什么要拆开：总账只说「本地计算 14s」，但优化方向完全取决于它是
 /// 帧差状态机（内存拷贝为主）还是 NCC（计算为主）——两者对策不同。
-pub fn 日志_合并细分(差秒: f64, 拆秒: f64, ncc秒: f64, ncc次: usize) -> String {
+pub fn 拼装日志_合并细分(差秒: f64, 拆秒: f64, ncc秒: f64, ncc次: usize) -> String {
     let 每次 = if ncc次 > 0 {
         ncc秒 * 1000.0 / ncc次 as f64
     } else {
@@ -1162,7 +1142,7 @@ pub fn 日志_合并细分(差秒: f64, 拆秒: f64, ncc秒: f64, ncc次: usize)
 /// 口径与串行版不同：`ncc秒` 是各 worker 的 **detect 累计 CPU 时长**（并行时大于
 /// 墙钟）；`池等秒` = 主循环发送任务的背压等待（越大说明池子越跟不上）；
 /// `池尾秒` = 收尾等待（算完全部剩余任务）。三者都小 ⇒ NCC 已被完全隐藏。
-pub fn 日志_合并细分池(
+pub fn 拼装日志_合并细分池(
     差秒: f64,
     拆秒: f64,
     ncc秒: f64,
@@ -1181,15 +1161,9 @@ pub fn 日志_合并细分池(
     )
 }
 
-/// 段版（多段合并链）失败 → 回退单管道。
-///
-/// 失败原因已由段版逐条留痕（对齐/锚/产出不足等）；这条是总纲，
-/// 让用户明白「为什么最后还是单管道在跑」。
-pub const 日志_段版回退单片: &str =
-"段版失败，本次回退单管道合并链（宁慢勿错，原因见上）";
 
 /// 合并链开着却没生效（CUDA 档 / 混合档占着）—— 留痕，绝不静默降级。
-pub fn 日志_合并链退两遍(因: &str) -> String {
+pub fn 拼装日志_合并链退两遍(因: &str) -> String {
     format!("合并链（单解码双输出）未启用（{因}），本次按两遍分析")
 }
 
@@ -1211,22 +1185,22 @@ pub fn 核查_摘要(版本行: &str, 可用: bool, 滤镜: bool, 灰度: bool, 
     )
 }
 
-pub fn 日志_ffmpeg候选(路径: &str, 结论: &str) -> String {
+pub fn 拼装日志_ffmpeg候选(路径: &str, 结论: &str) -> String {
     format!("候选 ffmpeg：{} → {}", 路径, 结论)
 }
 
-pub fn 日志_ffmpeg通过(路径: &str, 摘要: &str) -> String {
+pub fn 拼装日志_ffmpeg通过(路径: &str, 摘要: &str) -> String {
     format!("✓ 采用 {}（{}）", 路径, 摘要)
 }
 
-pub fn 日志_ffmpeg不通过(路径: &str, 缺什么: &str) -> String {
+pub fn 拼装日志_ffmpeg不通过(路径: &str, 缺什么: &str) -> String {
     format!("✗ 跳过 {}（{}）", 路径, 缺什么)
 }
 
-pub fn 日志_下载开始(源: &str) -> String {
+pub fn 拼装日志_下载开始(源: &str) -> String {
     format!("下载源：{}", 源)
 }
-pub fn 日志_下载完成(源: &str, 路径: &str) -> String {
+pub fn 拼装日志_下载完成(源: &str, 路径: &str) -> String {
     format!("✓ 下载完成（{}）→ {}（已通过能力核查）", 源, 路径)
 }
 
@@ -1356,12 +1330,10 @@ pub enum DLSS下载消息 {
 }
 
 /// 第 2 遍走工作池时的日志（线程数 + 真正进池算过的帧数）
-pub fn 日志_工作池(线程数: usize, 进池帧: usize) -> String {
+pub fn 拼装日志_工作池(线程数: usize, 进池帧: usize) -> String {
     format!("HUD 走工作池：{线程数} 线程 · {进池帧} 帧进池")
 }
 
-/// 工作池启动失败 → 已自动退回串行
-pub const 日志_工作池退回: &str = "工作池启动失败，本次退回串行 HUD";
 
 pub const 参数_工作池行: &str = "工作池线程";
 
@@ -1397,7 +1369,7 @@ pub const 通用_开: &str = "开";
 pub const 通用_关: &str = "关";
 
 /// 流水线启动日志 —— 说清"掩码是怎么传到第 2 遍的"
-pub fn 日志_流水线启动(池: usize) -> String {
+pub fn 拼装日志_流水线启动(池: usize) -> String {
     let 池说明 = if 池 >= 2 {
         format!("，工作池 {池} 线程")
     } else {
@@ -1412,7 +1384,7 @@ pub fn 日志_流水线启动(池: usize) -> String {
 ///
 /// UI 侧会置灰拦住，但 CLI / 配置差异没有那道界面 —— 引擎必须自己说一声。
 /// 本项目一切静默降级都要留痕，这条同理。
-pub fn 日志_流水线未生效(原因: &str) -> String {
+pub fn 拼装日志_流水线未生效(原因: &str) -> String {
     format!("两遍流水线已开但未生效，本次按关闭运行：{原因}")
 }
 
@@ -1505,7 +1477,7 @@ pub const 说明_自动补下载: &str = "\
 ";
 
 /// 段版设了段数、却没启用（条件不满足 / 合并链未生效）—— 必须留痕，不静默。
-pub fn 日志_段版未启用(段数: usize, 因: &str) -> String {
+pub fn 拼装日志_段版未启用(段数: usize, 因: &str) -> String {
     format!("并行分段数已设（{段数} 段）但本次未启用：{因}")
 }
 
@@ -1519,7 +1491,7 @@ pub const 参数_NCC硬件_提示: &str = "\
 ";
 
 /// 计算硬件落地的日志（选了未就绪的档时必须留痕，不能静默换档）
-pub fn 日志_NCC硬件(短名: &str, 就绪: bool) -> String {
+pub fn 拼装日志_NCC硬件(短名: &str, 就绪: bool) -> String {
     if 就绪 {
         format!("NCC 计算硬件：{短名}")
     } else {
@@ -1607,3 +1579,31 @@ pub const 导出_音频_完整: &str = "完整导出 MP3";
 pub const 导出_音频_跟随: &str = "跟随剪切（原样复制）";
 pub const 导出_音频_不导出: &str = "无（不导出）";
 pub const 导出_音频_跟随格式: &str = "跟随原格式";
+
+// ═══════════════════════ 日志文案拼装 ═══════════════════════
+//
+// 日志的最终文本在这里拼好，再交给 `crate::log::记日志` 落盘/显示 ——
+// log.rs 不碰任何业务文案（2026-10-26 定案）。
+
+/// 探测帧数那行：不到一秒用 ms，否则用 s。
+pub fn 拼装日志_探测帧数(总帧数: usize, 探测耗时毫秒: f64) -> String {
+    if 探测耗时毫秒.is_finite() && 探测耗时毫秒 < 1000.0 {
+        format!("视频共 {总帧数} 帧（探测用时 {探测耗时毫秒:.0} ms）")
+    } else if 探测耗时毫秒.is_finite() {
+        format!(
+            "视频共 {总帧数} 帧（探测用时 {:.2} s）",
+            探测耗时毫秒 / 1000.0
+        )
+    } else {
+        format!("视频共 {总帧数} 帧（探测用时未知）")
+    }
+}
+
+/// 分析硬件那行：有备注才拼「—— 备注」。
+pub fn 拼装日志_分析硬件(解码方案: &str, 计算方案: &str, 备注: &str) -> String {
+    if 备注.is_empty() {
+        format!("分析硬件：解码 {解码方案} · 计算 {计算方案}")
+    } else {
+        format!("分析硬件：解码 {解码方案} · 计算 {计算方案} —— {备注}")
+    }
+}

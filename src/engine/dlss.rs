@@ -113,7 +113,7 @@ pub fn 本地引擎() -> PathBuf {
 /// 引擎是否可用 —— **已就位** 或 **系统里有可复制的来源**。
 ///
 /// UI 用它决定 DLSS 档是否置灰（读两个文件系统状态，轻量，可直接在每帧调用）。
-pub fn 引擎可用() -> bool {
+pub fn 判断引擎是否可用() -> bool {
     本地引擎().is_file() || 系统引擎路径().is_some()
 }
 
@@ -187,13 +187,13 @@ pub fn 本地帧生成引擎(名: &str) -> PathBuf {
 
 /// 帧生成引擎（interp）是否可用（UI 引擎状态用）
 #[allow(dead_code)]
-pub fn 帧生成引擎可用() -> bool {
+pub fn 判断帧生成引擎是否可用() -> bool {
     本地帧生成引擎(帧生成引擎名).is_file()
 }
 
 /// DLAA 引擎是否可用（UI 引擎状态用）
 #[allow(dead_code)]
-pub fn dlaa引擎可用() -> bool {
+pub fn 判断DLAA引擎是否可用() -> bool {
     本地帧生成引擎(DLAA引擎名).is_file()
 }
 
@@ -230,7 +230,7 @@ pub fn 下载工具(
     };
     let mut 错集: Vec<String> = Vec::new();
     for &源 in 源列表 {
-        match crate::engine::ffmpeg_setup::直链下载(&目标, 源, 大小, sha, 报进度) {
+        match crate::engine::ffmpeg_setup::直链下载文件(&目标, 源, 大小, sha, 报进度) {
             Ok(()) => return Ok(目标),
             Err(e) => 错集.push(format!("{源} → {e}")),
         }
@@ -324,7 +324,7 @@ const 游戏目录名模式: &[&str] = &[
 const 启动器名单: &[&str] = &["miHoYo Launcher", "Hypergryph Launcher"];
 
 /// 目录名是否命中名单（小写子串）。
-fn 游戏名命中(名: &str) -> bool {
+fn 判断游戏名命中(名: &str) -> bool {
     let 小 = 名.to_lowercase();
     游戏目录名模式.iter().any(|m| 小.contains(m))
 }
@@ -402,7 +402,7 @@ pub fn 扫描游戏引擎(
                     continue;
                 }
                 let 一级名 = e.file_name().to_string_lossy().to_string();
-                if 游戏名命中(&一级名) {
+                if 判断游戏名命中(&一级名) {
                     if let Some(p) = 目录里找dll(&e.path(), 名) {
                         收(一级名.clone(), p);
                     }
@@ -414,7 +414,7 @@ pub fn 扫描游戏引擎(
                             continue;
                         }
                         let 二级名 = e2.file_name().to_string_lossy().to_string();
-                        if 游戏名命中(&二级名) {
+                        if 判断游戏名命中(&二级名) {
                             if let Some(p) = 目录里找dll(&e2.path(), 名) {
                                 收(二级名.clone(), p);
                             }
@@ -438,7 +438,7 @@ pub fn 扫描游戏引擎(
                         continue;
                     }
                     let 目录名 = e.file_name().to_string_lossy().to_string();
-                    if 游戏名命中(&目录名) {
+                    if 判断游戏名命中(&目录名) {
                         if let Some(p) = 目录里找dll(&e.path(), 名) {
                             收(format!("{}（Steam）", 目录名), p);
                         }
@@ -848,7 +848,7 @@ mod tests {
         let _ = 系统引擎路径();
         let _ = 系统核心路径();
         let _ = 本地引擎();
-        let _ = 引擎可用();
+        let _ = 判断引擎是否可用();
     }
 
     /// 真插件下载抽查（手动跑：`cargo test --release -- --ignored 真插件下载`）：

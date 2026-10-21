@@ -91,7 +91,7 @@ fn 写模板() {
     let _ = std::fs::write(文件(), 模板);
 }
 
-fn 解析(文本: &str) -> (表, 透表) {
+fn 解析方案(文本: &str) -> (表, 透表) {
     let mut 透 = 透表::new();
     let mut m = 表::new();
     for 行 in 文本.lines() {
@@ -138,13 +138,13 @@ fn 确保载入() {
         写模板();
     }
     let t = std::fs::read_to_string(文件()).unwrap_or_default();
-    let (m, 透) = 解析(&t);
+    let (m, 透) = 解析方案(&t);
     *缓存().write().unwrap_or_else(|e| e.into_inner()) = Some(m);
     *透缓存().write().unwrap_or_else(|e| e.into_inner()) = Some(透);
 }
 
 /// 丢掉缓存，下次 `取` 重新读文件。
-pub fn 重载() {
+pub fn 重载配色() {
     *缓存().write().unwrap_or_else(|e| e.into_inner()) = None;
     *透缓存().write().unwrap_or_else(|e| e.into_inner()) = None;
 }

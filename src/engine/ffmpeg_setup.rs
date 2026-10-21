@@ -167,7 +167,7 @@ pub struct 能力 {
 }
 
 impl 能力 {
-    pub fn 可用(&self) -> bool {
+    pub fn 判断是否可用(&self) -> bool {
         self.有滤镜 && self.有灰度 && self.有h264
     }
 
@@ -193,7 +193,7 @@ impl 能力 {
     pub fn 摘要(&self) -> String {
         T::核查_摘要(
             &self.版本行,
-            self.可用(),
+            self.判断是否可用(),
             self.有滤镜,
             self.有灰度,
             self.有h264,
@@ -201,7 +201,7 @@ impl 能力 {
     }
 }
 
-fn 跑(exe: &str, args: &[&str]) -> Option<String> {
+fn 运行命令(exe: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(exe)
         .args(args)
         .stdin(Stdio::null())
@@ -218,8 +218,8 @@ fn 跑(exe: &str, args: &[&str]) -> Option<String> {
 /// 核查某个 ffmpeg 是否满足我们的最小需求。
 ///
 /// ⚠️ 输出**逐词精确匹配**，不做子串包含：`h264` 会被 `h264_qsv` 之类的子串误命中。
-fn 核查(exe: &str) -> Option<能力> {
-    let ver = 跑(exe, &["-hide_banner", "-version"])?;
+fn 核查能力(exe: &str) -> Option<能力> {
+    let ver = 运行命令(exe, &["-hide_banner", "-version"])?;
     if ver.trim().is_empty() {
         return None;
     }
@@ -238,9 +238,9 @@ fn 核查(exe: &str) -> Option<能力> {
 
     let 有词 = |s: &str, 词: &[&str]| -> bool { s.split_whitespace().any(|t| 词.contains(&t)) };
 
-    let 滤镜 = 跑(exe, &["-hide_banner", "-filters"]).unwrap_or_default();
-    let 像素 = 跑(exe, &["-hide_banner", "-pix_fmts"]).unwrap_or_default();
-    let 解码 = 跑(exe, &["-hide_banner", "-decoders"]).unwrap_or_default();
+    let 滤镜 = 运行命令(exe, &["-hide_banner", "-filters"]).unwrap_or_default();
+    let 像素 = 运行命令(exe, &["-hide_banner", "-pix_fmts"]).unwrap_or_default();
+    let 解码 = 运行命令(exe, &["-hide_banner", "-decoders"]).unwrap_or_default();
 
     Some(能力 {
         版本行,
@@ -262,7 +262,7 @@ static 缓存: Mutex<Vec<(String, Option<能力>)>> = Mutex::new(Vec::new());
 // 缓存按 **(路径, 大小, mtime)** 失效：ffmpeg 被换掉（升级/替换/重新下载）
 // 自动重核，永不过期误用。
 //
-// ⚠️ 写不进去（程序目录只读）就静默跳过 —— 与 `记住()` 同哲学：
+// ⚠️ 写不进去（程序目录只读）就静默跳过 —— 与 `记住路径()` 同哲学：
 //    缓存是便利项，不该因为它存不下来就让程序跑不了。
 
 /// 能力缓存文件名（与 `zanting-miao.ini` 同目录）
@@ -274,7 +274,7 @@ const 能力缓存名: &str = "zanting-miao.cap.ini";
 /// 生命周期约定：程序目录可写就跟着程序走（整个目录能拷 U 盘带走）；
 /// 程序目录只读（装在 Program Files 等）就落到 `%APPDATA%`。
 /// 写入时按同一顺序试第一个成功的位置（见各写函数），读取时逐候选找。
-pub fn 旁路文件候选(名: &str) -> Vec<PathBuf> {
+pub fn 收集旁路文件候选(名: &str) -> Vec<PathBuf> {
     let mut v = vec![依赖目录().join(名), exe旁().join(名)];
     v.extend(备用配置路径().map(|p| p.with_file_name(名)));
     v
@@ -282,11 +282,11 @@ pub fn 旁路文件候选(名: &str) -> Vec<PathBuf> {
 
 /// 缓存文件的候选位置（exe 旁优先，`%APPDATA%` 兜底 —— 与配置一致）
 fn 能力缓存路径们() -> Vec<PathBuf> {
-    旁路文件候选(能力缓存名)
+    收集旁路文件候选(能力缓存名)
 }
 
 /// 文件指纹（大小 + mtime 秒数）。拿不到元数据就返回 None（那就别用缓存）。
-fn 指纹(exe: &str) -> Option<(u64, u64)> {
+fn 计算指纹(exe: &str) -> Option<(u64, u64)> {
     let m = std::fs::metadata(exe).ok()?;
     let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
     Some((m.len(), t.as_secs()))
@@ -294,7 +294,7 @@ fn 指纹(exe: &str) -> Option<(u64, u64)> {
 
 /// 读磁盘缓存：路径/大小/mtime 全对上才认账。
 fn 能力缓存_读(exe: &str) -> Option<能力> {
-    let (大小, mtime) = 指纹(exe)?;
+    let (大小, mtime) = 计算指纹(exe)?;
     for p in 能力缓存路径们() {
         let Ok(s) = std::fs::read_to_string(&p) else { continue };
         let (mut 路径, mut sz, mut mt) = (String::new(), 0u64, 0u64);
@@ -323,7 +323,7 @@ fn 能力缓存_读(exe: &str) -> Option<能力> {
 
 /// 写磁盘缓存（尽力而为，失败静默）。
 fn 能力缓存_写(exe: &str, a: &能力) {
-    let Some((大小, mtime)) = 指纹(exe) else { return };
+    let Some((大小, mtime)) = 计算指纹(exe) else { return };
     let 正文 = format!(
         "path={}\nsize={}\nmtime={}\nver={}\nmajor={}\nfilters={}\ngray={}\nh264={}\n",
         exe,
@@ -368,7 +368,7 @@ pub fn 核查缓存(exe: &str) -> Option<能力> {
         g.push((exe.to_string(), Some(a.clone())));
         return Some(a);
     }
-    let r = 核查(exe);
+    let r = 核查能力(exe);
     if let Some(a) = &r {
         能力缓存_写(exe, a);
     }
@@ -381,7 +381,7 @@ pub fn 核查缓存(exe: &str) -> Option<能力> {
     r
 }
 
-pub fn 清缓存() {
+pub fn 清理缓存() {
     缓存.lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -412,7 +412,7 @@ pub fn 依赖目录() -> PathBuf {
 /// ⚠️ 自定义排第一：用户明确指定了还去别处找一个能用的，等于没听见他的话。
 /// 但它**仍然要过能力核查** —— 指定一个删掉的 ffmpeg.exe 不该让整个流程崩掉，
 /// 只是这一档被跳过、继续往下找。
-pub fn 候选(explicit: &str) -> Vec<String> {
+pub fn 收集候选(explicit: &str) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     let mut 加 = |p: String| {
         if !p.is_empty() && !v.contains(&p) {
@@ -525,10 +525,10 @@ pub fn 记住的mui路径() -> String {
 // ── 通用配置键读写（UI 设置持久化，2026-10-15）──────────────
 //
 // 场景：性能组的 UI 设置（`set_*` 键）与 ffmpeg 路径（`ffmpeg_path`）共存在同一个
-// `zanting-miao.ini` 里 —— 所以写入必须是「读-改-写」合并（早期 `记住()` 是整文件
+// `zanting-miao.ini` 里 —— 所以写入必须是「读-改-写」合并（早期 `记住路径()` 是整文件
 // 覆盖，会把别的键冲掉，已随本次一起升级）。
 //
-// 读取：`配置快照()` 一次读全部候选文件 → `查键()` 在内存里查（UI 启动恢复用，
+// 读取：`配置快照()` 一次读全部候选文件 → `查询注册表键()` 在内存里查（UI 启动恢复用，
 // 避免一打文件 IO）。写入：`写配置键们()` 合并落盘到收纳目录。
 
 /// 读全部配置文件的**快照**（按候选优先级排序；读不出的文件跳过）。
@@ -544,8 +544,8 @@ pub fn 配置快照() -> Vec<String> {
 /// 键名匹配**卡边界**：`strip_prefix` 后必须紧跟 `=`/`:`，
 /// 否则 `set_seg` 会误命中 `set_seg_pos` / `ffmpeg_path` 误命中 `ffmpeg_mui_path`
 /// 这类前缀兄弟键（本次实现时专门踩过这个坑）。
-/// 值两侧的引号会被剥掉（兼容早期 `记住()` 写的 `键="值"` 格式）。
-pub fn 查键(快照: &[String], 键名: &str) -> String {
+/// 值两侧的引号会被剥掉（兼容早期 `记住路径()` 写的 `键="值"` 格式）。
+pub fn 查询注册表键(快照: &[String], 键名: &str) -> String {
     for s in 快照 {
         for 行 in s.lines() {
             let 行 = 行.trim();
@@ -632,9 +632,9 @@ pub fn 写配置键们(条目: &[(&str, String)]) -> Result<(), String> {
 
 /// 从配置候选位置（收纳目录 → exe 旁旧位 → `%APPDATA%` 兜底）里读一个键的值。
 ///
-/// 薄包装：`配置快照()` + `查键()` —— 单键场景的便捷版。
+/// 薄包装：`配置快照()` + `查询注册表键()` —— 单键场景的便捷版。
 fn 读取键值(键名: &str) -> String {
-    查键(&配置快照(), 键名)
+    查询注册表键(&配置快照(), 键名)
 }
 
 /// 记住用户的自定义路径（落盘）。空串 = 清除。
@@ -646,19 +646,19 @@ fn 读取键值(键名: &str) -> String {
 /// ⚠️ **写不进去也不能报错**：程序目录只读（比如 Program Files 下运行）很常见，
 /// 那就退回 `%APPDATA%`；两处都不行就静默失败 —— 这个功能是便利项，
 /// 不该因为存不下来就让用户没法用 ffmpeg。
-pub fn 记住(路径: &str) -> Result<(), String> {
+pub fn 记住路径(路径: &str) -> Result<(), String> {
     let 值 = 路径.trim().replace('"', "");
     写配置键们(&[(键, 值)]).map_err(|e| T::下载_写失败(e))
 }
 
 /// 逐个候选做能力核查，返回**第一个通过的**。
 pub fn 找一个能用的(explicit: &str) -> Option<String> {
-    for c in 候选(explicit) {
+    for c in 收集候选(explicit) {
         if c != "ffmpeg" && !Path::new(&c).exists() {
             continue;
         }
         if let Some(a) = 核查缓存(&c) {
-            if a.可用() {
+            if a.判断是否可用() {
                 return Some(c);
             }
         }
@@ -828,7 +828,7 @@ pub fn 下载mui(报进度: 进度回调) -> Result<PathBuf, String> {
 /// 失败时清掉半成品与 .gz —— .gz 自身已过关，内层不符 = 数据/预期可疑，重下无意义。
 fn mui单文件兜底(源: &str, 目标: &Path, 报进度: 进度回调) -> Result<(), String> {
     let gz = 依赖目录().join("ffmpeg_mui.exe.gz");
-    直链下载(&gz, 源, MUI_GZ大小, MUI_GZ_SHA256, 报进度)?;
+    直链下载文件(&gz, 源, MUI_GZ大小, MUI_GZ_SHA256, 报进度)?;
 
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
     let 结果 = std::fs::File::open(&gz)
@@ -857,7 +857,7 @@ fn mui单文件兜底(源: &str, 目标: &Path, 报进度: 进度回调) -> Resu
 /// 完成后 SHA256 强校验；失败原因分两类：
 /// * 网络不完整 → **保留 `.part`**（下次可续）
 /// * 校验失败 → 丢弃 `.part`（数据可疑，不能续）
-pub fn 直链下载(
+pub fn 直链下载文件(
     目标: &Path,
     源: &str,
     预期大小: u64,
@@ -972,7 +972,7 @@ pub fn 直链下载(
         let _ = std::fs::remove_file(&临时);
         format!("改名失败：{e}")
     })?;
-    清缓存();
+    清理缓存();
     Ok(())
 }
 
@@ -1027,7 +1027,7 @@ pub fn 找一个能用的mui() -> Option<String> {
 ///
 /// **流式、无临时文件**：`zip::read::read_zipfile_from_stream` 把网络流当 zip 读，
 /// 每个条目边读边写；内存只占 256 KB 缓冲，**不写 `%TEMP%`**。
-pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf), String> {
+pub fn 下载文件(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf), String> {
     let 临时 = PathBuf::from(format!("{}.part", 目标.display()));
     let 目录 = 目标.parent().unwrap_or(Path::new(".")).to_path_buf();
     if !目录.exists() {
@@ -1054,7 +1054,7 @@ pub fn 下载(目标: &Path, 报进度: 进度回调) -> Result<(String, PathBuf
                     let _ = std::fs::remove_file(&临时);
                     T::下载_改名失败(e.to_string())
                 })?;
-                清缓存();
+                清理缓存();
                 return Ok((s.说明.to_string(), 目标.to_path_buf()));
             }
             Err(e) => {
@@ -1182,7 +1182,7 @@ pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进�
                             规格.后缀
                         );
                         let 落盘 = 目录.join(format!("p{i:02}.tmp"));
-                        match 拉一片(&url, 规格.片们[i], &落盘, &已完成, 总, &回调锁) {
+                        match 拉取分片(&url, 规格.片们[i], &落盘, &已完成, 总, &回调锁) {
                             Ok(()) => {
                                 最后错误.clear();
                                 break;
@@ -1212,7 +1212,7 @@ pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进�
         // 链读各片（拼接）→ gzip 流式解压 → 解压后字节边写边哈希 → 与整体 SHA 比对。
         // 免落「压缩流」中间文件；出错 = 数据可疑，同 SHA 失败处理：清空全部片重来。
         let 结果 = (|| -> Result<(), String> {
-            let 读 = 链读::打开(&目录, 规格.片们.len())
+            let 读 = 链读::打开路径(&目录, 规格.片们.len())
                 .map_err(|e| format!("打开分片失败：{e}"))?;
             解压并校验(读, &临时, 规格.整体sha)
         })();
@@ -1259,7 +1259,7 @@ pub fn 分片下载核心(目标: &Path, 规格: &分片规格, 报进度: 进�
     if let Ok(mut cb) = 回调锁.lock() {
         cb(总, 总);
     }
-    清缓存();
+    清理缓存();
     Ok(())
 }
 
@@ -1270,7 +1270,7 @@ struct 链读 {
 }
 
 impl 链读 {
-    fn 打开(目录: &Path, 片数: usize) -> std::io::Result<Self> {
+    fn 打开路径(目录: &Path, 片数: usize) -> std::io::Result<Self> {
         let mut v = Vec::with_capacity(片数);
         for i in 0..片数 {
             v.push(std::fs::File::open(目录.join(format!("p{i:02}.tmp")))?);
@@ -1341,7 +1341,7 @@ fn 解压并校验<R: Read>(源: R, 目标: &Path, 预期sha: &str) -> Result<()
 /// 下载单个分片：校验 Content-Length、流式落盘、**实时上报总进度**。
 ///
 /// 失败时把本片已累计的字节从进度里减掉（该片重来时重新计），残缺文件删除。
-fn 拉一片(
+fn 拉取分片(
     url: &str,
     预期: u64,
     落盘: &Path,
@@ -1422,7 +1422,7 @@ fn 试一个源(s: &源, 临时: &Path, 报进度: 进度回调) -> Result<(), S
     //    开始解析 local file header 的，少了这 4 字节就一定报
     //    "Invalid local file header"（实测复现过）。
     let mut 头 = [0u8; 4];
-    let n = 读满(&mut rdr, &mut 头).map_err(|e| T::下载_读流失败(e.to_string()))?;
+    let n = 读满缓冲(&mut rdr, &mut 头).map_err(|e| T::下载_读流失败(e.to_string()))?;
     if n < 4 {
         return Err(T::下载_流太短.into());
     }
@@ -1507,7 +1507,7 @@ fn 解压zip(
 
 // ── 小工具 ────────────────────────────────────────────────
 
-fn 读满(r: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
+fn 读满缓冲(r: &mut dyn Read, buf: &mut [u8]) -> std::io::Result<usize> {
     let mut n = 0;
     while n < buf.len() {
         match r.read(&mut buf[n..]) {
@@ -1791,7 +1791,7 @@ mod tests {
         std::fs::write(目录.join("p00.tmp"), b"hello ").unwrap();
         std::fs::write(目录.join("p01.tmp"), b"world").unwrap();
         std::fs::write(目录.join("p02.tmp"), b"!").unwrap();
-        let mut 读 = 链读::打开(&目录, 3).unwrap();
+        let mut 读 = 链读::打开路径(&目录, 3).unwrap();
         let mut 出 = Vec::new();
         let mut buf = [0u8; 4]; // 故意小于片长：验证跨片续读
         loop {
@@ -1912,17 +1912,17 @@ mod tests {
     #[test]
     fn 查键_边界与引号() {
         let 快照 = vec!["set_seg_pos=1\nffmpeg_path=\"D:/a b/ffmpeg.exe\"\n".to_string()];
-        assert_eq!(查键(&快照, "set_seg"), "", "set_seg 不得命中 set_seg_pos");
-        assert_eq!(查键(&快照, "set_seg_pos"), "1");
-        assert_eq!(查键(&快照, "ffmpeg_path"), "D:/a b/ffmpeg.exe", "引号须剥离");
-        assert_eq!(查键(&快照, "ffmpeg_mui_path"), "", "不得命中无关键");
+        assert_eq!(查询注册表键(&快照, "set_seg"), "", "set_seg 不得命中 set_seg_pos");
+        assert_eq!(查询注册表键(&快照, "set_seg_pos"), "1");
+        assert_eq!(查询注册表键(&快照, "ffmpeg_path"), "D:/a b/ffmpeg.exe", "引号须剥离");
+        assert_eq!(查询注册表键(&快照, "ffmpeg_mui_path"), "", "不得命中无关键");
         // 快照多文件：先到先得（优先级一致）
         let 双 = vec![
             "set_seg=4\n".to_string(),
             "ffmpeg_mui_path=C:/m.exe\nset_seg=8\n".to_string(),
         ];
-        assert_eq!(查键(&双, "set_seg"), "4", "第一个文件优先");
-        assert_eq!(查键(&双, "ffmpeg_mui_path"), "C:/m.exe", "第二个文件兜底");
+        assert_eq!(查询注册表键(&双, "set_seg"), "4", "第一个文件优先");
+        assert_eq!(查询注册表键(&双, "ffmpeg_mui_path"), "C:/m.exe", "第二个文件兜底");
     }
 
     /// 整体 SHA256 是 64 位十六进制，且**非空** ——

@@ -3,6 +3,8 @@
 //! 注意：egui 0.36 的 `eframe::App` 实现的是 `fn ui(&mut self, ui, frame)`（而不是旧版的
 //! `update(ctx, frame)`），面板也统一成了 `egui::Panel::top/bottom/left/right`。
 
+use crate::log_codes as 码;
+
 use crate::engine::{self, Analysis, Shared};
 use crate::ui_text as T;
 use crate::selftest::SelfTest;
@@ -28,7 +30,7 @@ impl 面板 {
         self as usize
     }
 
-    pub fn 名称(self) -> &'static str {
+    pub fn 取名称(self) -> &'static str {
         match self {
             面板::参数 => T::面板名_参数,
             面板::预览 => T::面板名_预览,
@@ -55,12 +57,12 @@ impl 面板 {
     /// ⚠️ 这个值同时用于「本面板不低于它」和「本面板最多占到 · 可用 − 后续面板最小值之和」，
     /// 后者才是"新面板顶开旧面板"的实现：先来的面板不许把空间吃光。
     pub fn 最小尺寸(self, 位: 停靠位) -> f32 {
-        if self == 面板::时间 && !位.是侧边() {
+        if self == 面板::时间 && !位.判断是否侧边() {
             // 时间轴画布是**固定高**（标尺 + 双序列 + 滚动条带）：面板比它矮就
             // 会把底部的滚动条带切掉。2026-10-17 用户要求「自动扩大时间轴高度
             // 让水平滚动条显示」——最小高 = 内容高，历史存过的小尺寸会被自动抬回。
             46.0 + crate::timeline::画布高
-        } else if 位.是侧边() {
+        } else if 位.判断是否侧边() {
             190.0
         } else {
             110.0
@@ -100,7 +102,7 @@ pub enum 停靠位 {
 impl 停靠位 {
     pub const 顺序: [停靠位; 4] = [停靠位::上, 停靠位::下, 停靠位::左, 停靠位::右];
 
-    pub fn 名称(self) -> &'static str {
+    pub fn 取名称(self) -> &'static str {
         match self {
            停靠位::左 => T::停靠_左,
            停靠位::右 => T::停靠_右,
@@ -110,7 +112,7 @@ impl 停靠位 {
         }
     }
 
-    pub fn 是侧边(self) -> bool {
+    pub fn 判断是否侧边(self) -> bool {
         matches!(self, 停靠位::左 | 停靠位::右)
     }
 }
@@ -162,7 +164,7 @@ pub enum 区 {
 }
 
 impl 区 {
-    pub fn 名称(self) -> &'static str {
+    pub fn 取名称(self) -> &'static str {
         match self {
             Self::编辑 => "编辑",
         }
@@ -171,7 +173,7 @@ impl 区 {
 }
 
 impl 页面 {
-    pub fn 名称(self) -> &'static str {
+    pub fn 取名称(self) -> &'static str {
         match self {
             Self::开始 => "开始",
             Self::工作 => "工作",
@@ -529,7 +531,7 @@ pub struct App {
     // 用户实测：面板任意位置一拽就换位，按设计应该只有 `⠿` 抓手能触发。
     // 在查清"是谁在吃这个拖动"之前先把功能关掉（用户要求），
     // 这几个字段与 `吸附层` / `停靠位::命中/区域` 一起保留备用，
-    // 恢复时把 `ui()` 里的 `self.吸附层(&ctx)` 与 `面板头` 里的
+    // 恢复时把 `ui()` 里的 `self.绘制吸附层(&ctx)` 与 `面板头` 里的
     // `self.拖动中 = Some(p)` 两行取消注释即可。
     #[allow(dead_code)]
     /// 正在拖动的面板
@@ -610,7 +612,7 @@ pub struct App {
 /// 时间码（PR 风）：`HH:MM:SS:FF`。
 ///
 /// `fps` 先四舍五入成整数帧率（29.97 → 30）—— 只用于显示，不影响任何计算。
-fn 时间码(帧: usize, fps: f32) -> String {
+fn 生成时间码(帧: usize, fps: f32) -> String {
     let n = (fps.round() as usize).max(1);
     let 秒 = 帧 / n;
     format!(
@@ -623,7 +625,7 @@ fn 时间码(帧: usize, fps: f32) -> String {
 }
 
 /// 对话框的主按钮（主色底 + 白字）。
-fn 主按钮(ui: &mut egui::Ui, 文: &str) -> bool {
+fn 绘制主按钮(ui: &mut egui::Ui, 文: &str) -> bool {
     let r = ui.add(
         egui::Button::new(
             egui::RichText::new(文)
@@ -637,7 +639,7 @@ fn 主按钮(ui: &mut egui::Ui, 文: &str) -> bool {
 }
 
 /// 对话框的次按钮（默认描边，尺寸跟主按钮对齐）。
-fn 次按钮(ui: &mut egui::Ui, 文: &str) -> bool {
+fn 绘制次按钮(ui: &mut egui::Ui, 文: &str) -> bool {
     ui.add(
         egui::Button::new(egui::RichText::new(文).size(14.0))
             .min_size(egui::vec2(112.0, 34.0)),
@@ -648,7 +650,7 @@ fn 次按钮(ui: &mut egui::Ui, 文: &str) -> bool {
 /// 对话框底部操作栏：左边一句弱提示，右边若干按钮（**从右往左**排）。
 ///
 /// `按钮` 里按「从右到左」的顺序返回 —— 第一个是最靠右的主按钮。
-fn 底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egui::Ui)) {
+fn 绘制底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egui::Ui)) {
     crate::theme::内部分隔线(ui);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
@@ -671,7 +673,7 @@ fn 底部栏(ui: &mut egui::Ui, 提示: &str, 按钮: impl FnOnce(&mut egui::Ui)
 }
 
 /// 采集窗里的「详情框」：浅底 + 细边，放服务端回复 / 失败原因这类等宽文本。
-fn 详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
+fn 绘制详情框(ui: &mut egui::Ui, 深: bool, 文本: &str) {
     let 底 = if 深 {
         egui::Color32::from_white_alpha(8)
     } else {
@@ -761,7 +763,7 @@ impl App {
             窗口风格: 0,
             picker_态: std::sync::Arc::new(std::sync::Mutex::new(选择器态::default())),
             插件态: std::sync::Arc::new(std::sync::Mutex::new(插件窗态::default())),
-            采集窗: 要显示窗("collect") || crate::collect::要询问(),
+            采集窗: 要显示窗("collect") || crate::collect::检查是否需要询问(),
             采集态: std::sync::Arc::new(std::sync::Mutex::new(采集窗态::default())),
             应用图标: None,
             图标已试: false,
@@ -840,7 +842,7 @@ impl App {
             cur: 0,
             playing: false,
             tab: 0,
-            // 自检浮窗**默认不弹**：它只在"有项目不通过"时才自动出现（见 `布局()` 里
+            // 自检浮窗**默认不弹**：它只在"有项目不通过"时才自动出现（见 `绘制布局()` 里
             // 的自动弹出逻辑），一切正常就不打扰用户。想强制打开：菜单 → 视图 → 能力自检。
             // `ZT_NOSELFTEST=1` 则连"不通过也不弹"（抓屏/自动化用）。
             // `ZT_SELFTEST=1` 强制弹出（调试自检本身用）。
@@ -923,7 +925,7 @@ impl App {
     ///   已开，启动后自动补下载（见方法末尾）。
     fn 恢复性能设置(&mut self) {
         let 快照 = engine::ffmpeg_setup::配置快照();
-        let 读 = |键: &str| engine::ffmpeg_setup::查键(&快照, 键);
+        let 读 = |键: &str| engine::ffmpeg_setup::查询注册表键(&快照, 键);
         let 取数 = |键: &str, 上限: usize| -> Option<usize> {
             读(键).parse::<usize>().ok().filter(|v| *v <= 上限)
         };
@@ -1038,39 +1040,18 @@ impl App {
             self.流水线 = true;
             self.导出硬件 = 1;
             变了 = true;
-            engine::push_log(
-                &self.shared,
-                "性能参数已填入历史最优默认（4 段 + GPU 混合·中后段 + 满线程 + 导出 GPU）"
-                    .to_owned(),
-            );
+            码::记日志(码::性能默认已填入, "");
             self.存性能设置(); // 同时落 perf_ver=2 记号（下次不再迁移）
         }
 
         if 变了 {
-            engine::push_log(
-                &self.shared,
-                "已恢复上次的性能设置（改哪个点哪个，改完自动记住）",
-            );
+            码::记日志(码::性能设置已恢复, "");
         }
 
         // 诊断出口：ZT_DUMP_SETTINGS=1 → 打印恢复后的设置并退出（自动化验证用，
         // 与 ZT_THEME / ZT_SIZE 等调试开关同风格）。
         if std::env::var("ZT_DUMP_SETTINGS").is_ok() {
-            crate::日志!(
-                "[设置恢复] 解码={} 计算={} 线程={} 跳SL={} 分段={} GPU混合={} GPU段位={} 自动补下载={} 跳帧={} 工作池={} NCC={} 流水线={}",
-                self.冻结解码,
-                self.冻结计算,
-                self.cpu线程,
-                self.跳过去块滤波 as u8,
-                self.分段数,
-                self.gpu混合 as u8,
-                self.gpu段位置,
-                self.自动补下载 as u8,
-                self.skip,
-                self.工作池,
-                self.ncc硬件,
-                self.流水线 as u8,
-            );
+            码::记日志(码::恢复性能设置, format!("解码={} 计算={} 线程={} 跳SL={} 分段={} GPU混合={} GPU段位={} 自动补下载={} 跳帧={} 工作池={} NCC={} 流水线={}", self.冻结解码, self.冻结计算, self.cpu线程, self.跳过去块滤波 as u8, self.分段数, self.gpu混合 as u8, self.gpu段位置, self.自动补下载 as u8, self.skip, self.工作池, self.ncc硬件, self.流水线 as u8));
             std::process::exit(0);
         }
 
@@ -1079,10 +1060,7 @@ impl App {
         // + ffmpeg_mui 现在缺失（新机器 / 文件被清理）→ 启动后自动补。
         // 首次安装 / 首次开启 GPU 混合不在此列 —— 仍需手动（点「开」）触发。
         if self.自动补下载 && self.gpu混合 && self.ffmpeg_mui.is_none() {
-            engine::push_log(
-                &self.shared,
-                "自动补下载：ffmpeg_mui 缺失且 GPU 混合已启用 —— 正在从云端补下载……",
-            );
+            码::记日志(码::自动补下载MUI, "");
             self.开始下载mui();
         }
     }
@@ -1147,7 +1125,7 @@ impl App {
     }
 
     /// 把界面上的滑块打包成引擎参数
-    fn 引擎配置(&self, fps: f32) -> engine::Cfg {
+    fn 构建引擎配置(&self, fps: f32) -> engine::Cfg {
         engine::Cfg {
             freeze_diff: self.freeze_diff,
             hud_thresh: self.hud_thresh,
@@ -1199,63 +1177,58 @@ impl App {
     //    现在**没素材就是空的**：要看数据，必须真的打开一个视频。
 
     fn start_real(&mut self, path: &str) {
-        crate::log::记日志("Info-Data-001", &[path], false);
+        码::静默记日志(码::分析开始, format!("{path}"));
         // **整个分析设置组**（12 项）—— 出问题时光看日志就能复现参数
-        crate::log::记日志(
-            "Info-Data-021",
-            &[
-                &format!("解码={}", self.冻结解码),
-                &format!("计算={}", self.冻结计算),
-                &format!("线程={}", self.cpu线程),
-                &format!("跳SL={}", self.跳过去块滤波 as u8),
-                &format!("分段={}", self.分段数),
-                &format!("GPU混合={}", self.gpu混合 as u8),
-                &format!("GPU段位={}", self.gpu段位置),
-                &format!("跳帧={}", self.skip),
-                &format!("池={}", self.工作池),
-                &format!("NCC={}", self.ncc硬件),
-                &format!("流水线={}", self.流水线 as u8),
-                &format!("自动补下载={}", self.自动补下载 as u8),
-            ],
-            false,
-        );
+        let 分析参数快照 = [
+            format!("解码={}", self.冻结解码),
+            format!("计算={}", self.冻结计算),
+            format!("线程={}", self.cpu线程),
+            format!("跳SL={}", self.跳过去块滤波 as u8),
+            format!("分段={}", self.分段数),
+            format!("GPU混合={}", self.gpu混合 as u8),
+            format!("GPU段位={}", self.gpu段位置),
+            format!("跳帧={}", self.skip),
+            format!("池={}", self.工作池),
+            format!("NCC={}", self.ncc硬件),
+            format!("流水线={}", self.流水线 as u8),
+            format!("自动补下载={}", self.自动补下载 as u8),
+        ]
+        .join(" ");
+        码::静默记日志(码::分析参数快照, format!("{分析参数快照}"));
         let ff = match engine::decode::resolve_ffmpeg("") {
             Some(p) => p,
             None => {
                 // 没有 ffmpeg 就到此为止 —— 早先会退回模拟数据，等于"假装分析成功"，
                 // 用户接着按导出才发现根本没有片子可编。宁可停在这一条红字上。
-                engine::push_log(&self.shared, T::日志_未找到ffmpeg);
+                码::记日志(码::未找到ffmpeg, "");
                 return;
             }
         };
         {
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             s.result = None;
-            s.log.clear();
+            s.日志行.clear();
         }
         self.analysis = None;
         self.cur = 0;
         self.live = None;
         self.吞吐 = 0.0;
         self.吞吐基准 = (0.0, std::time::Instant::now());
-        engine::push_log(&self.shared, T::日志_ffmpeg路径(&ff));
+        码::记日志(码::启动参数快照, T::拼装日志_ffmpeg路径(&ff));
         match engine::hud::Detector::load() {
-            Ok(d) => engine::push_log(&self.shared, T::日志_模板清单(&d.describe_templates())),
-            Err(e) => engine::push_log(&self.shared, format!("{}: {e}", T::日志_模板加载失败)),
+            Ok(d) => 码::记日志(码::启动参数快照, T::拼装日志_模板清单(&d.describe_templates())),
+            Err(e) => 码::记日志(码::模板加载失败, format!("{}: {e}", T::日志_模板加载失败)),
         }
         // ⚠️ 这个 30 只是**占位值**（探测失败时的兜底）——引擎会用 `ffmpeg -i`
         //    探到的**真帧率**覆盖它（2026-10-17「非 30fps 素材分析只有 1k」的
         //    根因就是这里硬编码 30；引擎侧修复见 `engine::spawn_real` 真帧率段）。
         let fps = 30.0f32;
-        let cfg = self.引擎配置(fps);
-        engine::push_log(
-            &self.shared,
-            T::日志_判据参数(
+        let cfg = self.构建引擎配置(fps);
+        码::记日志(码::启动参数快照, T::拼装日志_判据参数(
                 cfg.freeze_diff,
                 cfg.hud_thresh,
                 if cfg.per_frame { T::模式_逐帧 } else { T::模式_段级 },
-            ),
-        );
+            ));
         // 源视频探测（编码/分辨率/码率）—— 导出页「信息」面板用；一次性，很便宜
         self.源信息 = Some(engine::decode::probe_source_video(&ff, path));
         // 新项目 = 整个源（范围依赖帧数，跨素材不能沿用）
@@ -1264,7 +1237,7 @@ impl App {
         self.previewer = Some(engine::preview::Previewer::new(ff.clone(), path.to_string(), fps));
         self.video = Some(path.to_string());
         // 换片先把播放停掉：旧片的音频会话/墙钟都要撤，别让声音跨片跑
-        self.设播放(false);
+        self.设置播放(false);
         engine::spawn_real(self.shared.clone(), path.to_string(), ff, fps, cfg);
         self.selftest.mark("后台线程 + 进度回传", "真实 ffmpeg 任务");
     }
@@ -1273,42 +1246,33 @@ impl App {
 
     /// 起一次导出。区间来自当前逐帧状态（手动改写过的段也算数）。
     fn 开始导出(&mut self) {
-        crate::log::记日志(
-            "Info-Export-003",
-            &[
-                &format!("格式{}", self.编码格式),
-                &format!("硬件{}", self.导出硬件),
-            ],
-            true,
-        );
+        码::记日志(码::开始导出, format!("开始导出：格式{} · 硬件{}", self.编码格式, self.导出硬件), );
         // **整个导出设置组** —— 含格式/硬件/容器/音频/范围/缩放
-        crate::log::记日志(
-            "Info-Export-005",
-            &[
-                &format!("格式={}", self.编码格式),
-                &format!("硬件={}", self.导出硬件),
-                &format!("容器={}", self.container),
-                &format!("音频={}", self.keep_audio as u8),
-                &format!("音频格式={}", self.音频导出格式),
-                &format!("范围={}", self.导出范围),
-                &format!("缩放={}", self.导出缩放),
-            ],
-            false,
-        );
+        let 导出参数快照 = [
+            format!("格式={}", self.编码格式),
+            format!("硬件={}", self.导出硬件),
+            format!("容器={}", self.container),
+            format!("音频={}", self.keep_audio as u8),
+            format!("音频格式={}", self.音频导出格式),
+            format!("范围={}", self.导出范围),
+            format!("缩放={}", self.导出缩放),
+        ]
+        .join(" ");
+        码::静默记日志(码::导出参数快照, format!("{导出参数快照}"));
         let Some(arc) = self.analysis.as_ref() else {
             return;
         };
         let 视频 = match self.video.clone() {
             Some(v) => v,
             None => {
-                engine::push_log(&self.shared, "没有可导出的源视频");
+                码::记日志(码::没有可导出源视频, "");
                 return;
             }
         };
         let ff = match engine::decode::resolve_ffmpeg("") {
             Some(p) => p,
             None => {
-                engine::push_log(&self.shared, T::日志_未找到ffmpeg);
+                码::记日志(码::未找到ffmpeg, "");
                 return;
             }
         };
@@ -1327,8 +1291,8 @@ impl App {
                 .collect();
         }
         if 区间.is_empty() {
-            crate::log::记日志("Info-Export-004", &[T::导出失败_无保留区间], true);
-            engine::push_log(&self.shared, T::导出失败_无保留区间);
+            码::记日志(码::导出失败, format!("{}", T::导出失败_无保留区间));
+            码::记日志(码::导出失败, T::导出失败_无保留区间);
             return;
         }
 
@@ -1367,13 +1331,13 @@ impl App {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let (tx, rx) = std::sync::mpsc::channel();
         self.export_rx = Some(rx);
-        let sh = self.shared.clone();
+        let 共享状态 = self.shared.clone();
         {
-            let mut g = sh.lock().unwrap_or_else(|e| e.into_inner());
+            let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
             g.progress = 0.0;
             g.stage = T::阶段_导出准备.into();
         }
-        engine::export::spawn(sh, 参, ff, tx);
+        engine::export::spawn(共享状态, 参, ff, tx);
         self.selftest.mark("导出（trim+concat）", "已启动后台导出");
     }
 
@@ -1420,13 +1384,13 @@ impl App {
             return;
         }
         self.ff_探测中 = true;
-        let 候选: Vec<String> = engine::ffmpeg_setup::候选("")
+        let 候选: Vec<String> = engine::ffmpeg_setup::收集候选("")
             .into_iter()
             .filter(|c| c == "ffmpeg" || std::path::Path::new(c).exists())
             .collect();
         // 先把"文件存在"的候选写进日志（让用户看到我们看过哪儿）
         for c in &候选 {
-            engine::push_log(&self.shared, T::日志_ffmpeg候选(c, "待核查"));
+            码::记日志(码::ffmpeg候选核查, T::拼装日志_ffmpeg候选(c, "待核查"));
         }
         // 顺带清理**旧位置**（exe 旁）的历史残留 —— 收纳改造前的散落文件；
         // 收纳目录里的 .part / 分片缓存故意留着（断点续传资产，见 清理残留 文档）
@@ -1455,7 +1419,7 @@ impl App {
             let mut 报 = |已: u64, 总: u64| {
                 let _ = tx.send(T::下载消息::进度(已, 总));
             };
-            match engine::ffmpeg_setup::下载(&目标, &mut 报) {
+            match engine::ffmpeg_setup::下载文件(&目标, &mut 报) {
                 Ok((源, 路径)) => {
                     let 摘要 = engine::ffmpeg_setup::核查缓存(&路径.to_string_lossy())
                         .map(|a| a.摘要())
@@ -1495,7 +1459,7 @@ impl App {
                     let 摘要 = engine::ffmpeg_setup::核查缓存(&p)
                         .map(|a| a.摘要())
                         .unwrap_or_default();
-                    engine::push_log(&self.shared, T::日志_ffmpeg通过(&p, &摘要));
+                    码::记日志(码::ffmpeg候选核查, T::拼装日志_ffmpeg通过(&p, &摘要));
                     self.ff = Some(p);
                     self.ff_不可用原因.clear();
                     // 找到可用 ffmpeg → 如果之前只是想看视频，现在可以真的分析了
@@ -1510,12 +1474,12 @@ impl App {
                 None => {
                     // 说明"为什么不能用"：把第一个存在的候选的缺失项报出来
                     let mut 原因 = String::new();
-                    for c in engine::ffmpeg_setup::候选("") {
+                    for c in engine::ffmpeg_setup::收集候选("") {
                         if c == "ffmpeg" || !std::path::Path::new(&c).exists() {
                             continue;
                         }
                         if let Some(a) = engine::ffmpeg_setup::核查缓存(&c) {
-                            engine::push_log(&self.shared, T::日志_ffmpeg不通过(&c, &a.缺什么()));
+                            码::记日志(码::ffmpeg候选不可用, T::拼装日志_ffmpeg不通过(&c, &a.缺什么()));
                             原因 = a.缺什么();
                         }
                     }
@@ -1552,20 +1516,13 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::下载消息::完成(源, 摘要) => {
-                    crate::log::记日志(
-                        "Info-Plugin-005",
-                        &[&format!("{源}（{摘要}）")],
-                        true,
-                    );
-                    engine::push_log(&self.shared, T::日志_下载开始(&源));
-                    engine::push_log(
-                        &self.shared,
-                        T::日志_下载完成(
+                    码::记日志(码::插件下载完成, format!("{源}（{摘要}）"));
+                    码::记日志(码::组件下载进度, T::拼装日志_下载开始(&源));
+                    码::记日志(码::组件下载进度, T::拼装日志_下载完成(
                             &源,
                             &engine::ffmpeg_setup::目标路径().display().to_string(),
-                        ),
-                    );
-                    engine::push_log(&self.shared, format!("能力核查：{摘要}"));
+                        ));
+                    码::记日志(码::组件下载进度, format!("能力核查：{摘要}"));
                     self.下载 = None;
                     清 = true;
                     // 重新做一次核查，把状态条点亮
@@ -1576,8 +1533,8 @@ impl App {
                     }
                 }
                 T::下载消息::失败(e) => {
-                    crate::log::记日志("Info-Plugin-006", &[&e.to_string()], true);
-                    engine::push_log(&self.shared, format!("下载失败：{e}"));
+                    码::记日志(码::插件下载失败, format!("{e}"));
+                    码::记日志(码::组件下载失败, format!("下载失败：{e}"));
                     self.下载 = None;
                     self.ff_不可用原因 = e;
                     清 = true;
@@ -1598,15 +1555,12 @@ impl App {
     ///
     /// 触发点：用户在「GPU 混合」行点「开」但 local 无 ffmpeg —— 意图明确才下载。
     fn 开始下载mui(&mut self) {
-        crate::log::记日志("Info-Plugin-001", &[], true);
+        码::记日志(码::下载MUI, "");
         if self.mui下载.is_some() {
             return;
         }
         self.mui下载 = Some((0, 0));
-        engine::push_log(
-            &self.shared,
-            "开始从云端下载 ffmpeg_mui（约 22MB）……",
-        );
+        码::记日志(码::开始下载MUI组件, "");
         let (tx, rx) = std::sync::mpsc::channel::<T::MUI下载消息>();
         std::thread::spawn(move || {
             let r = {
@@ -1646,13 +1600,10 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::MUI下载消息::完成(p) => {
-                    engine::push_log(
-                        &self.shared,
-                        format!(
+                    码::记日志(码::组件下载进度, format!(
                             "ffmpeg_mui 下载完成：{}（已自动开启 GPU 混合）",
                             p.display()
-                        ),
-                    );
+                        ));
                     self.ffmpeg_mui = Some(p.to_string_lossy().to_string());
                     self.gpu混合 = true; // 用户点开时才触发下载 → 完成即开
                     self.存性能设置();
@@ -1663,7 +1614,7 @@ impl App {
                     }
                 }
                 T::MUI下载消息::失败(e) => {
-                    engine::push_log(&self.shared, format!("ffmpeg_mui 下载失败：{e}"));
+                    码::记日志(码::组件下载失败, format!("ffmpeg_mui 下载失败：{e}"));
                     self.mui下载 = None;
                     清 = true;
                 }
@@ -1701,10 +1652,7 @@ impl App {
             return;
         }
         self.dlss下载 = Some((缺[0].to_string(), 0, 0));
-        engine::push_log(
-            &self.shared,
-            "开始从云端下载 AI 引擎（帧生成 ~7.2MB / DLAA ~56MB，可断点续传）……".to_owned(),
-        );
+        码::记日志(码::开始下载AI引擎, "");
         let (tx, rx) = std::sync::mpsc::channel::<T::DLSS下载消息>();
         std::thread::spawn(move || {
             for 名 in 缺 {
@@ -1748,17 +1696,14 @@ impl App {
                     ctx.request_repaint_after(std::time::Duration::from_millis(80));
                 }
                 T::DLSS下载消息::完成(名, p) => {
-                    engine::push_log(
-                        &self.shared,
-                        format!("组件 {名} 就位：{}", p.display()),
-                    );
+                    码::记日志(码::组件下载进度, format!("组件 {名} 就位：{}", p.display()));
                     self.dlss下载 = None;
                     if self.show_components {
                         self.刷新组件快照();
                     }
                 }
                 T::DLSS下载消息::失败(名, e) => {
-                    engine::push_log(&self.shared, format!("组件 {名} 下载/就位失败：{e}"));
+                    码::记日志(码::组件下载失败, format!("组件 {名} 下载/就位失败：{e}"));
                     self.dlss下载 = None;
                 }
             }
@@ -1775,7 +1720,7 @@ impl App {
 
     /// 重建「插件」快照（版本读取等重操作集中在这里）。
     fn 刷新组件快照(&mut self) {
-        crate::log::记日志("Info-Plugin-003", &[], true);
+        码::记日志(码::刷新组件快照, "");
         use engine::dlss;
         let 版本串 = |p: &std::path::Path| -> String {
             dlss::读文件版本(p)
@@ -2017,7 +1962,7 @@ impl App {
     /// 下载指定插件的全部缺失项（工具→云端直链；引擎→先借用、借不到再下载）。
     fn 开始下载插件(&mut self, 组成: &'static [(&'static str, &'static str)]) {
         let 首 = 组成.first().map(|(n, _)| *n).unwrap_or("?");
-        crate::log::记日志("Info-Plugin-004", &[首], true);
+        码::记日志(码::下载插件开始, format!("{首}"));
         if self.dlss下载.is_some() {
             return;
         }
@@ -2026,10 +1971,7 @@ impl App {
             return;
         }
         self.dlss下载 = Some((缺[0].to_string(), 0, 0));
-        engine::push_log(
-            &self.shared,
-            format!("开始下载插件组件（{} 项缺失，可断点续传）……", 缺.len()),
-        );
+        码::记日志(码::组件下载进度, format!("开始下载插件组件（{} 项缺失，可断点续传）……", 缺.len()));
         let (tx, rx) = std::sync::mpsc::channel::<T::DLSS下载消息>();
         std::thread::spawn(move || {
             for 名 in 缺 {
@@ -2080,7 +2022,7 @@ impl App {
     /// 另一种 apartment 初始化过 COM，直接同步调用会冲突（RPC_E_CHANGED_MODE）
     /// —— 这正是一点「系统对话框」就闪退的原因。改成独立线程 + channel 回传。
     fn open_system_dialog(&mut self) {
-        crate::log::记日志("Info-UI-011", &[], false);
+        码::静默记日志(码::系统对话框, "打开系统文件对话框");
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let r = rfd::FileDialog::new()
@@ -2211,7 +2153,7 @@ impl App {
                 }
             }
             if 取了 {
-                engine::push_log(&self.shared, "分析结果已回传界面（预览/时间轴就绪）".to_owned());
+                码::记日志(码::分析结果已回传, "");
                 // 分析完成即存盘（用户定）；刚打开存档的那一次跳过
                 self.分析后存盘();
             }
@@ -2257,11 +2199,11 @@ impl App {
             let s = p.to_string_lossy().to_string();
             if 是ffmpeg {
                 // 记住 + 立刻重新检测，让状态条当场反映结果
-                match engine::ffmpeg_setup::记住(&s) {
-                    Ok(()) => engine::push_log(&self.shared, T::ffmpeg_自定义已存(&s)),
-                    Err(e) => engine::push_log(&self.shared, T::ffmpeg_自定义存不下(&e)),
+                match engine::ffmpeg_setup::记住路径(&s) {
+                    Ok(()) => 码::记日志(码::自定义FFmpeg路径, T::ffmpeg_自定义已存(&s)),
+                    Err(e) => 码::记日志(码::自定义FFmpeg路径保存失败, T::ffmpeg_自定义存不下(&e)),
                 }
-                engine::ffmpeg_setup::清缓存();
+                engine::ffmpeg_setup::清理缓存();
                 self.ff = None;
                 self.ff_已检测 = false;
                 self.ff_不可用原因.clear();
@@ -2332,7 +2274,7 @@ impl App {
                         ui.close();
                     }
                     if ui.button(T::编辑_清空日志).clicked() {
-                        self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.clear();
+                        self.shared.lock().unwrap_or_else(|e| e.into_inner()).日志行.clear();
                         ui.close();
                     }
                 });
@@ -2344,11 +2286,7 @@ impl App {
                         .on_hover_text(T::说明_帧差);
                     crate::theme::内部分隔线(ui);
                     if ui.checkbox(&mut self.dark, T::视图_深色主题).changed() {
-                        crate::log::记日志(
-                            "Info-UI-006",
-                            &[if self.dark { "深色" } else { "浅色" }],
-                            true,
-                        );
+                        码::记日志(码::切换主题, format!("{}", if self.dark { "深色" } else { "浅色" }), );
                         let ctx = ui.ctx().clone();
                         crate::theme::应用(&ctx, self.dark);
                         self.selftest.mark("浅色/深色主题切换", "已切换");
@@ -2370,7 +2308,7 @@ impl App {
                                     false,
                                     self.窗口风格,
                                 ) {
-                                    crate::log::记日志("Warn-UI-003", &[&format!("{e}（下次开窗生效）")], true);
+                                    码::记日志(码::窗口风格切换失败, format!("{e}（下次开窗生效）"));
                                 }
                                 ui.close();
                             }
@@ -2389,7 +2327,7 @@ impl App {
                     //     for p in 面板::全部 {
                     //         let 当前 = self.停靠[p.序号()];
                     //         ui.menu_button(
-                    //             format!("{}　·　{}", p.名称(), 当前.名称()),
+                    //             format!("{}　·　{}", p.取名称(), 当前.取名称()),
                     //             |ui| {
                     //                 for 位 in [
                     //                     停靠位::左,
@@ -2399,10 +2337,10 @@ impl App {
                     //                     停靠位::中,
                     //                 ] {
                     //                     if ui
-                    //                         .selectable_label(当前 == 位, 位.名称())
+                    //                         .selectable_label(当前 == 位, 位.取名称())
                     //                         .clicked()
                     //                     {
-                    //                         self.停靠到(p, 位);
+                    //                         self.停靠面板到(p, 位);
                     //                         ui.close();
                     //                     }
                     //                 }
@@ -2422,7 +2360,7 @@ impl App {
                     ui.menu_button(T::菜单_面板焦点, |ui| {
                         for p in 面板::全部 {
                             if ui
-                                .selectable_label(self.焦点面板 == Some(p), p.名称())
+                                .selectable_label(self.焦点面板 == Some(p), p.取名称())
                                 .clicked()
                             {
                                 self.焦点面板 = Some(p);
@@ -2490,7 +2428,7 @@ impl App {
                             ui.label(T::ffmpeg_检测中);
                         }
                     }
-                    // 就绪
+                    // 判断是否就绪
                     (Some(p), None, _) => {
                         let ok = egui::Color32::from_rgb(80, 190, 110);
                         let 摘要 = engine::ffmpeg_setup::核查缓存(p)
@@ -2538,7 +2476,7 @@ impl App {
                     .on_hover_text(T::ffmpeg_重新检测_提示)
                     .clicked()
                 {
-                    engine::ffmpeg_setup::清缓存();
+                    engine::ffmpeg_setup::清理缓存();
                     self.ff_已检测 = false;
                     self.ff_不可用原因.clear();
                 }
@@ -2563,10 +2501,10 @@ impl App {
                     .on_hover_text(T::ffmpeg_自定义提示(&当前))
                     .clicked()
                 {
-                    if let Err(e) = engine::ffmpeg_setup::记住("") {
-                        engine::push_log(&self.shared, T::ffmpeg_自定义存不下(&e));
+                    if let Err(e) = engine::ffmpeg_setup::记住路径("") {
+                        码::记日志(码::自定义FFmpeg路径保存失败, T::ffmpeg_自定义存不下(&e));
                     } else {
-                        engine::push_log(&self.shared, T::ffmpeg_自定义已清);
+                        码::记日志(码::自定义FFmpeg路径, T::ffmpeg_自定义已清);
                     }
                     self.ff_已检测 = false;
                     self.ff = None;
@@ -2793,12 +2731,12 @@ impl App {
                     {
                         let 名: Vec<String> = engine::hw::解码硬件表
                             .iter()
-                            .map(|h| h.显示名())
+                            .map(|h| h.取显示名())
                             .collect();
                         let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
                         let 说: Vec<String> = engine::hw::解码硬件表
                             .iter()
-                            .map(|h| h.说明())
+                            .map(|h| h.取说明())
                             .collect();
                         let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
                         if let Some(i) = crate::theme::属性下拉(
@@ -2816,7 +2754,7 @@ impl App {
                             self.冻结解码 = 解;
                             self.冻结计算 = 算;
                             self.selftest
-                                .mark("冻结解码硬件下拉", engine::hw::解码硬件表[解].短名());
+                                .mark("冻结解码硬件下拉", engine::hw::解码硬件表[解].取短名());
                             if 连累了计算 {
                                 self.selftest.mark(
                                     "联动",
@@ -2837,12 +2775,12 @@ impl App {
                     {
                         let 名: Vec<String> = engine::hw::计算硬件表
                             .iter()
-                            .map(|h| h.显示名())
+                            .map(|h| h.取显示名())
                             .collect();
                         let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
                         let 说: Vec<String> = engine::hw::计算硬件表
                             .iter()
-                            .map(|h| h.说明())
+                            .map(|h| h.取说明())
                             .collect();
                         let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
                         if let Some(i) = crate::theme::属性下拉(
@@ -2860,7 +2798,7 @@ impl App {
                             self.冻结解码 = 解;
                             self.冻结计算 = 算;
                             self.selftest
-                                .mark("冻结计算硬件下拉", engine::hw::计算硬件表[算].短名());
+                                .mark("冻结计算硬件下拉", engine::hw::计算硬件表[算].取短名());
                             if 带上了解码 {
                                 self.selftest.mark(
                                     "联动",
@@ -2924,7 +2862,7 @@ impl App {
                     {
                         // 下标 0 = CPU（`hw::解码硬件表` 的顺序即契约）
                         let 解码是cpu = self.冻结解码 == 0;
-                        let 卡因 = 段版可用(self.use_hud, self.工作池, 解码是cpu);
+                        let 卡因 = 判断段版是否可用(self.use_hud, self.工作池, 解码是cpu);
                         let 浮层 = match 卡因 {
                             Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_分段数),
                             None => T::说明_分段数.to_owned(),
@@ -2960,7 +2898,7 @@ impl App {
                     // 输出逐字节等价（B59 全片 md5）。依赖：段版可用 + ffmpeg_mui。
                     // 缺 ffmpeg 时**不置灰**：点「开」= 从云端下载（约 22MB 单文件，完成自动开）。
                     {
-                        let 硬卡因 = 段版可用(self.use_hud, self.工作池, self.冻结解码 == 0);
+                        let 硬卡因 = 判断段版是否可用(self.use_hud, self.工作池, self.冻结解码 == 0);
                         let 缺ffmpeg = self.ffmpeg_mui.is_none();
                         let 下载中 = self.mui下载.is_some();
                         let 浮层 = if let Some(因) = 硬卡因 {
@@ -3014,7 +2952,7 @@ impl App {
 
                     // ── GPU 段位置：末尾段（通用）/ 中后段（抹平内容慢段，实测更快）──
                     {
-                        let 混合卡因 = gpu混合可用(
+                        let 混合卡因 = 判断GPU混合是否可用(
                             self.use_hud,
                             self.工作池,
                             self.冻结解码 == 0,
@@ -3097,12 +3035,12 @@ impl App {
                     {
                         let 名: Vec<String> = engine::hud::计算硬件::表
                             .iter()
-                            .map(|c| c.显示名())
+                            .map(|c| c.取显示名())
                             .collect();
                         let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
                         let 说: Vec<String> = engine::hud::计算硬件::表
                             .iter()
-                            .map(|c| c.说明())
+                            .map(|c| c.取说明())
                             .collect();
                         let 说: Vec<&str> = 说.iter().map(String::as_str).collect();
                         if let Some(i) = crate::theme::属性下拉(
@@ -3117,7 +3055,7 @@ impl App {
                         ) {
                             self.ncc硬件 = i;
                             self.selftest
-                                .mark("NCC计算硬件", engine::hud::计算硬件::表[i].短名());
+                                .mark("NCC计算硬件", engine::hud::计算硬件::表[i].取短名());
                             self.存性能设置();
                         }
                     }
@@ -3129,7 +3067,7 @@ impl App {
                     // 不满足就整行置灰 + 浮层解释原因，且显示**实际生效值**（关）——
                     // 别让用户以为设了没生效。引擎侧也有一层兜底 + 留痕（CLI 用）。
                     // 2026-10-15 管线重排：置底（它不在主路径上）。
-                    let 流水线卡因 = 流水线可用(self.use_hud, self.冻结解码 == 0);
+                    let 流水线卡因 = 判断流水线是否可用(self.use_hud, self.冻结解码 == 0);
                     let 流水线浮层 = match 流水线卡因 {
                         Some(因) => format!("【当前不可用】{因}\n\n{}", T::说明_流水线),
                         None => T::说明_流水线.to_owned(),
@@ -3300,11 +3238,11 @@ impl App {
         {
             let 名: Vec<&str> = engine::export::编码格式表
                 .iter()
-                .map(|f| f.名称())
+                .map(|f| f.取名称())
                 .collect();
             let 说: Vec<&str> = engine::export::编码格式表
                 .iter()
-                .map(|f| f.说明())
+                .map(|f| f.取说明())
                 .collect();
             if let Some(i) = crate::theme::属性下拉(
                 ui,
@@ -3318,7 +3256,7 @@ impl App {
             ) {
                 self.编码格式 = i;
                 self.selftest
-                    .mark("编码格式下拉", engine::export::编码格式表[i].名称());
+                    .mark("编码格式下拉", engine::export::编码格式表[i].取名称());
                 self.存性能设置();
             }
         }
@@ -3326,17 +3264,17 @@ impl App {
             // 显示名是**运行时**拼的（带本机 CPU/GPU 型号）
             let 名: Vec<String> = engine::export::导出硬件表
                 .iter()
-                .map(|h| h.显示名())
+                .map(|h| h.取显示名())
                 .collect();
             let 名: Vec<&str> = 名.iter().map(String::as_str).collect();
             let 说: Vec<&str> =
-                engine::export::导出硬件表.iter().map(|h| h.说明()).collect();
+                engine::export::导出硬件表.iter().map(|h| h.取说明()).collect();
             // DLSS 需要系统里有超分引擎（NVIDIA App）或已复制到收纳目录 ——
             // 缺引擎就置灰（看得见、点不着、有说明）。
             let 禁项: Vec<usize> = engine::export::导出硬件表
                 .iter()
                 .enumerate()
-                .filter(|(_, h)| !h.可用())
+                .filter(|(_, h)| !h.判断是否可用())
                 .map(|(i, _)| i)
                 .collect();
             if let Some(i) = crate::theme::属性下拉(
@@ -3351,7 +3289,7 @@ impl App {
             ) {
                 self.导出硬件 = i;
                 self.selftest
-                    .mark("导出硬件下拉", engine::export::导出硬件表[i].短名());
+                    .mark("导出硬件下拉", engine::export::导出硬件表[i].取短名());
                 self.存性能设置();
                 // ★ 首次启用 DLSS：后台把 AI 超分引擎从 NVIDIA App 复制到
                 //   收纳目录（仅日志提示；导出时还会兜底检查一次）。
@@ -3359,12 +3297,11 @@ impl App {
                 if engine::export::导出硬件表[i] == engine::export::导出硬件::DLSS
                     && !engine::dlss::本地引擎().is_file()
                 {
-                    let sh = self.shared.clone();
                     std::thread::spawn(move || match engine::dlss::确保引擎() {
-                        Ok(true) => engine::push_log(&sh, T::日志_超分引擎已复制),
+                        Ok(true) => 码::记日志(码::超分引擎已复制, ""),
                         Ok(false) => {}
                         Err(e) => {
-                            engine::push_log(&sh, format!("AI 超分引擎复制失败：{e}"))
+                            码::记日志(码::超分引擎复制失败, format!("AI 超分引擎复制失败：{e}"))
                         }
                     });
                 }
@@ -3382,11 +3319,11 @@ impl App {
                 == Some(&engine::export::导出硬件::DLSS);
             let 名: Vec<&str> = engine::export::编码效率表
                 .iter()
-                .map(|m| m.名称())
+                .map(|m| m.取名称())
                 .collect();
             let 说: Vec<&str> = engine::export::编码效率表
                 .iter()
-                .map(|m| m.说明())
+                .map(|m| m.取说明())
                 .collect();
             let 浮层 = if dlss {
                 format!(
@@ -3409,7 +3346,7 @@ impl App {
                 self.编码效率 = i;
                 self.selftest.mark(
                     "编码效率选择",
-                    engine::export::编码效率表[i].名称(),
+                    engine::export::编码效率表[i].取名称(),
                 );
                 self.存性能设置();
             }
@@ -3421,11 +3358,11 @@ impl App {
                 == Some(&engine::export::导出硬件::DLSS);
             let 名: Vec<&str> = engine::export::超分倍数表
                 .iter()
-                .map(|m| m.名称())
+                .map(|m| m.取名称())
                 .collect();
             let 说: Vec<&str> = engine::export::超分倍数表
                 .iter()
-                .map(|m| m.说明())
+                .map(|m| m.取说明())
                 .collect();
             let 浮层 = if dlss {
                 T::说明_超分分辨率.to_owned()
@@ -3444,7 +3381,7 @@ impl App {
             ) {
                 self.超分倍数 = i;
                 self.selftest
-                    .mark("超分分辨率", engine::export::超分倍数表[i].名称());
+                    .mark("超分分辨率", engine::export::超分倍数表[i].取名称());
                 self.存性能设置();
             }
         }
@@ -3453,11 +3390,11 @@ impl App {
                 == Some(&engine::export::导出硬件::DLSS);
             let 名: Vec<&str> = engine::export::插帧表
                 .iter()
-                .map(|m| m.名称())
+                .map(|m| m.取名称())
                 .collect();
             let 说: Vec<&str> = engine::export::插帧表
                 .iter()
-                .map(|m| m.说明())
+                .map(|m| m.取说明())
                 .collect();
             let 浮层 = if dlss {
                 T::说明_插帧帧率.to_owned()
@@ -3476,14 +3413,14 @@ impl App {
             ) {
                 self.插帧帧率 = i;
                 self.selftest
-                    .mark("插帧帧率", engine::export::插帧表[i].名称());
+                    .mark("插帧帧率", engine::export::插帧表[i].取名称());
                 self.存性能设置();
             }
         }
         // ── AI 引擎状态行（帧生成/DLAA 引擎借用状态 + 缺失下载）──
         {
-            let 帧生 = engine::dlss::帧生成引擎可用();
-            let dlaa = engine::dlss::dlaa引擎可用();
+            let 帧生 = engine::dlss::判断帧生成引擎是否可用();
+            let dlaa = engine::dlss::判断DLAA引擎是否可用();
             let 齐 = 帧生 && dlaa;
             let mut 触发下载 = false;
             ui.horizontal(|ui| {
@@ -3866,7 +3803,7 @@ impl App {
                 let play_txt = if self.playing { "⏸" } else { "▶" };
                 if ui.button(play_txt).on_hover_text(T::时间轴_播放暂停).clicked() {
                     let 播 = !self.playing;
-                    self.设播放(播);
+                    self.设置播放(播);
                 }
                 if ui.button("▶|").on_hover_text(T::时间轴_下一帧).clicked() {
                     if let Some(a) = &self.analysis {
@@ -3944,7 +3881,7 @@ impl App {
     ///
     /// 取自 `Analysis.source`（ffmpeg 那边存的是完整路径），
     /// 这里只取文件名主干，避免标题行被一长串 `D:\Users\…` 撑爆。
-    fn 视频名(&self) -> String {
+    fn 取视频名(&self) -> String {
         let 全 = self
             .analysis
             .as_ref()
@@ -3982,7 +3919,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.add_space(2.0);
                 // 标题 = 视频文件名（没导入视频时才是「预览」）
-                ui.label(egui::RichText::new(self.视频名()).strong());
+                ui.label(egui::RichText::new(self.取视频名()).strong());
                 ui.weak(match &self.analysis {
                     Some(a) => T::预览_来源(&a.source),
                     None => T::预览_无数据.into(),
@@ -4157,7 +4094,7 @@ impl App {
             ui.label(T::日志_过滤);
             ui.add(egui::TextEdit::singleline(&mut self.log_filter).desired_width(200.0));
             if ui.button(T::日志_复制全部).clicked() {
-                let txt = self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.join("\n");
+                let txt = self.shared.lock().unwrap_or_else(|e| e.into_inner()).日志行.join("\n");
                 ui.ctx().copy_text(txt);
                 self.selftest.mark("剪贴板读写", "已复制日志");
             }
@@ -4169,7 +4106,7 @@ impl App {
             .show(ui, |ui| {
                 // 日志行**不折行** —— 长了就横向滚（与段表同口径；2026-10-17）
                 ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                let logs = self.shared.lock().unwrap_or_else(|e| e.into_inner()).log.clone();
+                let logs = self.shared.lock().unwrap_or_else(|e| e.into_inner()).日志行.clone();
                 let f = self.log_filter.to_lowercase();
                 for l in logs.iter().filter(|l| f.is_empty() || l.to_lowercase().contains(&f)) {
                     ui.monospace(l);
@@ -4252,7 +4189,7 @@ impl App {
             let 关于标 = egui::Id::new(("关于首次", i));
             if ctx.data(|d| d.get_temp::<bool>(关于标)).is_none() {
                 ctx.data_mut(|d| d.insert_temp(关于标, true));
-                crate::log::记日志("Info-UI-010", &[T::帮助_条目[i]], true);
+                码::记日志(码::打开关于页, format!("{}", T::帮助_条目[i]));
             }
             // ── **原生窗口**（2026-10-20 用户：用 Windows 原生）──
             // 应用内 `egui::Window` 是画布上的区域（没有 HWND），标题栏只能自绘；
@@ -4412,8 +4349,8 @@ impl App {
                                             .desired_width(f32::INFINITY),
                                     );
                                     ui.add_space(22.0);
-                                    底部栏(ui, "以后可以在 ini 里改", |ui| {
-                                        if 主按钮(ui, "同意并上传") {
+                                    绘制底部栏(ui, "以后可以在 ini 里改", |ui| {
+                                        if 绘制主按钮(ui, "同意并上传") {
                                             // **自己不阻塞**：立刻切「上传中」，HTTP 丢线程
                                             g.阶段 = 1;
                                             g.结果.clear();
@@ -4425,30 +4362,18 @@ impl App {
                                                     邮箱: 邮箱.clone(),
                                                     已上传: false,
                                                 };
-                                                if let Err(e) = crate::collect::写(&设) {
-                                                    crate::log::记日志(
-                                                        "Warn-Core-002",
-                                                        &[&format!("写 ini：{e}")],
-                                                        true,
-                                                    );
+                                                if let Err(e) = crate::collect::写入采集设置(&设) {
+                                                    码::记日志(码::信息采集失败, format!("写 ini：{e}"));
                                                 }
-                                                crate::log::记日志("Info-Core-011", &["同意"], true);
+                                                码::记日志(码::采集选择, "同意");
                                                 let (阶段, 结果) =
-                                                    match crate::collect::上报(&邮箱) {
+                                                    match crate::collect::上报采集信息(&邮箱) {
                                                         Ok(摘) => {
-                                                            crate::log::记日志(
-                                                                "Info-Core-012",
-                                                                &[&摘],
-                                                                true,
-                                                            );
+                                                            码::记日志(码::采集上报, format!("{摘}"));
                                                             (2u8, 摘)
                                                         }
                                                         Err(e) => {
-                                                            crate::log::记日志(
-                                                                "Warn-Core-002",
-                                                                &[&e],
-                                                                true,
-                                                            );
+                                                            码::记日志(码::信息采集失败, format!("{e}"));
                                                             (3u8, e)
                                                         }
                                                     };
@@ -4460,24 +4385,16 @@ impl App {
                                             });
                                         }
                                         ui.add_space(12.0);
-                                        if 次按钮(ui, "暂不上传") {
+                                        if 绘制次按钮(ui, "暂不上传") {
                                             let 设 = crate::collect::采集设置 {
                                                 同意: 2,
                                                 邮箱: g.邮箱.clone(),
                                                 已上传: false,
                                             };
-                                            if let Err(e) = crate::collect::写(&设) {
-                                                crate::log::记日志(
-                                                    "Warn-Core-002",
-                                                    &[&format!("写 ini：{e}")],
-                                                    true,
-                                                );
+                                            if let Err(e) = crate::collect::写入采集设置(&设) {
+                                                码::记日志(码::信息采集失败, format!("写 ini：{e}"));
                                             }
-                                            crate::log::记日志(
-                                                "Info-Core-011",
-                                                &["暂不上传"],
-                                                true,
-                                            );
+                                            码::记日志(码::采集选择, "暂不上传");
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
                                             });
@@ -4510,10 +4427,10 @@ impl App {
                                 2 => {
                                     ui.heading("上传好了，谢谢喵");
                                     ui.add_space(12.0);
-                                    详情框(ui, ui.visuals().dark_mode, &g.结果);
+                                    绘制详情框(ui, ui.visuals().dark_mode, &g.结果);
                                     ui.add_space(22.0);
-                                    底部栏(ui, "这条已经存进数据库了", |ui| {
-                                        if 主按钮(ui, "完成") {
+                                    绘制底部栏(ui, "这条已经存进数据库了", |ui| {
+                                        if 绘制主按钮(ui, "完成") {
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
                                             });
@@ -4527,14 +4444,14 @@ impl App {
                                 _ => {
                                     ui.heading("没传上去");
                                     ui.add_space(12.0);
-                                    详情框(ui, ui.visuals().dark_mode, &g.结果);
+                                    绘制详情框(ui, ui.visuals().dark_mode, &g.结果);
                                     ui.add_space(10.0);
                                     ui.weak(
                                         "不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。",
                                     );
                                     ui.add_space(22.0);
-                                    底部栏(ui, "记录已写进日志", |ui| {
-                                        if 次按钮(ui, "关闭") {
+                                    绘制底部栏(ui, "记录已写进日志", |ui| {
+                                        if 绘制次按钮(ui, "关闭") {
                                             ui.ctx().data_mut(|d| {
                                                 d.insert_temp(egui::Id::new("采集已关"), true)
                                             });
@@ -4556,7 +4473,7 @@ impl App {
             // 只在"刚打开"那一帧记一次
             if ctx.data(|d| d.get_temp::<bool>(egui::Id::new("插件窗首次"))).is_none() {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("插件窗首次"), true));
-                crate::log::记日志("Info-UI-007", &[], true);
+                码::记日志(码::打开插件窗, "");
             }
             let 视口 = egui::ViewportId::from_hash_of("插件");
             let 关id = egui::Id::new("插件关闭");
@@ -4681,11 +4598,7 @@ impl App {
                                 ui.add_space(8.0);
                                 let (点名, 点钮) = 插件行(ui, T::插件_项名(i), 当前, 按钮);
                                 if 点名 {
-                                    crate::log::记日志(
-                                        "Info-UI-009",
-                                        &[T::插件_项名(i)],
-                                        true,
-                                    );
+                                    码::记日志(码::插件详情, format!("{}", T::插件_项名(i)));
                                     g.动作 = 10 + i as u8;
                                 }
                                 if 点钮 {
@@ -4712,7 +4625,7 @@ impl App {
                 .is_none()
             {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("选择器首次"), true));
-                crate::log::记日志("Info-UI-008", &[], true);
+                码::记日志(码::打开选择器, "");
             }
             // ── 文件选择器：**原生窗口**（2026-10-20 改造）──
             let 视口 = egui::ViewportId::from_hash_of("文件选择器");
@@ -4895,8 +4808,8 @@ impl App {
                                 Some(p) => p.display().to_string(),
                                 None => T::选择器_未选择.to_string(),
                             };
-                            底部栏(ui, &选中提示, |ui| {
-                                if 主按钮(ui, T::选择器_分析) {
+                            绘制底部栏(ui, &选中提示, |ui| {
+                                if 绘制主按钮(ui, T::选择器_分析) {
                                     g.动作 = 1;
                                 }
                             });
@@ -4932,7 +4845,7 @@ impl App {
                     .is_none()
                 {
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("导出结果首次"), true));
-                    crate::log::记日志("Info-Export-002", &[], true);
+                    码::记日志(码::导出结果弹窗, "");
                 }
                 let 构 = egui::ViewportBuilder::default()
                     .with_title(T::导出结果_窗口标题)
@@ -5004,8 +4917,8 @@ impl App {
                                 }
                             }
                             ui.add_space(22.0);
-                            底部栏(ui, "", |ui| {
-                                if 主按钮(ui, T::导出结果_确定) {
+                            绘制底部栏(ui, "", |ui| {
+                                if 绘制主按钮(ui, T::导出结果_确定) {
                                     ui.ctx()
                                         .data_mut(|d| d.insert_temp(关id, true));
                                 }
@@ -5080,7 +4993,7 @@ impl App {
                     egui::UserData::default(),
                 ));
                 self.调试截图 = Some((路径, 延迟, true));
-                crate::log::记日志("Info-Core-005", &[&延迟.to_string()], false);
+                码::静默记日志(码::截图请求, format!("截图已请求（{延迟}s 到点）"));
             }
             return;
         }
@@ -5094,8 +5007,8 @@ impl App {
         match 图 {
             Some(img) => {
                 match 存png(&路径, &img) {
-                    Ok(()) => crate::log::记日志("Info-Core-006", &[&路径], false),
-                    Err(e) => crate::log::记日志("Warn-UI-002", &[&e.to_string()], true),
+                    Ok(()) => 码::静默记日志(码::截图已存, format!("{路径}")),
+                    Err(e) => 码::记日志(码::截图存盘失败, format!("{e}")),
                 }
                 self.调试截图 = None;
             }
@@ -5161,7 +5074,7 @@ impl App {
         }
         if space {
             let 播 = !self.playing;
-            self.设播放(播);
+            self.设置播放(播);
         }
         if left || right || home || end || space || ctrl_o {
             self.selftest.mark("快捷键", "空格/←/→/Home/End/Ctrl+O");
@@ -5208,11 +5121,11 @@ impl App {
     // 不像旧版 `dt*60` 在 30fps 素材上跑 2 倍速还跳帧）。
 
     /// 统一开关播放（▶ 按钮与空格都走这里）。
-    fn 设播放(&mut self, 播: bool) {
+    fn 设置播放(&mut self, 播: bool) {
         self.playing = 播;
         if 播 {
             self.音频追帧 = None;
-            self.起播音(self.cur);
+            self.启动播音(self.cur);
         } else {
             self.播音 = None; // Drop：杀 ffmpeg + 停声
             self.播放起跑 = None;
@@ -5221,7 +5134,7 @@ impl App {
     }
 
     /// 起一个「从 起帧 开始」的音频会话；无音轨 / 失败 → 墙钟兜底（绝不静默卡住）。
-    fn 起播音(&mut self, 起帧: usize) {
+    fn 启动播音(&mut self, 起帧: usize) {
         self.播音 = None;
         self.播放起跑 = None;
         let (有音频, fps) = match self.analysis.as_ref() {
@@ -5245,7 +5158,7 @@ impl App {
         match engine::audio::播音::起(&ff, &视频, fps, 起帧) {
             Ok(b) => self.播音 = Some(b),
             Err(e) => {
-                engine::push_log(&self.shared, crate::ui_text::日志_音频降级(&e));
+                码::记日志(码::音频链降级, crate::ui_text::拼装日志_音频降级(&e));
                 self.播放起跑 = Some((std::time::Instant::now(), 起帧));
             }
         }
@@ -5265,7 +5178,7 @@ impl App {
                 return; // 还在拖：画面跟手，音频先冻着
             }
             self.音频追帧 = None;
-            self.起播音(f);
+            self.启动播音(f);
             return;
         }
         // 推一把音频会话（首块数据到了才开设备/起播，避免先播"假静音"）
@@ -5276,7 +5189,7 @@ impl App {
             }
         }
         if let Some(e) = 错 {
-            engine::push_log(&self.shared, crate::ui_text::日志_音频降级(&e));
+            码::记日志(码::音频链降级, crate::ui_text::拼装日志_音频降级(&e));
             self.播音 = None;
             self.播放起跑 = Some((std::time::Instant::now(), self.cur));
         }
@@ -5308,7 +5221,7 @@ impl App {
         }
         if 回环 {
             self.cur = 0;
-            self.起播音(0);
+            self.启动播音(0);
         }
     }
 
@@ -5321,7 +5234,7 @@ impl App {
                 .collect()
         });
         if let Some(p) = dropped.first() {
-            engine::push_log(&self.shared, format!("{} {}", T::日志_拖入文件, p));
+            码::记日志(码::拖入文件, format!(" {p}"));
             let p = p.clone();
             if self.新建窗 {
                 // 新建项目窗口开着 → 拖进来的视频当源（不直接开分析）
@@ -5353,7 +5266,7 @@ impl 停靠位 {
     /// ⚠️ 拖拽改停靠位暂时停用（见 `App::ui` 里的说明），这里连带没人调用了 ——
     /// 代码整段保留，恢复时去掉 `allow` 即可。
     #[allow(dead_code)]
-    pub fn 区域(self, 全: egui::Rect, 边: f32) -> egui::Rect {
+    pub fn 取区域(self, 全: egui::Rect, 边: f32) -> egui::Rect {
         let w = 全.width();
         let h = 全.height();
         match self {
@@ -5379,7 +5292,7 @@ impl 停靠位 {
 
     /// 指针命中的停靠位 —— **命中判定唯一入口**。
     ///
-    /// 逻辑就是「按 区域() 的矩形求包含」，于是高亮画哪儿、指针判定就准到哪儿，
+    /// 逻辑就是「按 取区域() 的矩形求包含」，于是高亮画哪儿、指针判定就准到哪儿，
     /// 不会再出现「高亮看着在左边、松手却落到中央」这类错位。
     ///
     /// 判定顺序：先四个边带（**矮/窄的一边优先**，即上下带比左右带先判，
@@ -5388,7 +5301,7 @@ impl 停靠位 {
     ///
     /// ⚠️ 同 `区域`：拖拽改停靠位停用期间没有调用点，代码保留备用。
     #[allow(dead_code)]
-    pub fn 命中(全: egui::Rect, 边: f32, pos: egui::Pos2) -> 停靠位 {
+    pub fn 判断命中(全: egui::Rect, 边: f32, pos: egui::Pos2) -> 停靠位 {
         // 角落优先给「更靠近的那条边」：比较到上下边带与左右边带的"深入程度"。
         let 上带 = 全.top() + 全.height() * 边;
         let 下带 = 全.bottom() - 全.height() * 边;
@@ -5441,7 +5354,7 @@ impl App {
     /// 改停靠位。**中央不允许空**：若把最后一个中央面板挪走，撤销这次操作。
     /// 成功时把该面板移到排列顺序最前 —— 于是它会占外侧、优先分到空间，
     /// 视觉上就是"新面板把旧面板顶开"。
-    fn 停靠到(&mut self, p: 面板, 位: 停靠位) {
+    fn 停靠面板到(&mut self, p: 面板, 位: 停靠位) {
         let 旧位 = self.停靠[p.序号()];
         if 旧位 == 位 {
             return;
@@ -5494,7 +5407,7 @@ impl App {
     //
     // 另外「浮窗不该触发」= 拖动过程中**不要弹悬停提示**（那个 tooltip 会在
     // 拖面板时跟着指针乱飘，非常挡视线）。所以提示只在 `hovered && !dragged` 时挂。
-    fn 面板头(&mut self, ui: &mut egui::Ui, p: 面板) {
+    fn 绘制面板头(&mut self, ui: &mut egui::Ui, p: 面板) {
         let 高 = ui.spacing().interact_size.y.max(20.0);
         ui.horizontal(|ui| {
             // ── 抓手：24px 宽的命中区，里面画 `⠿` ──
@@ -5547,7 +5460,7 @@ impl App {
             ui.painter_at(名).text(
                 egui::pos2(名.left() + 2.0, 名.center().y),
                 egui::Align2::LEFT_CENTER,
-                p.名称(),
+                p.取名称(),
                 egui::FontId::proportional(14.0),
                 ui.visuals().strong_text_color(),
             );
@@ -5556,8 +5469,8 @@ impl App {
         crate::theme::内部分隔线(ui);
     }
 
-    fn 面板体(&mut self, ui: &mut egui::Ui, p: 面板) {
-        self.面板头(ui, p);
+    fn 绘制面板体(&mut self, ui: &mut egui::Ui, p: 面板) {
+        self.绘制面板头(ui, p);
         // ── 滚动结构（2026-10-17 用户定案）──
         // · 操作面板：**面板级不滚动** —— 滚动条由各标签页内容自己提供，
         //   标签栏固定不动。之前外层 `ScrollArea::both` 水平一滚，会把它
@@ -5601,11 +5514,11 @@ impl App {
     /// ① 切换停靠位后（轴变了，旧 state 无意义）；② 恢复默认。
     /// 覆盖方式：把 `面板尺寸[p]` 设成目标值，并在**这一帧**传给 `default_size`，
     /// 同时清掉 egui 的 state，让它重新以新值起步。
-    fn 单面板(&mut self, ui: &mut egui::Ui, p: 面板, 位: 停靠位) {
+    fn 绘制单面板(&mut self, ui: &mut egui::Ui, p: 面板, 位: 停靠位) {
         let id = egui::Id::new(("面板", p.序号()));
         let 最小 = p.最小尺寸(位);
         // 该位此刻还剩多少可用（同侧前列的面板已经占走了一部分）
-        let 可用 = if 位.是侧边() {
+        let 可用 = if 位.判断是否侧边() {
             ui.available_width()
         } else {
             ui.available_height()
@@ -5640,10 +5553,10 @@ impl App {
         .min_size(最小)
         .max_size(上限);
         // 返回值只用来确认绘制成功；**不读它的宽高**（见上方文档）。
-        let 区 = panel.show(ui, |ui| self.面板体(ui, p));
+        let 区 = panel.show(ui, |ui| self.绘制面板体(ui, p));
         // ⚠️ 传**根层**（面板所在的那一层），别另开一层 —— 见 `面板焦点` 的说明。
         let 根层 = ui.layer_id();
-        self.面板焦点(ui.ctx(), p, 区.response.rect, 根层);
+        self.应用面板焦点(ui.ctx(), p, 区.response.rect, 根层);
     }
 
     /// 面板焦点：**事后命中判定** + 给聚焦面板描一圈 `#00A1D6`。
@@ -5658,7 +5571,7 @@ impl App {
     ///
     /// ⚠️ 必须在**面板内容画完之后**调用：拖拽分界线时指针在缝隙上，
     ///    那时矩形还未定，提前判定会把焦点给错的面板。
-    fn 面板焦点(
+    fn 应用面板焦点(
         &mut self,
         ctx: &egui::Context,
         p: 面板,
@@ -5689,9 +5602,12 @@ impl App {
             let 打在浮层上 = 顶层.is_some() && 顶层 != Some(根层);
             // 调试入口：ZT_FOCUS=1 打印焦点判定的每一步（只读，不改行为）
             if std::env::var("ZT_FOCUS").is_ok() {
-                crate::日志!(
-                    "[焦点] pt={pt:?} 顶层={顶层:?} 根层={根层:?} 区={区:?} 含={}",
-                    区.contains(pt)
+                码::记日志(
+                    码::焦点调试,
+                    format!(
+                        "焦点：pt={pt:?} 顶层={顶层:?} 根层={根层:?} 区={区:?} 含={}",
+                        区.contains(pt)
+                    ),
                 );
             }
             if !打在浮层上 && 区.contains(pt) {
@@ -5748,7 +5664,7 @@ impl App {
     /// → 所以回退到 `CentralPanel`。**要真正解决得换布局方案**：
     ///   把"四个可重排面板"改成"固定槽位"（左/中/右/下各一格），
     ///   或者整体换成 `egui::containers::Resize` 手写一套，不再依赖 egui 的 Panel 避让。
-    fn 中央区(&mut self, ui: &mut egui::Ui) {
+    fn 绘制中央区(&mut self, ui: &mut egui::Ui) {
         let 中央 = self.该位的面板(停靠位::中);
         let n = 中央.len();
         if n == 0 {
@@ -5756,16 +5672,16 @@ impl App {
         }
         for (k, p) in 中央.into_iter().enumerate() {
             if k + 1 < n {
-                self.单面板(ui, p, 停靠位::中);
+                self.绘制单面板(ui, p, 停靠位::中);
             } else {
                 // 最后一块吃剩余空间；给它一个最小高，别让内容被压成一条线
                 let 区 = egui::CentralPanel::default_margins().show(ui, |ui| {
                     ui.set_min_height(p.最小尺寸(停靠位::中));
-                    self.面板体(ui, p)
+                    self.绘制面板体(ui, p)
                 });
                 // 中央面板同样要参与焦点竞争（它在屏幕上最大，点它最自然）
                 let 根层 = ui.layer_id();
-                self.面板焦点(ui.ctx(), p, 区.response.rect, 根层);
+                self.应用面板焦点(ui.ctx(), p, 区.response.rect, 根层);
             }
         }
     }
@@ -5786,7 +5702,7 @@ impl App {
     ///
     ///    而且语义上也不该有：状态栏**贴窗口底边**，它上面是下面板、下面是窗口边缘，
     ///    没有"两个相邻面板"需要分隔 —— 面板之间的黑缝由各面板自己画。
-    fn 状态栏(&mut self, ui: &mut egui::Ui) {
+    fn 绘制状态栏(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("状态栏_固定")
             .show_separator_line(false)
             .exact_size(28.0)
@@ -5876,7 +5792,7 @@ impl App {
                     ui.add_space(16.0);
                     for p in 页面::全部 {
                         let 选 = self.当前页 == p;
-                        let mut t = egui::RichText::new(p.名称()).size(14.0);
+                        let mut t = egui::RichText::new(p.取名称()).size(14.0);
                         if 选 {
                             t = t.strong();
                         }
@@ -5976,11 +5892,11 @@ impl App {
                         名 = 文件名主干(&源);
                     }
                     g.要开 = false;
-                    crate::log::记日志("Info-Data-014", &[&名, &源], true);
+                    码::记日志(码::新建项目, format!("{名}（源：{源}）"));
                     self.当前项目 = Some(名);
                     self.新建窗 = false;
                     ctx.send_viewport_cmd_to(视口, egui::ViewportCommand::Close);
-                    crate::log::记日志("Info-UI-005", &["工作"], false);
+                    码::静默记日志(码::切换页面, "工作页");
                     self.当前页 = 页面::工作;
                     if !源.is_empty() {
                         self.start_real(&源);
@@ -6026,8 +5942,8 @@ impl App {
                     g.亚克力试过 = true;
                     if std::env::var("ZT_NO_ACRYLIC").is_err() {
                         match crate::acrylic::设亚克力(T::新建_标题, g.深色, false, 0) {
-                            Ok(()) => crate::log::记日志("Info-UI-001", &["Acrylic"], false),
-                            Err(e) => crate::log::记日志("Warn-UI-001", &[&e], true),
+                            Ok(()) => 码::静默记日志(码::亚克力成功, "亚克力已开启（Acrylic）"),
+                            Err(e) => 码::记日志(码::亚克力失败, format!("{e}")),
                         }
                     }
                 }
@@ -6193,14 +6109,14 @@ impl App {
 
     /// 打开一份存档（开始页列表 / `--open xxx.MuiSave`）。
     fn 打开存档(&mut self, 名: &str) {
-        crate::log::记日志("Info-Data-019", &[名], true);
+        码::记日志(码::打开存档, format!("{名}"));
         match crate::save::读(名) {
             Ok(sv) => {
                 if !std::path::Path::new(&sv.源).exists() {
                     // **源视频丢了要打断注意力**（用户定 2026-10-19）：走系统通知，
                     // 同码同文案进日志。不阻断：先把结果摆上来（时间轴/段还能看），
                     // 导出时自然会报错。
-                    crate::notify::通知("Warn-Data-005", &[&sv.名, &sv.源]);
+                    crate::notify::发送系统通知(码::存档源丢失, format!("存档「{}」的源视频找不到了：{}", sv.名, sv.源));
                 }
                 let a = crate::save::转分析(&sv);
                 {
@@ -6230,16 +6146,13 @@ impl App {
                 self.cur = 0;
                 // 调试：显式给了 `ZT_PAGE` 就尊重它（自动化截图要停在导出页看数据）
                 if std::env::var_os("ZT_PAGE").is_none() {
-                    crate::日志!("[Info-UI-005] 切到工作页");
+                    码::记日志(码::切换页面, "工作页");
                     self.当前页 = 页面::工作;
                 }
                 self.open_path = None;
-                engine::push_log(
-                    &self.shared,
-                    format!("已打开存档：{}（{} 帧）", sv.名, sv.帧数),
-                );
+                码::记日志(码::存档打开详情, format!("已打开存档：{}（{} 帧）", sv.名, sv.帧数));
             }
-            Err(e) => engine::push_log(&self.shared, format!("打开存档失败：{e}")),
+            Err(e) => 码::记日志(码::存档操作失败, format!("打开存档失败：{e}")),
         }
     }
 
@@ -6263,10 +6176,10 @@ impl App {
         match 结果 {
             (名, Ok(p)) => {
                 self.当前项目 = Some(名);
-                crate::log::记日志("Info-Data-017", &[&p.display().to_string()], false);
+                码::静默记日志(码::存档已保存, format!("{}", p.display()));
                 self.刷新存档索引();
             }
-            (_, Err(e)) => crate::log::记日志("Info-Data-018", &[&e], true),
+            (_, Err(e)) => 码::记日志(码::存档保存失败, format!("{e}")),
         }
     }
 
@@ -6280,7 +6193,7 @@ impl App {
         };
         match 结果 {
             (_, Ok(_)) => self.刷新存档索引(),
-            (_, Err(e)) => engine::push_log(&self.shared, format!("更新存档失败：{e}")),
+            (_, Err(e)) => 码::记日志(码::存档操作失败, format!("更新存档失败：{e}")),
         }
     }
 
@@ -6289,7 +6202,7 @@ impl App {
     }
 
     /// 开始页（抄 PR 首页）：左栏项目导航 + 中间欢迎语 / 最近使用。
-    fn 开始页(&mut self, ui: &mut egui::Ui) {
+    fn 绘制开始页(&mut self, ui: &mut egui::Ui) {
         let 蓝 = egui::Color32::from_rgb(0x2D, 0x8C, 0xFF);
         let 弱 = ui.visuals().weak_text_color();
         let 强 = ui.visuals().strong_text_color();
@@ -6549,7 +6462,7 @@ impl App {
     ///
     /// 设置项本身**不在这里写**：它们是 `导出设置_视频/_音频/_复用器/_常规` 四个方法
     /// （2026-10-19 从编辑页「参数」组 3 整块搬来），这里只负责分组与摆位。
-    fn 导出页(&mut self, ui: &mut egui::Ui) {
+    fn 绘制导出页(&mut self, ui: &mut egui::Ui) {
         // 调试口：`ZT_ZOOM=1..3` 在知道帧数后套一次预设缩放（自动化截图用）
         if std::env::var("ZT_ZOOM").is_ok() && self.视止 == 0 {
             let 帧数 = self.analysis.as_ref().map(|a| a.frames).unwrap_or(0);
@@ -6758,11 +6671,11 @@ impl App {
                     .unwrap_or("—");
                 let 格式名 = engine::export::编码格式表
                     .get(self.编码格式)
-                    .map(|f| f.名称())
+                    .map(|f| f.取名称())
                     .unwrap_or("—");
                 let 硬件名 = engine::export::导出硬件表
                     .get(self.导出硬件)
-                    .map(|h| h.短名())
+                    .map(|h| h.取短名())
                     .unwrap_or("—");
 
                 ui.horizontal_top(|ui| {
@@ -6870,7 +6783,7 @@ impl App {
                             "{} · {} 帧 · {}",
                             if self.导出范围 == 0 { T::导出_整个源 } else { T::导出_自定义 },
                             范围止 - 范围起,
-                            时间码(范围止 - 范围起, fps)
+                            生成时间码(范围止 - 范围起, fps)
                         ))
                         .size(11.0)
                         .color(弱),
@@ -6951,14 +6864,14 @@ impl App {
                 ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(时间码(self.cur.min(帧数), fps))
+                        egui::RichText::new(生成时间码(self.cur.min(帧数), fps))
                             .size(13.0)
                             .strong()
                             .color(egui::Color32::from_rgb(0x4D, 0xA6, 0xFF)),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(
-                            egui::RichText::new(时间码(帧数, fps))
+                            egui::RichText::new(生成时间码(帧数, fps))
                                 .size(13.0)
                                 .strong()
                                 .color(egui::Color32::WHITE),
@@ -7334,7 +7247,7 @@ impl App {
                                 T::提示_播放暂停,
                             ) {
                                 let 播 = !self.playing;
-                                self.设播放(播);
+                                self.设置播放(播);
                             }
                             if 小按钮(ui, T::导出_钮_下一帧, T::提示_下一帧) {
                                 self.cur = (self.cur + 1).min(帧数.saturating_sub(1));
@@ -7441,7 +7354,7 @@ impl App {
 
     // ── 总布局 ──
     /// 是否还有子窗口开着（决定主界面要不要保持重绘）。
-    fn 有子窗(&self) -> bool {
+    fn 判断有子窗(&self) -> bool {
         self.采集窗
             || self.show_components
             || self.show_picker
@@ -7450,12 +7363,12 @@ impl App {
             || self.新建窗
     }
 
-    fn 布局(&mut self, ui: &mut egui::Ui) {
+    fn 绘制布局(&mut self, ui: &mut egui::Ui) {
         // 设备信息：**启动首帧**就记一次（诊断/复现问题时要看硬件）
         if !self.设备已记 && self.frames_drawn >= 1 {
             self.设备已记 = true;
-            let 行 = crate::device::一行(crate::device::采集());
-            crate::log::记日志("Info-Core-007", &[&行], false);
+            let 行 = crate::device::拼装设备信息行(crate::device::采集设备信息());
+            码::静默记日志(码::设备信息, format!("{行}"));
         }
 
         // 颜色热更新（2026-10-20）：`依赖/颜色.ini` 改过就重载 + 重设主题。
@@ -7463,10 +7376,10 @@ impl App {
         if self.上次查颜色.elapsed().as_secs_f32() > 1.0 {
             self.上次查颜色 = std::time::Instant::now();
             if crate::palette::变了() {
-                crate::palette::重载();
+                crate::palette::重载配色();
                 let c = ui.ctx().clone();
                 crate::theme::应用(&c, self.dark);
-                crate::log::记日志("Info-UI-002", &[], false);
+                码::静默记日志(码::颜色热更新, "");
             }
         }
 
@@ -7488,7 +7401,10 @@ impl App {
                 (i.pointer.any_click(), i.pointer.interact_pos(), i.pointer.latest_pos())
             });
             if ac {
-                crate::日志!("[Info-Core-004] 帧: any_click={ac} interact_pos={ip:?} latest_pos={lp:?}");
+                码::记日志(
+                    码::调试帧,
+                    format!("any_click={ac} interact_pos={ip:?} latest_pos={lp:?}"),
+                );
             }
         }
 
@@ -7505,10 +7421,9 @@ impl App {
                 self.自检已因失败弹出 = true;
                 // 自检窗口已删（2026-10-20）：不弹窗，日志记一笔就够
                 let 名单: Vec<&str> = 失败.iter().map(|i| i.name).collect();
-                crate::日志!(
-                    "[自检] {} 项不通过：{}（已自动打开自检面板）",
-                    名单.len(),
-                    名单.join("、")
+                码::记日志(
+                    码::自检失败,
+                    format!("自检：{} 项不通过：{}（已自动打开自检面板）", 名单.len(), 名单.join("、")),
                 );
             }
         }
@@ -7542,11 +7457,11 @@ impl App {
 
         match self.当前页 {
             页面::开始 => {
-                self.开始页(ui);
+                self.绘制开始页(ui);
                 return;
             }
             页面::导出 => {
-                self.导出页(ui);
+                self.绘制导出页(ui);
                 return;
             }
             页面::工作 => {
@@ -7559,16 +7474,16 @@ impl App {
                 }
             }
         }
-        self.状态栏(ui);
+        self.绘制状态栏(ui);
 
         // 侧边与上下：上 → 下 → 左 → 右（顺序决定嵌套层级）
         for 位 in 停靠位::顺序 {
             let 列表 = self.该位的面板(位);
             for p in 列表 {
-                self.单面板(ui, p, 位);
+                self.绘制单面板(ui, p, 位);
             }
         }
-        self.中央区(ui);
+        self.绘制中央区(ui);
         // ── 拖拽改变停靠位：**暂时停用**（2026-10-10）──
         //
         // 用户实测反馈：面板**任意位置**一拽就会触发位置移动，而按设计应该只有
@@ -7592,7 +7507,7 @@ impl App {
                 egui::StrokeKind::Inside,
             );
         }
-        // self.吸附层(&ctx);
+        // self.绘制吸附层(&ctx);
     }
 
     // ── 拖动吸附覆盖层 ──
@@ -7612,7 +7527,7 @@ impl App {
     // 面板落回原位，而不是被强行吸到最近的边。
     // 暂时没人调用它（拖拽改位已停用）—— 代码整段保留，等抓手判定查清后恢复。
     #[allow(dead_code)]
-    fn 吸附层(&mut self, ctx: &egui::Context) {
+    fn 绘制吸附层(&mut self, ctx: &egui::Context) {
         let Some(拖动面板) = self.拖动中 else {
             self.吸附目标 = None;
             self.吸附候选 = None;
@@ -7643,7 +7558,7 @@ impl App {
         }
 
         let (目标, 在窗口内) = match pos {
-            Some(p) if 区域.contains(p) => (停靠位::命中(区域, 边, p), true),
+            Some(p) if 区域.contains(p) => (停靠位::判断命中(区域, 边, p), true),
             // ③ 指针移出窗口 / 无指针数据 → DragLeave：取消停靠
             _ => (停靠位::中, false),
         };
@@ -7688,7 +7603,7 @@ impl App {
             }
             // 在窗口内 + 已有稳定目标：高亮该区（**用焦点色 #00A1D6**）
             (true, Some(位)) => {
-                let 高亮 = 位.区域(区域, 边);
+                let 高亮 = 位.取区域(区域, 边);
                 // 底：焦点色低透明度铺一层，边缘比中央亮，暗示"这块会被占用"
                 painter.rect_filled(高亮, 4.0, crate::theme::焦点.linear_multiply(0.28));
                 painter.rect_stroke(
@@ -7700,7 +7615,7 @@ impl App {
                 painter.text(
                     高亮.center(),
                     egui::Align2::CENTER_CENTER,
-                    T::布局_面板在某位(拖动面板.名称(), 位.名称()),
+                    T::布局_面板在某位(拖动面板.取名称(), 位.取名称()),
                     egui::FontId::proportional(18.0),
                     egui::Color32::WHITE,
                 );
@@ -7713,7 +7628,7 @@ impl App {
             // 只有"在窗口内且目标已稳定"才真正停靠；否则视为取消，面板落回原位。
             if 在窗口内 {
                 if let Some(位) = self.吸附目标 {
-                    self.停靠到(拖动面板, 位);
+                    self.停靠面板到(拖动面板, 位);
                 }
             }
             self.拖动中 = None;
@@ -7727,7 +7642,7 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.布局(ui);
+        self.绘制布局(ui);
         // 子窗口画在所有面板之后（模态感：盖在内容上）
         let ctx = ui.ctx().clone();
         self.新建项目窗(&ctx);
@@ -7735,7 +7650,7 @@ impl eframe::App for App {
         // 子窗口里的按钮只往共享态写「动作」，由**主界面**读取并执行；
         // 但主 viewport 没事干时 egui 不会重绘 → 点了按钮永远没人处理，
         // 表现就是「控件无效」。子窗口自己的 `request_repaint` 只作用于它自己。
-        if self.有子窗() {
+        if self.判断有子窗() {
             // 尽力而为：子窗口开着时请求主 viewport 重绘。
             // （实测 `App::ui` 模式下唤不醒 ROOT，所以**真正的动作处理不要依赖它** ——
             // 子窗口的动作一律在子窗口闭包里自己做完。）
@@ -7997,7 +7912,7 @@ fn 联动硬件(动了解码: bool, 新值: usize, 另一个: usize) -> (usize, 
 ///
 /// ① **合并链生效**（= CPU 解码，默认）⇒ 两遍已被并成一遍，没有可重叠的对象；
 /// ② **HUD 关** ⇒ 第 2 遍不存在，两遍无从重叠。
-fn 流水线可用(依据hud: bool, 合并链生效: bool) -> Option<&'static str> {
+fn 判断流水线是否可用(依据hud: bool, 合并链生效: bool) -> Option<&'static str> {
     if 合并链生效 {
         Some(T::流水线_禁用于_合并链)
     } else if !依据hud {
@@ -8016,7 +7931,7 @@ fn 流水线可用(依据hud: bool, 合并链生效: bool) -> Option<&'static st
 /// ① **非 CPU 解码** ⇒ 段版挂在「合并链」路径下，CUDA 档没有该路径；
 /// ② **HUD 关** ⇒ 段版依赖 NCC 池化（没有 HUD 就没有池）；
 /// ③ **工作池 = 1（关）** ⇒ 池线程为 0，段版无法启动。
-fn 段版可用(依据hud: bool, 工作池: usize, 解码是cpu: bool) -> Option<&'static str> {
+fn 判断段版是否可用(依据hud: bool, 工作池: usize, 解码是cpu: bool) -> Option<&'static str> {
     if !解码是cpu {
         Some(T::段数_禁用于_非CPU解码)
     } else if !依据hud {
@@ -8032,13 +7947,13 @@ fn 段版可用(依据hud: bool, 工作池: usize, 解码是cpu: bool) -> Option
 ///
 /// = [`段版可用`]（同三条结构性依赖）+ 额外一条：**ffmpeg_mui 就绪**。
 /// （GPU 混合是段版的增强——把其中一段换成 NVDEC + canvasgrab 链。）
-fn gpu混合可用(
+fn 判断GPU混合是否可用(
     依据hud: bool,
     工作池: usize,
     解码是cpu: bool,
     ffmpeg_mui就绪: bool,
 ) -> Option<&'static str> {
-    if let Some(因) = 段版可用(依据hud, 工作池, 解码是cpu) {
+    if let Some(因) = 判断段版是否可用(依据hud, 工作池, 解码是cpu) {
         return Some(因);
     }
     if !ffmpeg_mui就绪 {
@@ -8100,77 +8015,77 @@ mod 联动测试 {
 
 #[cfg(test)]
 mod 流水线测试 {
-    use super::流水线可用;
+    use super::判断流水线是否可用;
 
     /// CPU 解码（默认）⇒ 合并链生效 ⇒ 两遍已被并成一遍，放行不了。
     /// 这是**设计行为**：默认体验里「流水线」就该是灰的 —— 它被合并链取代了。
     #[test]
     fn 合并链生效就禁() {
-        let 因 = 流水线可用(true, true).unwrap();
+        let 因 = 判断流水线是否可用(true, true).unwrap();
         assert!(因.contains("合并链"), "应报合并链原因，实际：{因}");
     }
 
     /// 合并链退场（CUDA 解码回到旧两遍结构）+ HUD 开 ⇒ 唯一能用的组合，放行。
     #[test]
     fn 两遍结构下放行() {
-        assert!(流水线可用(true, false).is_none());
+        assert!(判断流水线是否可用(true, false).is_none());
     }
 
     /// HUD 关 ⇒ 没有第 2 遍可重叠，开了也是空转。
     #[test]
     fn hud_关就禁() {
-        let 因 = 流水线可用(false, false).unwrap();
+        let 因 = 判断流水线是否可用(false, false).unwrap();
         assert!(因.contains("HUD"), "应报 HUD 原因，实际：{因}");
     }
 }
 
 #[cfg(test)]
 mod 段数测试 {
-    use super::段版可用;
+    use super::判断段版是否可用;
 
     /// 默认配置（CPU 解码 + HUD 开 + 工作池自动）必须放行 —— 这条不过就是默认体验坏了。
     #[test]
     fn 默认配置放行() {
-        assert!(段版可用(true, 0, true).is_none());
+        assert!(判断段版是否可用(true, 0, true).is_none());
     }
 
     /// 非 CPU 解码 ⇒ 段版没有「合并链」路径可挂，拦住。
     #[test]
     fn 非cpu解码就禁() {
-        let 因 = 段版可用(true, 0, false).unwrap();
+        let 因 = 判断段版是否可用(true, 0, false).unwrap();
         assert!(因.contains("CPU"), "应报 CPU 解码原因，实际：{因}");
     }
 
     /// HUD 关 ⇒ 没有 NCC 池化，拦住。
     #[test]
     fn hud_关就禁() {
-        let 因 = 段版可用(false, 0, true).unwrap();
+        let 因 = 判断段版是否可用(false, 0, true).unwrap();
         assert!(因.contains("HUD"), "应报 HUD 原因，实际：{因}");
     }
 
     /// 工作池 = 1（关）⇒ 池线程 0，拦住；0（自动）与 ≥2 都放行。
     #[test]
     fn 池关就禁其余放行() {
-        assert!(段版可用(true, 1, true).is_some(), "池=1 必须禁");
-        assert!(段版可用(true, 0, true).is_none(), "池=0（自动）放行");
-        assert!(段版可用(true, 4, true).is_none(), "池=4 放行");
+        assert!(判断段版是否可用(true, 1, true).is_some(), "池=1 必须禁");
+        assert!(判断段版是否可用(true, 0, true).is_none(), "池=0（自动）放行");
+        assert!(判断段版是否可用(true, 4, true).is_none(), "池=4 放行");
     }
 }
 
 #[cfg(test)]
 mod gpu混合测试 {
-    use super::gpu混合可用;
+    use super::判断GPU混合是否可用;
 
     /// 段版条件全满足 + ffmpeg_mui 就绪 → 放行。
     #[test]
     fn 就绪放行() {
-        assert!(gpu混合可用(true, 0, true, true).is_none());
+        assert!(判断GPU混合是否可用(true, 0, true, true).is_none());
     }
 
     /// ffmpeg_mui 缺失 ⇒ 拦住（文案要说清怎么补）。
     #[test]
     fn 无ffmpeg就禁() {
-        let 因 = gpu混合可用(true, 0, true, false).unwrap();
+        let 因 = 判断GPU混合是否可用(true, 0, true, false).unwrap();
         assert!(因.contains("ffmpeg"), "应报 ffmpeg 原因，实际：{因}");
     }
 
@@ -8178,15 +8093,15 @@ mod gpu混合测试 {
     #[test]
     fn 段版前置传导() {
         assert!(
-            gpu混合可用(true, 0, false, true).is_some(),
+            判断GPU混合是否可用(true, 0, false, true).is_some(),
             "非 CPU 解码必须禁"
         );
         assert!(
-            gpu混合可用(false, 0, true, true).is_some(),
+            判断GPU混合是否可用(false, 0, true, true).is_some(),
             "HUD 关必须禁"
         );
         assert!(
-            gpu混合可用(true, 1, true, true).is_some(),
+            判断GPU混合是否可用(true, 1, true, true).is_some(),
             "池=1（关）必须禁"
         );
     }

@@ -4,8 +4,10 @@
 //! 若按缓冲区长度自行切帧，一次短读就会让之后所有帧整体错位（收到剪切过的图）。
 //! 这个坑在 Python 探针里真实踩到过。
 
+use crate::log_codes as 码;
+
 use crate::engine::{
-    ffmpeg_setup, hud::Detector, hud::HudState, push_log, PreviewFrame, Shared, PROC_H, PROC_W, PX,
+    ffmpeg_setup, hud::Detector, hud::HudState, PreviewFrame, Shared, PROC_H, PROC_W, PX,
 };
 use std::collections::VecDeque;
 use std::io::{BufReader, Read};
@@ -74,7 +76,7 @@ fn probe指纹(video: &str) -> Option<(String, u64, u64)> {
 /// 老格式（只有帧数）也接受——帧率返回 0.0 = 未知，调用方会当作未命中重探一次
 /// 把帧率补齐（一次性升级成本，见 `probe_帧数率`）。
 /// 帧数 0 视为无效条目（探测成功只可能 >0，0 说明文件被手改过）。
-fn probe行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<(usize, f32)> {
+fn 判断probe行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<(usize, f32)> {
     let mut it = 行.trim().splitn(4, '|');
     let (Some(f), Some(sz), Some(mt), Some(pa)) = (it.next(), it.next(), it.next(), it.next())
     else {
@@ -114,10 +116,10 @@ fn probe合并(旧: &str, 新行: &str, 路径: &str) -> Vec<String> {
 /// 读磁盘缓存：候选文件里逐行找，命中即返回 `(帧数, 帧率)`。
 fn probe缓存_读(video: &str) -> Option<(usize, f32)> {
     let (路径, 大小, mtime) = probe指纹(video)?;
-    for p in ffmpeg_setup::旁路文件候选(probe缓存名) {
+    for p in ffmpeg_setup::收集旁路文件候选(probe缓存名) {
         let Ok(s) = std::fs::read_to_string(&p) else { continue };
         for 行 in s.lines() {
-            if let Some(果) = probe行命中(行, &路径, 大小, mtime) {
+            if let Some(果) = 判断probe行命中(行, &路径, 大小, mtime) {
                 return Some(果);
             }
         }
@@ -128,7 +130,7 @@ fn probe缓存_读(video: &str) -> Option<(usize, f32)> {
 /// 写磁盘缓存（同路径覆盖、保留其它视频条目；尽力而为，失败静默）。
 fn probe缓存_写(video: &str, frames: usize, fps: f32) {
     let Some((路径, 大小, mtime)) = probe指纹(video) else { return };
-    let 候选 = ffmpeg_setup::旁路文件候选(probe缓存名);
+    let 候选 = ffmpeg_setup::收集旁路文件候选(probe缓存名);
     let 旧 = 候选
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok())
@@ -165,12 +167,12 @@ const 地板缓存名: &str = "zanting-miao.floor.ini";
 /// 读「纯解码地板」磁盘缓存（单位：帧/秒；未测过 / 文件变了 = None）。
 pub fn 读解码地板(video: &str) -> Option<f64> {
     let (路径, 大小, mtime) = probe指纹(video)?;
-    for p in ffmpeg_setup::旁路文件候选(地板缓存名) {
+    for p in ffmpeg_setup::收集旁路文件候选(地板缓存名) {
         let Ok(s) = std::fs::read_to_string(&p) else {
             continue;
         };
         for 行 in s.lines() {
-            if let Some(fps) = 地板行命中(行, &路径, 大小, mtime) {
+            if let Some(fps) = 判断地板行命中(行, &路径, 大小, mtime) {
                 return Some(fps);
             }
         }
@@ -179,7 +181,7 @@ pub fn 读解码地板(video: &str) -> Option<f64> {
 }
 
 /// 单行是否命中（纯函数，好测）：`fps|大小|mtime|路径`，fps 必须是有限正数。
-fn 地板行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<f64> {
+fn 判断地板行命中(行: &str, 路径: &str, 大小: u64, mtime: u64) -> Option<f64> {
     let mut it = 行.trim().splitn(4, '|');
     let (Some(f), Some(sz), Some(mt), Some(pa)) = (it.next(), it.next(), it.next(), it.next())
     else {
@@ -199,7 +201,7 @@ fn 地板缓存_写(video: &str, fps: f64) {
     let Some((路径, 大小, mtime)) = probe指纹(video) else {
         return;
     };
-    let 候选 = ffmpeg_setup::旁路文件候选(地板缓存名);
+    let 候选 = ffmpeg_setup::收集旁路文件候选(地板缓存名);
     let 旧 = 候选
         .iter()
         .find_map(|p| std::fs::read_to_string(p).ok())
@@ -243,7 +245,7 @@ fn 找wrapped引擎(ffmpeg: &str) -> Option<String> {
     if 有wrapped编码器(ffmpeg) {
         return Some(ffmpeg.to_owned());
     }
-    for c in ffmpeg_setup::候选("") {
+    for c in ffmpeg_setup::收集候选("") {
         if c == "ffmpeg" || c == ffmpeg || !std::path::Path::new(&c).exists() {
             continue;
         }
@@ -917,7 +919,7 @@ fn 写进度(g: &mut Shared, n: usize, total: Option<usize>, lo: f32, hi: f32, �
 /// `MAX` 则会把坐标轴拉爆，整条曲线被压扁。
 pub const 未知帧差: f32 = 255.0;
 
-/// 跳帧状态机：每读一帧调一次 `喂()`，返回该帧是否要**真正分析**。
+/// 跳帧状态机：每读一帧调一次 `喂入数据()`，返回该帧是否要**真正分析**。
 ///
 /// 结构刻意做得很简单 —— 就是个「分析 1 跳 N」的周期，
 /// 没有任何「命中后改变节奏」的分支。补算由调用方根据 `取走待补()` 自行处理。
@@ -947,7 +949,7 @@ impl 跳帧器 {
     /// 命中与否**不影响**这个返回值 —— 无论是否命中，节奏都是恒定的
     /// 「分析 1 帧 → 跳 x 帧」。这是「要效率就接受漏删」的直接体现。
     #[must_use]
-    pub fn 喂(&mut self) -> bool {
+    pub fn 喂入数据(&mut self) -> bool {
         let i = self.已读;
         self.已读 += 1;
         if i == 0 {
@@ -982,7 +984,7 @@ impl 跳帧器 {
 ///
 /// ## 协议
 ///
-/// * 第 1 遍每定好一帧的掩码就 `发布(帧号)`（单调递增）。
+/// * 第 1 遍每定好一帧的掩码就 `发布消息(帧号)`（单调递增）。
 /// * 第 2 遍在**帧队列**里遇到第 i 帧时 `等第i帧(i)`，等到再决定算/跳过。
 ///
 /// ## 关键：为什么不会退化成串行
@@ -1019,7 +1021,7 @@ impl 帧号闸门 {
     ///
     /// 只允许**递增** —— 收到更小的帧号说明逻辑有 bug，直接忽略；
     /// 绝不让已发布进度倒退（那会让第 2 遍去等一个早已等过的帧）。
-    pub fn 发布(&self, 帧号: usize) {
+    pub fn 发布消息(&self, 帧号: usize) {
         let (锁, cv) = &*self.内;
         let mut 已 = 锁.lock().unwrap_or_else(|e| e.into_inner());
         if 帧号 > *已 {
@@ -1029,7 +1031,7 @@ impl 帧号闸门 {
     }
 
     /// 第 1 遍读完整个文件后调用 —— 之后的等待全部立即放行。
-    pub fn 收尾(&self) {
+    pub fn 收尾统计(&self) {
         self.结束.store(true, Ordering::Release);
         let (_, cv) = &*self.内;
         cv.notify_all();
@@ -1064,7 +1066,7 @@ impl 帧号闸门 {
 // ── 第 1 遍：帧差 ─────────────────────────────────────────
 
     // 逐像素平均绝对差。两帧灰度图越像，值越小（0 = 完全相同）。
-fn 帧差(a: &[u8], b: &[u8]) -> f32 {
+fn 计算帧差(a: &[u8], b: &[u8]) -> f32 {
     let mut acc = 0u32;
     for k in 0..a.len() {
         acc += (a[k] as i32 - b[k] as i32).unsigned_abs();
@@ -1156,7 +1158,7 @@ pub fn 要回补(
     // * `闸门` —— **流水线模式**下的帧号同步闸门；`None` = 串行模式（不发布）。
 ///   每定好一帧的掩码就发布一次，第 2 遍据此实时决定算/跳过。
 pub fn scan_small(
-    sh: &Arc<Mutex<Shared>>,
+    共享状态: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
     total: Option<usize>,
@@ -1182,12 +1184,12 @@ pub fn scan_small(
     let mut child = match spawn(ffmpeg, video, 滤镜, 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            push_log(sh, e);
+            码::记日志(码::解码管道失败, e);
             return;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        push_log(sh, "ffmpeg 没有给出标准输出");
+        码::记日志(码::解码管道无输出, "");
         return;
     };
     let mut r = BufReader::with_capacity(1 << 20, stdout);
@@ -1219,12 +1221,12 @@ pub fn scan_small(
             环.remove(0);
         }
 
-        if 时钟.喂() {
+        if 时钟.喂入数据() {
             // ── 本帧真正分析 ──
             let d = match &基准 {
                 // 首帧没有前帧可比，记0（与旧行为一致）
                 None => 0.0,
-                Some((_, px)) => 帧差(&buf, px),
+                Some((_, px)) => 计算帧差(&buf, px),
             };
             差.push(d);
             掩码.push(true);
@@ -1261,7 +1263,7 @@ pub fn scan_small(
                         // j 的帧差 = |frame[j] − frame[j−1]|，两者都在环里
                         // （环容 = 窗口+2 ≥ 需要的跨度）。
                         if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
-                            差[j] = 帧差(a, b);
+                            差[j] = 计算帧差(a, b);
                             掩码[j] = true;
                         }
                     } else if 跳.继承未分析() {
@@ -1314,10 +1316,10 @@ pub fn scan_small(
         // 所以最后一窗里那些帧的掩码此刻还悬着 —— 只能发布 `n-1`。
         if let Some(g) = 闸门 {
             if n >= 1 {
-                g.发布(n - 1);
+                g.发布消息(n - 1);
             }
         }
-        if let Ok(mut g) = sh.lock() {
+        if let Ok(mut g) = 共享状态.lock() {
             g.tick += 1;
             写进度(&mut g, n, total, 0.0, 0.5, 0);
             if n % 30 == 0 {
@@ -1340,7 +1342,7 @@ pub fn scan_small(
     let _ = child.wait();
     // ⚠️ 必须在两遍 join **之前**收尾 —— 否则第 2 遍片尾那几帧会等不到信号而死等。
     if let Some(g) = 闸门 {
-        g.收尾();
+        g.收尾统计();
     }
     diffs.clear();
     diffs.extend(差);
@@ -1412,7 +1414,7 @@ fn 拆_hud(帧: &[u8], dst: &mut [u8]) {
 }
 
 /// 把 HUD 结果写进**帧号槽**（池化结果乱序返回，统一按帧号落位）。
-fn 填槽(槽: &mut Vec<Option<HudState>>, j: usize, h: HudState) {
+fn 填充进度槽(槽: &mut Vec<Option<HudState>>, j: usize, h: HudState) {
     if 槽.len() <= j {
         槽.resize(j + 1, None);
     }
@@ -1471,7 +1473,7 @@ pub struct 合并产物 {
 ///
 /// `要hud=false` 时只走帧差路（hud 留空，与两遍路径「HUD 关」等价）。
 pub fn scan_合并(
-    sh: &Arc<Mutex<Shared>>,
+    共享状态: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
     total: Option<usize>,
@@ -1499,12 +1501,12 @@ pub fn scan_合并(
     let mut child = match spawn(ffmpeg, video, &合并vf, 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            push_log(sh, e);
+            码::记日志(码::解码管道失败, e);
             return;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        push_log(sh, "ffmpeg 没有给出标准输出");
+        码::记日志(码::解码管道无输出, "");
         return;
     };
     let mut r = BufReader::with_capacity(1 << 20, stdout);
@@ -1569,12 +1571,11 @@ pub fn scan_合并(
                 let rx任务 = Arc::clone(rx任务.as_ref().unwrap());
                 let tx果 = tx果.as_ref().unwrap().clone();
                 let ncc纳秒 = Arc::clone(ncc纳秒.as_ref().unwrap());
-                let sh = &sh;
                 s.spawn(move || {
-                    let det = match Detector::载(ncc档) {
+                    let det = match Detector::载入检测器(ncc档) {
                         Ok(d) => d,
                         Err(e) => {
-                            push_log(sh, format!("NCC 工作池载入失败（该 worker 退出）：{e}"));
+                            码::记日志(码::NCC工作池失败, format!("NCC 工作池载入失败（该 worker 退出）：{e}"));
                             return;
                         }
                     };
@@ -1612,10 +1613,10 @@ pub fn scan_合并(
             if 环.len() > 环容 {
                 环.remove(0);
             }
-            if 时钟.喂() {
+            if 时钟.喂入数据() {
                 let d = match &基准 {
                     None => 0.0,
-                    Some((_, px)) => 帧差(&buf[..PX], px),
+                    Some((_, px)) => 计算帧差(&buf[..PX], px),
                 };
                 差.push(d);
                 掩码.push(true);
@@ -1631,7 +1632,7 @@ pub fn scan_合并(
                         let j = *j;
                         if 位置 % 步长 == 0 {
                             if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
-                                差[j] = 帧差(a, b);
+                                差[j] = 计算帧差(a, b);
                                 掩码[j] = true;
                             }
                         } else if 跳.继承未分析() {
@@ -1672,7 +1673,7 @@ pub fn scan_合并(
                                 let h = det.detect(&p2d, 360, 150);
                                 ncc秒 += t检.elapsed().as_secs_f64();
                                 ncc次 += 1;
-                                填槽(&mut 槽, j, h);
+                                填充进度槽(&mut 槽, j, h);
                             }
                         }
                     }
@@ -1681,7 +1682,7 @@ pub fn scan_合并(
 
             // ── 进度 / 预览（单遍 = 整条进度 0..1）──
             let n = 差.len();
-            if let Ok(mut g) = sh.lock() {
+            if let Ok(mut g) = 共享状态.lock() {
                 g.tick += 1;
                 写进度(&mut g, n, total, 0.0, 1.0, 0);
                 if n % 30 == 0 {
@@ -1713,7 +1714,7 @@ pub fn scan_合并(
                         let h = det.detect(&p2d, 360, 150);
                         ncc秒 += t检.elapsed().as_secs_f64();
                         ncc次 += 1;
-                        填槽(&mut 槽, j, h);
+                        填充进度槽(&mut 槽, j, h);
                     }
                 }
             }
@@ -1728,7 +1729,7 @@ pub fn scan_合并(
     // ── 池化结果 → 落槽（按帧号，乱序到达）──
     if let Some(rx) = rx果.take() {
         for (j, h) in rx {
-            填槽(&mut 槽, j, h);
+            填充进度槽(&mut 槽, j, h);
         }
     }
     if let Some(ns) = &ncc纳秒 {
@@ -1759,16 +1760,13 @@ pub fn scan_合并(
     let _ = child.wait();
     // v2：帧哈希表写 Shared（导出侧快进锚定对位用）。
     let 表长 = 帧哈希.len();
-    if let Ok(mut g) = sh.lock() {
+    if let Ok(mut g) = 共享状态.lock() {
         g.帧哈希表 = 帧哈希;
     }
     if 表长 > 0 {
-        push_log(sh, crate::ui_text::日志_帧哈希表(表长));
+        码::记日志(码::分析进度快照, crate::ui_text::拼装日志_帧哈希表(表长));
     }
-    push_log(
-        sh,
-        crate::ui_text::日志_耗时分解("合并链", 读秒, 算秒, 读计数),
-    );
+    码::记日志(码::分析进度快照, crate::ui_text::拼装日志_耗时分解("合并链", 读秒, 算秒, 读计数));
     out.diff = 差;
     out.掩码 = 掩码;
     out.hud = hud;
@@ -1861,7 +1859,7 @@ impl 锚通道 {
         }
     }
 
-    pub fn 发布(&self, 锚: (Vec<u8>, Vec<u8>)) {
+    pub fn 发布消息(&self, 锚: (Vec<u8>, Vec<u8>)) {
         let mut g = self.槽.lock().unwrap_or_else(|e| e.into_inner());
         if g.is_none() {
             *g = Some(Ok(锚));
@@ -1878,7 +1876,7 @@ impl 锚通道 {
         self.变.notify_all();
     }
 
-    pub fn 等待(&self, 超时: std::time::Duration) -> Result<(Vec<u8>, Vec<u8>), String> {
+    pub fn 等待完成(&self, 超时: std::time::Duration) -> Result<(Vec<u8>, Vec<u8>), String> {
         let 起 = Instant::now();
         let mut g = self.槽.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -1902,7 +1900,7 @@ impl 锚通道 {
 ///
 /// 为什么要缩略：`-ss` 的像素与顺序解码有 ±4 灰阶噪声（11 万像素级），
 /// 精确哈希找不到唯一匹配；缩略图 + MAD 最近邻是稳健的（β 离线验证过）。
-fn 缩略图(p1: &[u8]) -> Vec<f32> {
+fn 取缩略图(p1: &[u8]) -> Vec<f32> {
     let mut out = vec![0f32; 22 * 40];
     for br in 0..22usize {
         for bc in 0..40usize {
@@ -1921,7 +1919,7 @@ fn 缩略图(p1: &[u8]) -> Vec<f32> {
 }
 
 /// 在缓冲缩略图里为锚缩略图找最近邻（MAD）。返回 `(位置, MAD)`。
-fn 找锚(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
+fn 寻找锚点(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
     let mut 最佳 = (0usize, f32::MAX);
     for (j, fr) in 缓冲缩.iter().enumerate() {
         let mut acc = 0f32;
@@ -1947,7 +1945,7 @@ fn 找锚(锚缩: &[f32], 缓冲缩: &[Vec<f32>]) -> (usize, f32) {
 /// 并列时自动落到一致的偏移（实测该案例 j=21 得分 0.000 精确命中真位）。
 /// 返回 `(j, 锚1 的 MAD, 锚2 的 MAD)`；`j` = 锚1（全局 S′−1）在缓冲里的位置；
 /// 缓冲不足 2 帧返回 None。
-fn 找锚对(锚1缩: &[f32], 锚2缩: &[f32], 缓冲缩: &[Vec<f32>]) -> Option<(usize, f32, f32)> {
+fn 寻找锚点对(锚1缩: &[f32], 锚2缩: &[f32], 缓冲缩: &[Vec<f32>]) -> Option<(usize, f32, f32)> {
     if 缓冲缩.len() < 2 {
         return None;
     }
@@ -2060,7 +2058,7 @@ pub fn 重放状态机(
 /// `取帧数` = `-frames:v`（放 `-i` 之后，见 [`spawn_段`]）。
 #[allow(clippy::too_many_arguments)]
 pub fn scan_合并_段(
-    sh: &Arc<Mutex<Shared>>,
+    共享状态: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
     vf: &str,
@@ -2145,12 +2143,11 @@ pub fn scan_合并_段(
             for _ in 0..池线程 {
                 let rx任务 = Arc::clone(rx任务.as_ref().unwrap());
                 let tx果 = tx果.as_ref().unwrap().clone();
-                let sh = &sh;
                 s.spawn(move || {
-                    let det = match Detector::载(ncc档) {
+                    let det = match Detector::载入检测器(ncc档) {
                         Ok(d) => d,
                         Err(e) => {
-                            push_log(sh, format!("段内 NCC 池载入失败（该 worker 退出）：{e}"));
+                            码::记日志(码::NCC工作池失败, format!("段内 NCC 池载入失败（该 worker 退出）：{e}"));
                             return;
                         }
                     };
@@ -2192,13 +2189,13 @@ pub fn scan_合并_段(
             let 邻 = 小环
                 .back()
                 .filter(|(q, _)| *q + 1 == p)
-                .map(|(_, v)| 帧差(p1, v))
+                .map(|(_, v)| 计算帧差(p1, v))
                 .unwrap_or(0.0);
             let 周 = if p >= 周期 {
                 小环
                     .iter()
                     .find(|(q, _)| *q + 周期 == p)
-                    .map(|(_, v)| 帧差(p1, v))
+                    .map(|(_, v)| 计算帧差(p1, v))
                     .unwrap_or(0.0)
             } else {
                 0.0
@@ -2211,7 +2208,7 @@ pub fn scan_合并_段(
             }
 
             if p < 开头缓冲帧数 {
-                开头缩略.push(缩略图(p1));
+                开头缩略.push(取缩略图(p1));
             }
             末尾环.push_back((p, p1.to_vec()));
             while 末尾环.len() > 末尾保留帧数 {
@@ -2226,7 +2223,7 @@ pub fn scan_合并_段(
                 }
             }
 
-            if let Ok(mut g) = sh.lock() {
+            if let Ok(mut g) = 共享状态.lock() {
                 g.tick += 1;
                 // 段版进度（2026-10-17「前后抽搐」→ 同日二次修正「一半就走完 /
                 // 帧率只显示 700+」）：本段只写**自己的槽**——值是「**本段已读
@@ -2289,7 +2286,7 @@ pub fn scan_合并_段(
     if 要hud {
         if let Some(rx) = rx果.take() {
             for (p, h) in rx {
-                填槽(&mut 槽, p, h);
+                填充进度槽(&mut 槽, p, h);
             }
         }
         let 缺 = (0..读计数)
@@ -2311,12 +2308,12 @@ pub fn scan_合并_段(
     } else {
         let 锚 = 锚入
             .ok_or_else(|| "段需要锚但未提供".to_string())?
-            .等待(std::time::Duration::from_secs(300))?;
-        let 锚1缩 = 缩略图(&锚.0);
-        let 锚2缩 = 缩略图(&锚.1);
+            .等待完成(std::time::Duration::from_secs(300))?;
+        let 锚1缩 = 取缩略图(&锚.0);
+        let 锚2缩 = 取缩略图(&锚.1);
         // 成对联合搜索（2026-10-17）——见 `找锚对` 文档：静帧并列时两个独立
         // argmin 会挑到不同偏移，旧「双校验」要相邻就误杀（动漫片段4 实测）。
-        let Some((pos, mad, mad2)) = 找锚对(&锚1缩, &锚2缩, &开头缩略) else {
+        let Some((pos, mad, mad2)) = 寻找锚点对(&锚1缩, &锚2缩, &开头缩略) else {
             return Err("锚搜索失败：开头缓冲不足 2 帧".to_string());
         };
         if mad > 3.0 || mad2 > 3.0 {
@@ -2406,7 +2403,7 @@ pub fn scan_合并_段(
                 .map(|(_, v)| v.clone())
         };
         match (取(i1), 取(i2)) {
-            (Some(a), Some(b)) => 通道.发布((a, b)),
+            (Some(a), Some(b)) => 通道.发布消息((a, b)),
             _ => {
                 let 起 = 末尾环.front().map(|(q, _)| *q).unwrap_or(0);
                 通道.发布失败(format!("锚帧不在保留区：需要 {i1}，保留自 {起}"));
@@ -2510,7 +2507,7 @@ pub fn 取hud帧(ffmpeg: &str, video: &str, 帧数: usize, 解码参数: &[Strin
 }
 
 pub fn scan_hud(
-    sh: &Arc<Mutex<Shared>>,
+    共享状态: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
     expect: usize,
@@ -2531,12 +2528,12 @@ pub fn scan_hud(
     let mut child = match spawn(ffmpeg, video, &vf, 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            push_log(sh, e);
+            码::记日志(码::解码管道失败, e);
             return;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        push_log(sh, "ffmpeg 没有给出标准输出");
+        码::记日志(码::解码管道无输出, "");
         return;
     };
     let mut r = BufReader::with_capacity(1 << 20, stdout);
@@ -2563,7 +2560,7 @@ pub fn scan_hud(
         }
         i += 1;
         let n = i;
-        if let Ok(mut g) = sh.lock() {
+        if let Ok(mut g) = 共享状态.lock() {
             g.tick += 1;
             写进度(&mut g, n, total, 0.5, 0.99, 1);
             if n % 60 == 0 && !g.并行中 {
@@ -2594,7 +2591,7 @@ pub fn scan_hud(
 ///
     // 返回实际解码到的总帧数（`0` = 启动失败，调用方应回退串行）。
 pub fn scan_hud_池(
-    sh: &Arc<Mutex<Shared>>,
+    共享状态: &Arc<Mutex<Shared>>,
     ffmpeg: &str,
     video: &str,
     expect: usize,
@@ -2613,12 +2610,12 @@ pub fn scan_hud_池(
     let mut child = match spawn(ffmpeg, video, &vf_hud(), 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            push_log(sh, e);
+            码::记日志(码::解码管道失败, e);
             return 0;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        push_log(sh, "ffmpeg 没有给出标准输出");
+        码::记日志(码::解码管道无输出, "");
         return 0;
     };
 
@@ -2635,7 +2632,7 @@ pub fn scan_hud_池(
     let rx帧 = Arc::new(Mutex::new(rx帧));
 
     let (总帧, 槽) = std::thread::scope(|s| {
-        let 进度 = Arc::clone(sh);
+        let 进度 = Arc::clone(共享状态);
         // 流水线模式：掩码还没到就等 —— 但**等待发生在 read_exact 之后**，
         // 于是 ffmpeg 已经把这一帧吐出来了，管道仍在继续解码。
         // ⚠️ 若把等待放到 read_exact 之前，就退化成"两遍同步前进"= 串行。
@@ -2826,10 +2823,10 @@ mod tests {
                 if 环.len() > 环容 {
                     环.remove(0);
                 }
-                if 时钟.喂() {
+                if 时钟.喂入数据() {
                     let d = match &基准 {
                         None => 0.0,
-                        Some((_, px)) => 帧差(buf, px),
+                        Some((_, px)) => 计算帧差(buf, px),
                     };
                     差.push(d);
                     掩码.push(true);
@@ -2846,7 +2843,7 @@ mod tests {
                             let j = *j;
                             if 位置 % 跳.子步长.max(1) == 0 {
                                 if let (Some(a), Some(b)) = (找(j), 找(j.wrapping_sub(1))) {
-                                    差[j] = 帧差(a, b);
+                                    差[j] = 计算帧差(a, b);
                                     掩码[j] = true;
                                 }
                             } else if 跳.继承未分析() {
@@ -2867,13 +2864,13 @@ mod tests {
             (差, 掩码)
         };
 
-        let 预计算 = |帧们: &[Vec<u8>], 周期: usize| -> (Vec<f32>, Vec<f32>) {
+        let 预先计算匹配 = |帧们: &[Vec<u8>], 周期: usize| -> (Vec<f32>, Vec<f32>) {
             let mut d1 = Vec::new();
             let mut d周期 = Vec::new();
             for (p, f) in 帧们.iter().enumerate() {
-                d1.push(if p >= 1 { 帧差(f, &帧们[p - 1]) } else { 0.0 });
+                d1.push(if p >= 1 { 计算帧差(f, &帧们[p - 1]) } else { 0.0 });
                 d周期.push(if p >= 周期 {
-                    帧差(f, &帧们[p - 周期])
+                    计算帧差(f, &帧们[p - 周期])
                 } else {
                     0.0
                 });
@@ -2882,7 +2879,7 @@ mod tests {
         };
 
         let (参考差, 参考掩码) = 参考(&帧们);
-        let (d1, d周期) = 预计算(&帧们, 跳.窗口 + 1);
+        let (d1, d周期) = 预先计算匹配(&帧们, 跳.窗口 + 1);
 
         // d = 0（首段等价：从帧 0 起喂时钟）
         let (重放差, 重放掩码) = 重放状态机(帧们.len(), 0, &d1, &d周期, 跳);
@@ -2904,7 +2901,7 @@ mod tests {
         // 回补：存在某帧的差 == 与前一帧的相邻差（帧差计算）
         let mut 有回补 = false;
         for i in 2..帧们.len() {
-            if 参考掩码[i] && 参考差[i] == 帧差(&帧们[i], &帧们[i - 1]) && 参考差[i] != 帧差(&帧们[i].clone(), &帧们[i].clone()) {
+            if 参考掩码[i] && 参考差[i] == 计算帧差(&帧们[i], &帧们[i - 1]) && 参考差[i] != 计算帧差(&帧们[i].clone(), &帧们[i].clone()) {
                 有回补 = true;
                 break;
             }
@@ -2940,9 +2937,9 @@ mod tests {
             .collect();
         let 缓冲缩: Vec<Vec<f32>> = [&帧0, &帧1, &帧2]
             .iter()
-            .map(|f| 缩略图(f))
+            .map(|f| 取缩略图(f))
             .collect();
-        let (pos, mad) = 找锚(&缩略图(&锚), &缓冲缩);
+        let (pos, mad) = 寻找锚点(&取缩略图(&锚), &缓冲缩);
         assert_eq!(pos, 1, "锚应定位在帧 1（MAD {:.3}）", mad);
         assert!(mad < 2.0, "带噪声匹配的 MAD 应该很小，实际 {:.3}", mad);
     }
@@ -2962,14 +2959,14 @@ mod tests {
             vec![77.0],
         ];
         // 独立找锚：锚2 先命中 0（并列先到先得）——旧双校验 0+1 != 3 会误杀
-        assert_eq!(找锚(&锚2, &缓冲).0, 0);
-        assert_eq!(找锚(&锚1, &缓冲).0, 3);
+        assert_eq!(寻找锚点(&锚2, &缓冲).0, 0);
+        assert_eq!(寻找锚点(&锚1, &缓冲).0, 3);
         // 联合：必须落到 j=3（锚1@3 且 锚2@2）
-        let (j, m1, m2) = 找锚对(&锚1, &锚2, &缓冲).unwrap();
+        let (j, m1, m2) = 寻找锚点对(&锚1, &锚2, &缓冲).unwrap();
         assert_eq!(j, 3, "联合搜索应选成对一致的位置");
         assert!(m1 < 1e-6 && m2 < 1e-6, "两锚 MAD 都应为 0：{m1}/{m2}");
         // 缓冲不足 2 帧 → None
-        assert!(找锚对(&锚1, &锚2, &缓冲[..1]).is_none());
+        assert!(寻找锚点对(&锚1, &锚2, &缓冲[..1]).is_none());
     }
 
 
@@ -3061,24 +3058,24 @@ mod tests {
     /// probe 缓存：行匹配必须**全字段**对上（路径/大小/mtime），坏行不崩；
     /// 新格式带帧率（`帧数@帧率`）；老格式（只有帧数）帧率返回 0.0 = 待重探补齐。
     #[test]
-    fn probe缓存行命中() {
+    fn 判断probe缓存行命中() {
         let 行 = "28432@23.98|123456|1791611249|D:\\v\\通用-1.mp4";
         assert_eq!(
-            probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249),
+            判断probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249),
             Some((28432, 23.98))
         );
         let 老 = "28432|123456|1791611249|D:\\v\\通用-1.mp4";
         assert_eq!(
-            probe行命中(老, "D:\\v\\通用-1.mp4", 123456, 1791611249),
+            判断probe行命中(老, "D:\\v\\通用-1.mp4", 123456, 1791611249),
             Some((28432, 0.0))
         );
         // 大小 / mtime / 路径任一不符 → 不命中（文件被动过就重探）
-        assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
-        assert_eq!(probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
-        assert_eq!(probe行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
+        assert_eq!(判断probe行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
+        assert_eq!(判断probe行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
+        assert_eq!(判断probe行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
         // 坏行 / 帧数 0 不命中也不崩
-        assert_eq!(probe行命中("garbage", "x", 1, 1), None);
-        assert_eq!(probe行命中("0@30|1|2|p", "p", 1, 2), None);
+        assert_eq!(判断probe行命中("garbage", "x", 1, 1), None);
+        assert_eq!(判断probe行命中("0@30|1|2|p", "p", 1, 2), None);
     }
 
     /// probe 缓存：同路径旧条目要被覆盖、其它视频保留、坏行丢弃。
@@ -3091,21 +3088,21 @@ mod tests {
 
     /// 地板缓存单行命中：`fps|大小|mtime|路径`；坏值（0/负/NaN/坏文本）不命中。
     #[test]
-    fn 地板缓存行命中() {
+    fn 判断地板缓存行命中() {
         let 行 = "3268.4|123456|1791611249|D:\\v\\通用-1.mp4";
         assert_eq!(
-            地板行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249),
+            判断地板行命中(行, "D:\\v\\通用-1.mp4", 123456, 1791611249),
             Some(3268.4)
         );
         // 大小 / mtime / 路径任一不符 → 不命中
-        assert_eq!(地板行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
-        assert_eq!(地板行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
-        assert_eq!(地板行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
+        assert_eq!(判断地板行命中(行, "D:\\v\\通用-1.mp4", 1, 1791611249), None);
+        assert_eq!(判断地板行命中(行, "D:\\v\\通用-1.mp4", 123456, 1), None);
+        assert_eq!(判断地板行命中(行, "D:\\别的.mp4", 123456, 1791611249), None);
         // 坏 fps 值（0 / 负 / NaN / 坏文本）不命中也不崩
-        assert_eq!(地板行命中("0|1|2|p", "p", 1, 2), None);
-        assert_eq!(地板行命中("-5|1|2|p", "p", 1, 2), None);
-        assert_eq!(地板行命中("NaN|1|2|p", "p", 1, 2), None);
-        assert_eq!(地板行命中("abc|1|2|p", "p", 1, 2), None);
+        assert_eq!(判断地板行命中("0|1|2|p", "p", 1, 2), None);
+        assert_eq!(判断地板行命中("-5|1|2|p", "p", 1, 2), None);
+        assert_eq!(判断地板行命中("NaN|1|2|p", "p", 1, 2), None);
+        assert_eq!(判断地板行命中("abc|1|2|p", "p", 1, 2), None);
     }
 
     /// v2：采样哈希（确定性 / 采样敏感性 / 短 buf 安全）。
