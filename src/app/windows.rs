@@ -192,18 +192,18 @@ impl App {
 
                                 0 => {
                                     ui.label(
-                                        egui::RichText::new("要不要让我们看看你的设备？")
+                                        egui::RichText::new("能让本喵看看你的设备喵？")
                                             .size(24.0)
                                             .strong(),
                                     );
                                     ui.add_space(10.0);
                                     ui.label(
-                                        "只采集：CPU 型号 · 显卡 · 内存 · 屏幕分辨率 · 系统版本 · 程序版本。",
+                                        "喵将采集：CPU信息 · 显卡信息 · 内存信息 · 屏幕分辨率 · 系统版本信息 · 程序版本信息",
                                     );
                                     ui.add_space(6.0);
-                                    ui.label("不含任何个人文件、视频内容或使用记录。");
+                                    ui.label("不会偷偷拿你的任何个人文件/隐私信息/浏览器记录喵");
                                     ui.add_space(22.0);
-                                    ui.label("邮箱（可选，方便我们回访）");
+                                    ui.label("邮箱（可选）");
                                     ui.add_space(8.0);
 
                                     ui.add(
@@ -214,7 +214,7 @@ impl App {
                                             .desired_width(f32::INFINITY),
                                     );
                                     ui.add_space(22.0);
-                                    绘制底部栏(ui, "以后可以在 ini 里改", 112.0 * 2.0 + 12.0, |ui| {
+                                    绘制底部栏(ui, "取消之后就不会再触发了，可以在 ini 中修改采集状态以再次触发", 112.0 * 2.0 + 12.0, |ui| {
                                         if 绘制主按钮(ui, "同意并上传") {
 
                                             g.阶段 = 1;
@@ -303,7 +303,7 @@ impl App {
                                             .desired_height(6.0),
                                     );
                                     ui.add_space(10.0);
-                                    ui.weak("最多等 20 秒；关掉窗口也不影响，记录已经存进日志了。");
+                                    ui.weak("不想等关掉窗口也可以喵，记录已经存进日志了喵");
                                 }
 
                                 2 => {
@@ -312,7 +312,7 @@ impl App {
                                         egui::RichText::new("上传好了，谢谢喵").size(24.0).strong(),
                                     );
                                     ui.add_space(14.0);
-                                    ui.label("我们收到你的设备信息了，谢谢喵");
+                                    ui.label("收到你的设备信息了，谢谢喵 o(〃＾▽＾〃)o");
                                     ui.add_space(22.0);
                                     绘制底部栏(ui, "这条已经存进数据库了", 112.0, |ui| {
                                         if 绘制主按钮(ui, "完成") {
@@ -333,10 +333,10 @@ impl App {
                                         egui::RichText::new("没传上去").size(24.0).strong(),
                                     );
                                     ui.add_space(14.0);
-                                    ui.label("大概是网络不太顺，改天再试也行");
+                                    ui.label("怪了喵，以后再试也可以喵~");
                                     ui.add_space(10.0);
                                     ui.weak(
-                                        "不影响使用。想再试可以删掉「依赖/信息采集.ini」重新打开程序。",
+                                        "不影响使用。想再试可以在喵工作的依赖/信息采集.ini中修改值以重新触发",
                                     );
                                     ui.add_space(22.0);
                                     绘制底部栏(ui, "记录已写进日志", 112.0, |ui| {
