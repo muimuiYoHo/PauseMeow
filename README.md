@@ -4,6 +4,15 @@
 
 ---
 
+## 分支与形态
+
+- **主线 main**：Tauri v2 + Vue 3 + Vite + TypeScript（仅 Windows），当前处于迁移期（P0）。
+- **Rust 原生（egui）0.4.0 已冻结归档**：分支 `archive/rust-native-0.4.0`，tag `rust-0.4.0`（提交 7254a6f）。
+  该分支只接受 0.4.x 紧急修复，不接新功能、不合并回 main。
+- 发布形态：安装器之前只出便携包（PauseMeow.exe + 喵干活的依赖/）；单 exe 不再作为目标。
+
+---
+
 ## 许可证
 
 > 采用 **Apache License 2.0** 授权 —— [LICENSE](LICENSE) · [NOTICE](NOTICE)

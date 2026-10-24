@@ -1,0 +1,45 @@
+[package]
+name = "pause-meow"
+version = "0.5.0"
+edition = "2021"
+description = "暂停喵 —— 自动剪掉游戏录屏里的暂停段"
+
+[lib]
+name = "gui_shell"
+path = "src/lib.rs"
+
+[[bin]]
+name = "pause-meow"
+path = "src/main.rs"
+
+# egui/eframe 已随原生版冻结归档（分支 archive/rust-native-0.4.0），主线不再引用；
+# rfd 对话框职责由 Tauri 壳（dialog 插件）接管。
+[dependencies]
+# 只为了解 HUD 状态图标的 PNG（纯 Rust，体积约 100 KB，不牵连 image 全家桶）
+png = "0.17"
+# 下载定制 ffmpeg（TLS 走 rustls，绝不牵连 openssl / schannel）
+ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
+# 校验下载下来的 zip（ffmpeg 以 zip 分发），流式解压不落临时文件
+zip = { version = "2", default-features = false, features = ["deflate"] }
+# 云端组件「整包 gzip → 2 片」的解压（纯 Rust；zip 的底层就是它，无新增编译负担）
+flate2 = "1"
+# NCC 的 SIMD 加速（AVX2）。纯 Rust 实现、无 unsafe、无 C 依赖，
+# 且**运行时按 CPU 特性分发**（不支持 AVX2 的机器自动走标量）。
+wide = { version = "0.7", default-features = false, features = ["std"] }
+rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
+# 系统通知（Windows toast，见 infrastructure/notify.rs）+ 平台层注册表/DWM/设备信息。
+windows = { version = "0.62.2", features = [
+    "UI_Notifications",
+    "Data_Xml_Dom",
+    "Foundation",
+    "Win32_UI_Shell",
+    "Win32_System_Registry",
+    # 窗口材质（platform/acrylic.rs）：DWM 背景材质 + 找本进程窗口
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_LibraryLoader",
+    # 设备信息采集（infrastructure/device.rs）：GlobalMemoryStatusEx
+    "Win32_System_SystemInformation",
+    # 屏幕分辨率（infrastructure/device.rs）：EnumDisplayMonitors
+    "Win32_Graphics_Gdi",
+] }

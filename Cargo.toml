@@ -1,41 +1,8 @@
-[package]
-name = "zanting-miao"
-version = "0.4.0"
-edition = "2021"
-description = "暂停喵 —— 自动剪掉游戏录屏里的暂停段"
+[workspace]
+members = ["gui/src-tauri", "cli"]
+resolver = "2"
 
-[dependencies]
-eframe = { version = "0.36.2", default-features = false, features = ["glow", "default_fonts"] }
-rfd = "0.17.2"
-# 只为了解 HUD 状态图标的 PNG（纯 Rust，体积约 100 KB，不牵连 image 全家桶）
-png = "0.17"
-# 下载定制 ffmpeg（TLS 走 rustls，绝不牵连 openssl / schannel）
-ureq = { version = "2", default-features = false, features = ["tls", "gzip"] }
-# 校验下载下来的 zip（ffmpeg 以 zip 分发），流式解压不落临时文件
-zip = { version = "2", default-features = false, features = ["deflate"] }
-# 云端组件「整包 gzip → 2 片」的解压（纯 Rust；zip 的底层就是它，无新增编译负担）
-flate2 = "1"
-# NCC 的 SIMD 加速（AVX2）。纯 Rust 实现、无 unsafe、无 C 依赖，
-# 且**运行时按 CPU 特性分发**（不支持 AVX2 的机器自动走标量）。
-wide = { version = "0.7", default-features = false, features = ["std"] }
-rodio = { version = "0.23.0", default-features = false, features = ["playback"] }
-# 系统通知（Windows toast，见 src/notify.rs）：windows-rs 本就在树里（rodio→cpal），
-# 只增量开通知相关特征 —— 实测体积 ≈ 0（2026-10-18 评估：14,854,656→14,845,440）。
-windows = { version = "0.62.2", features = [
-    "UI_Notifications",
-    "Data_Xml_Dom",
-    "Foundation",
-    "Win32_UI_Shell",
-    "Win32_System_Registry",
-    # 新建项目窗的原生亚克力（2026-10-19）：DWM 背景材质 + 找本进程窗口
-    "Win32_Graphics_Dwm",
-    "Win32_UI_WindowsAndMessaging",
-    "Win32_System_LibraryLoader",
-    # 设备信息采集（device.rs）：GlobalMemoryStatusEx
-    "Win32_System_SystemInformation",
-    # 屏幕分辨率（device.rs）：EnumDisplayMonitors
-    "Win32_Graphics_Gdi",
-] }
+# target 仍在 PauseMeow/target（workspace 根默认）。
 
 [profile.release]
 opt-level = 3
@@ -43,7 +10,3 @@ lto = "thin"
 
 # ⚠️ `small` profile 已删除（2026-10-11）：省 3.3 MB 体积的代价是分析慢 52%
 #    （opt-level="z" 半长片 67.8 s vs release 44.7 s）。分发只用 `--release`。
-
-# 图标嵌入在 `build.rs` 里**手写**（直接调 Windows SDK 的 rc.exe），
-# 刻意不引 build-dependency：常见的 winres 内部靠**起 reg.exe** 查 SDK 路径，
-# 而本机安全策略把 reg.exe 拉黑了（详见 build.rs 文件头的「踩过的两个坑」）。

@@ -1,0 +1,10 @@
+[package]
+name = "pause-meow-cli"
+version = "0.5.0"
+edition = "2021"
+description = "暂停喵无头调试入口（bench/export/ffmpeg/grab；调试命令须 ZT_DEV=1）"
+
+[dependencies]
+gui_shell = { path = "../gui/src-tauri", package = "pause-meow" }
+# 抓帧子命令把帧存成 PNG
+png = "0.17"
