@@ -1,17 +1,52 @@
-//! 信息码喵 码与固定文案的唯一真源是 src-tauri/文本/消息码.json，本文件只做两件事：
+//! 信息码喵 码与文案的唯一真源都是 src-tauri/文本/消息码.json。
 //!
-//! 1. include! 构建期生成的常量表（build.rs 校验 json 后写进 $OUT_DIR/消息码.rs）；
-//! 2. 提供拼装 + 记日志的便利函数。
+//! 分工：
+//! - **码**：build.rs 从 JSON 生成常量（码::分析开始 → "Info-Data-001"），调用点只写码，写错编译期就报；
+//! - **文案**：不进 Rust 常量、不复制，由本模块运行时按码查 JSON（JSON 用 include_str! 编进二进制，
+//!   不依赖外部文件存在）。改文案 JSON 即可，重新构建不是代价。
 //!
-//! 为什么不像以前那样用 macro_rules! 把 152 条码写死在这个 .rs 里：
-//! 码是跨语言契约（Rust 落盘 / 前端按码查文案 / 文档引用），放 JSON 才能被脚本、
-//! 前端和未来的插件文档工具直接读；放 Rust 宏里只能靠人肉同步。
-//!
-//! 代价与对策：改 json 要重新构建。构建期校验（格式/唯一性/标识符）让坏数据直接挂构建，
-//! 不会等到线上才发现。码只增不减，禁止复用。
+//! 码只增不减，禁止复用。
 
-// 构建期生成：全部码常量 + 全部码 数组 + 查询固定文案。
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+// 构建期生成：只有码常量 + 全部码 数组，没有文案。
 include!(concat!(env!("OUT_DIR"), "/消息码.rs"));
+
+const 消息码源: &str = include_str!("../../文本/消息码.json");
+
+/// 码 → 固定文案前缀（首次记日志时解析一次；损坏只会丢文案，不会 panic）。
+fn 文案表() -> &'static HashMap<String, String> {
+    static 表: OnceLock<HashMap<String, String>> = OnceLock::new();
+    表.get_or_init(|| {
+        let 值: serde_json::Value = match serde_json::from_str(消息码源) {
+            Ok(值) => 值,
+            Err(错误) => {
+                // 构建期已校验过，这里几乎不可能失败；真失败了也不 panic，日志照常落
+                crate::infrastructure::log::记日志("Error-Core-003", format!("消息码.json 解析失败：{错误}"));
+                return HashMap::new();
+            }
+        };
+        let mut 结果 = HashMap::new();
+        if let Some(条们) = 值.get("codes").and_then(|值| 值.as_array()) {
+            for 条 in 条们 {
+                let (Some(码), Some(文案)) = (条.get("code").and_then(|值| 值.as_str()), 条.get("text").and_then(|值| 值.as_str())) else {
+                    continue;
+                };
+                结果.insert(码.to_owned(), 文案.to_owned());
+            }
+        }
+        结果
+    })
+}
+
+/// 按码值查固定文案；未知码返回空串（不 panic，日志照常落附加文本）。
+pub fn 查询固定文案(信息码: &str) -> &'static str {
+    match 文案表().get(信息码) {
+        Some(文案) => 文案.as_str(),
+        None => "",
+    }
+}
 
 /// 拼装日志文本喵 固定文案 + 附加文本；文案为空只留附加，附加为空只留文案。
 pub fn 拼装日志文本(信息码: &str, 附加文本: &str) -> String {
@@ -44,7 +79,7 @@ mod tests {
     #[test]
     fn 码格式_全部合法() {
         let 合法域 = ["Data", "Export", "Plugin", "UI", "Core", "Notify"];
-        for (名, 码, _) in 全部码 {
+        for (名, 码) in 全部码 {
             let 段: Vec<&str> = 码.split('-').collect();
             assert_eq!(段.len(), 3, "{名} 不是三段式：{码}");
             assert!(matches!(段[0], "Info" | "Warn" | "Error"), "{名} 类型非法：{码}");
@@ -60,22 +95,31 @@ mod tests {
     #[test]
     fn 码值_不重复() {
         let mut 已见 = HashSet::new();
-        for (名, 码, _) in 全部码 {
+        for (名, 码) in 全部码 {
             assert!(已见.insert(*码), "{名} 的 {码} 与其它码重复");
         }
     }
 
-    /// 真源是 json，行数应与表一致；防止有人把 include 删了却测试还绿。
+    /// 真源是 json，码数与文案数都应与 json 一致；防止生成/解析任一侧漏条。
     #[test]
     fn 码表_非空且覆盖各域() {
         assert!(全部码.len() >= 100, "码表只有 {} 条，json 被截断了？", 全部码.len());
         let 域们: HashSet<&str> = 全部码
             .iter()
-            .map(|(_, 码, _)| 码.split('-').nth(1).unwrap_or(""))
+            .map(|(_, 码)| 码.split('-').nth(1).unwrap_or(""))
             .collect();
         for 域 in ["Data", "Export", "Plugin", "UI", "Core", "Notify"] {
             assert!(域们.contains(域), "域 {域} 一条码都没有");
         }
+    }
+
+    /// 每条码都能查到文案条目（文案可以为空串，但键必须在）。
+    #[test]
+    fn 每条码_都能在文案表里找到() {
+        for (名, 码) in 全部码 {
+            assert!(文案表().contains_key(*码), "{名}（{码}）在 消息码.json 里没有文案条目");
+        }
+        assert_eq!(文案表().len(), 全部码.len(), "文案表与码表条数不一致");
     }
 
     #[test]

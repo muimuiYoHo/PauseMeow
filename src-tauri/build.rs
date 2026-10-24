@@ -71,14 +71,17 @@ fn main() {
     }
 }
 
-/// 信息码表生成喵 校验 `文本/消息码.json` 后写出 `$OUT_DIR/消息码.rs`。
+/// 信息码表生成喵 校验 `文本/消息码.json` 后只生成**码常量**，文案不进生成文件。
 ///
-/// 为什么在构建期生成而不是运行时读文件：
-/// - 301 处调用点用 `码::分析开始` 这种常量，构建期生成才能保住**编译期拼写检查**；
-/// - 运行时读 JSON 会让「启动第一条日志」依赖文件存在，坏文件即静默丢文案；
-/// - 校验（码格式/唯一性/标识符合法）前移到构建期，坏数据直接构建失败而不是线上才发现。
+/// 为什么不复制文案：JSON 是文案唯一真源，复制进 Rust 就变成两份、改一处忘一处。
+/// 调用点只写码（码::分析开始 → "Info-Data-001"），文案由日志系统运行时按码查 JSON
+/// （见 domain/log_codes.rs，JSON 用 include_str! 编进二进制，不是外部文件依赖）。
 ///
-/// 代价：改文案要重新构建。要热改就等以后加「运行时覆盖层」，别在这里开口子。
+/// 为什么码要生成常量而不是裸字符串：301 处调用点，常量能让「写错码名」编译期就报，
+/// 裸字符串只能等运行时日志里冒出一个查不到文案的空前缀。
+///
+/// 重新构建不是代价：改码本来就要重编；改文案同样重编一次即可（秒级增量），
+/// 别为了「不重编」引入运行时读外部文件。
 fn 生成信息码表() {
     let 表: 消息码表 = serde_json::from_str(消息码源)
         .unwrap_or_else(|e| panic!("文本/消息码.json 不是合法 JSON：{e}"));
@@ -89,7 +92,7 @@ fn 生成信息码表() {
     let mut 已见码 = std::collections::HashSet::new();
     let mut 已见名 = std::collections::HashSet::new();
     let mut 输出 = String::new();
-    输出.push_str("// 由 build.rs 从 文本/消息码.json 生成，请勿手改。\n\n");
+    输出.push_str("// 由 build.rs 从 文本/消息码.json 生成（只有码，没有文案），请勿手改。\n\n");
 
     for 条 in &表.codes {
         校验一条(条, &mut 已见码, &mut 已见名);
@@ -103,21 +106,13 @@ fn 生成信息码表() {
         writeln!(输出, "pub const {}: &str = {:?};", 条.name, 条.code).expect("写 String 不会失败");
     }
 
-    输出.push_str("\n/// 全部码 (标识符, 码值, 固定文案)；测试与自检共用。\n");
+    输出.push_str("\n/// 全部码 (标识符, 码值)；测试与自检共用。\n");
     输出.push_str("#[allow(dead_code)]\n");
-    输出.push_str("pub const 全部码: &[(&str, &str, &str)] = &[\n");
+    输出.push_str("pub const 全部码: &[(&str, &str)] = &[\n");
     for 条 in &表.codes {
-        writeln!(输出, "    ({:?}, {:?}, {:?}),", 条.name, 条.code, 条.text)
-            .expect("写 String 不会失败");
+        writeln!(输出, "    ({:?}, {:?}),", 条.name, 条.code).expect("写 String 不会失败");
     }
-    输出.push_str("];\n\n");
-
-    输出.push_str("/// 按码值查固定文案；未知码返回空串（不 panic，日志照常落附加文本）。\n");
-    输出.push_str("pub fn 查询固定文案(信息码: &str) -> &'static str {\n    match 信息码 {\n");
-    for 条 in &表.codes {
-        writeln!(输出, "        {:?} => {:?},", 条.code, 条.text).expect("写 String 不会失败");
-    }
-    输出.push_str("        _ => \"\",\n    }\n}\n");
+    输出.push_str("];\n");
 
     let 目标 = Path::new(&std::env::var("OUT_DIR").expect("OUT_DIR 必然存在")).join("消息码.rs");
     std::fs::write(&目标, 输出)
