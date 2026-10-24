@@ -208,7 +208,7 @@ impl 插件宿主 {
     /// 内置清单（编译期嵌入；新增内置插件 = 前端 内置/<id>/ 目录 + 此处追加一行）。
     const 内置清单文本们: &[(&str, &str)] = &[(
         "com.pausemeow.start",
-        include_str!("../../../src/features/插件/内置/com.pausemeow.start/plugin.json"),
+        include_str!("../../内置插件/com.pausemeow.start/plugin.json"),
     )];
 
     /// 装配：解析 + 校验内置清单、读启用表。失败不 panic 不阻塞启动
