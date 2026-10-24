@@ -34,7 +34,7 @@ export interface PanelPlugin {
 
 /** 内置插件清单（plugin.json v1）。字段全集 = 迁移计划 §3.5，多字段/缺字段都拒（registry 校验）。 */
 export interface 插件清单 {
-  /** 反向域名，全局唯一；内置插件还必须与目录名 builtin/<id>/ 一致 */
+  /** 反向域名，全局唯一；内置插件还必须与目录名 内置/<id>/ 一致 */
   readonly id: string;
   /** 显示名（内置插件随宿主文案表；外部插件自带文案） */
   readonly name: string;

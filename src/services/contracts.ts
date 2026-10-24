@@ -1,6 +1,6 @@
 // IPC 契约喵 命令/事件/错误类型唯一真源（Tauri迁移计划 §3，v1 冻结，改契约须 Lead 裁决）
 //
-// 与 Rust 侧（gui/src-tauri/src/commands/mod.rs）的命名映射规则：
+// 与 Rust 侧（src-tauri/src/commands/mod.rs）的命名映射规则：
 // - 命令名：wire 为 §3.1 的点分小写串（app.info）。Rust 命令函数用 动宾中文名，
 //   经 `#[tauri::command(rename = "app.info")]` 注册成契约名；前端 invoke 同名字符串。
 // - 字段名：Rust 结构体 `#[serde(rename_all = "camelCase")]` → wire 一律 camelCase，

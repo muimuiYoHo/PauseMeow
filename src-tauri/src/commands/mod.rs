@@ -1,7 +1,7 @@
 //! IPC 命令层喵 校验 + 转发（T0-06：app.info / ping 接入 tauri 宏与统一错误结构）
 //!
 //! 命令只做校验 + 转发，单命令 ≤30 行（建筑.md §1.4），不写业务。
-//! 契约 = 文档/Tauri迁移计划-2026-10-23.md §3，与 gui/src/services/contracts.ts 对照：
+//! 契约 = 文档/Tauri迁移计划-2026-10-23.md §3，与 src/services/contracts.ts 对照：
 //! - 命令名 wire 为 §3.1 点分小写（app.info）；Rust 函数名用 动宾中文，经
 //!   `#[tauri::command(rename = "...")]` 注册成契约名，前端 invoke 同名字符串；
 //! - 字段 wire 一律 camelCase（serde rename_all），TS 侧同名字段；

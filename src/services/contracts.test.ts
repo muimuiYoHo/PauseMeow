@@ -1,5 +1,5 @@
 // 契约字段名快照测试喵 前端侧字段对比（测试.md §4：IPC 契约一致性，前端 + Rust 各一份）
-// 对端：gui/src-tauri/src/commands/mod.rs 的 tests（Rust serde 序列化形状）。
+// 对端：src-tauri/src/commands/mod.rs 的 tests（Rust serde 序列化形状）。
 // 任一侧改命令名/事件名/字段名而不改另一侧，对应快照即失败 → 两边必须同步。
 
 import { describe, expect, it } from "vitest";

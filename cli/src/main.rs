@@ -1,6 +1,6 @@
 //! 无头入口喵 调试命令要 ZT_DEV=1 才给用（原 main 的无头入口迁移）
 //!
-//! gui 壳在 gui/src-tauri；这里是 bench/export/ffmpeg/grab 等调试子命令的独立入口。
+//! gui 壳在 src-tauri；这里是 bench/export/ffmpeg/grab 等调试子命令的独立入口。
 
 #![allow(non_snake_case, non_upper_case_globals)]
 

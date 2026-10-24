@@ -2,7 +2,7 @@
 //!
 //! 边界（插件.md §1.1、安全.md §5、AGENTS.md 硬约束 6）：
 //! - v1 只内置插件；清单编译期嵌入（迁移计划 §3.5），不读外部插件目录、不动态加载；
-//! - 嵌入的是前端同一份 plugin.json（include_str! 指向 gui/src/features/plugins/builtin/，
+//! - 嵌入的是前端同一份 plugin.json（include_str! 指向 src/features/插件/内置/，
 //!   单一真源，双端各校验一次）；插槽/命令/事件/能力全集校验在前端 registry（避免 Rust
 //!   再养一份全集表漂移），本模块只校结构（serde）+ apiVersion + id 形状 + 插槽非空；
 //! - 启用状态落 配置/插件.ini（collect.ini 同款手写格式，原子写 = 临时文件 + rename），
@@ -205,7 +205,7 @@ pub struct 装配结果 {
 }
 
 impl 插件宿主 {
-    /// 内置清单（编译期嵌入；新增内置插件 = 前端 builtin/<id>/ 目录 + 此处追加一行）。
+    /// 内置清单（编译期嵌入；新增内置插件 = 前端 内置/<id>/ 目录 + 此处追加一行）。
     const 内置清单文本们: &[(&str, &str)] = &[(
         "com.pausemeow.start",
         include_str!("../../../src/features/插件/内置/com.pausemeow.start/plugin.json"),
