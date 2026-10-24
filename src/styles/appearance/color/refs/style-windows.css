@@ -3,5 +3,5 @@
    body 仍用不透明 --c-window-bg 兜底，材质不可用时不影响可读性。 */
 
 [data-style="windows"] {
-  --c-scrim: transparent; /* 不透明窗口：scrim 不参与背景 */
+  --c-scrim: transparent; /* 透明窗口：外壳不铺底，页面/面板按需填色 */
 }

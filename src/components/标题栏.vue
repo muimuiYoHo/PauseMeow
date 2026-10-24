@@ -63,8 +63,8 @@ onUnmounted(() => {
   flex-shrink: 0;
   height: var(--标题栏高);
   padding-left: var(--sp-4);
-  background-color: var(--c-titlebar-bg);
-  border-bottom: var(--bw-thin) solid var(--c-border);
+  /* 不铺底色：整窗透明，配色由页面手动填（要恢复就写 background-color: var(--c-titlebar-bg);） */
+  background-color: transparent;
   user-select: none;
 }
 

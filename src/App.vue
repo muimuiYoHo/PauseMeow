@@ -21,7 +21,7 @@ import TitleBar from "./components/标题栏.vue";
   display: flex;
   flex-direction: column;
   height: 100vh;
-  background-color: var(--c-window-bg);
+  /* 壳层不铺底色：窗口透明，背景由页面/面板自己画（配色待手动填） */
   color: var(--c-text-primary);
 }
 

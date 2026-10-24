@@ -4,5 +4,5 @@
 
 :root,
 [data-style="mui"] {
-  --c-scrim: transparent; /* 不透明窗口：scrim 不参与背景（保留语义位，避免引用处报空） */
+  --c-scrim: transparent; /* 透明窗口：外壳不铺底，页面/面板按需填色；保留语义位避免引用处报空 */
 }

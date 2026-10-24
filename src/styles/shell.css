@@ -4,16 +4,16 @@
    所以这里不再有「透明窗口靠前端 scrim 画底」那套约定，body 直接铺窗底色。 */
 
 html {
-  background-color: var(--c-window-bg);
+  /* 透明：窗口本身透明，任何底色都由页面自己画 */
+  background-color: transparent;
   overflow: hidden;
 }
 
 body {
   width: 100vw;
   height: 100vh;
-  /* 窗底色：系统标题栏窗口不透明，body 直接铺不透明底。
-     windows 风格 + acrylic/mica 时材质由窗口 setEffects 叠加，前端仍用窗底色兜底（材质不可用也不花）。 */
-  background-color: var(--c-window-bg);
+  /* 透明：窗口透明，底色交给页面/面板；这样每块区域可以自己填色 */
+  background-color: transparent;
   font-family: var(--font-ui);
   font-size: var(--fs-body);
   line-height: var(--lh-body);

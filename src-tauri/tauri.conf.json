@@ -23,7 +23,7 @@
         "minimizable": true,
         "closable": true,
         "decorations": false,
-        "transparent": false,
+        "transparent": true,
         "visible": false,
         "shadow": true,
         "center": true
