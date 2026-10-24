@@ -30,7 +30,7 @@ vi.mock("./app/appearance", () => ({
   查外观设置: vi.fn(async () => ({ theme: "light", style: "mui", effect: "none" })),
   改外观: vi.fn(async () => ({ theme: "light", style: "mui", effect: "none" })),
 }));
-// 平台窗口层 mock（TitleBar 挂载会调；同 TitleBar.test.ts）
+// 平台窗口层 mock（TitleBar 挂载会调；同 标题栏.test.ts）
 vi.mock("./platform/window", () => ({
   最小化: vi.fn(async () => {}),
   切换最大化: vi.fn(async () => {}),

@@ -36,7 +36,7 @@
 import { onMounted, ref } from "vue";
 import 文案 from "../../app/i18n";
 import PanelHeader from "../../components/面板标题.vue";
-import Button from "../../components/Button.vue";
+import Button from "../../components/按钮.vue";
 import EmptyState from "../../components/空状态.vue";
 import ScrollArea from "../../components/滚动区域.vue";
 import { 查应用信息, 连通测试, Ipc错误, type 应用信息 } from "../../services";

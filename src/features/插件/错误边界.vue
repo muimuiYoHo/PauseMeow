@@ -24,7 +24,7 @@ import { onErrorCaptured, ref } from "vue";
 import 文案 from "../../app/i18n";
 import PanelHeader from "../../components/面板标题.vue";
 import EmptyState from "../../components/空状态.vue";
-import Button from "../../components/Button.vue";
+import Button from "../../components/按钮.vue";
 
 defineProps<{ 隔离名: string }>();
 

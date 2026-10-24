@@ -1,9 +1,9 @@
 // 基础按钮测试喵 可访问名/禁用态/变体类（测试.md §3.4：断言可访问性要点与关键类）
 import { describe, expect, it, vi } from "vitest";
 import { mount } from "@vue/test-utils";
-import Button from "./Button.vue";
+import Button from "./按钮.vue";
 
-describe("Button", () => {
+describe("按钮", () => {
   it("渲染插槽文字为可访问名，缺省 secondary 变体", () => {
     const 包装 = mount(Button, { slots: { default: "保存" } });
     const 按钮 = 包装.find("button");
