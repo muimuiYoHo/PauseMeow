@@ -3,7 +3,7 @@
 //! 模型与常量在 domain/analysis.rs；这里只做流程。
 
 use crate::domain::analysis::{Analysis, Cfg, HudState, Shared};
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 use crate::domain::{classify, decode, hud};
 use crate::infrastructure::hw;
 
@@ -28,7 +28,7 @@ pub fn 安装日志显示端(共享状态: &Arc<Mutex<Shared>>) {
             状态.日志行.drain(0..超出条数);
         }
     });
-    码::记日志(码::日志面板已挂载, "");
+    日志::记("Info-Core-037", "");
 }
 
 fn 限线程(参数: &[String], n: usize) -> Vec<String> {
@@ -188,7 +188,7 @@ fn 跑段版(
                 解码参数前.push(format!("{秒:.6}"));
             }
             if 用gpu {
-                码::记日志(码::段版GPU行, format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", idx + 1, 段起点));
+                日志::记("Info-Data-006", format!("段版：段{}（S={}）使用 GPU 链（canvasgrab）", idx + 1, 段起点));
             }
             let 取帧数 = if 段起点 == 0 {
                 段长 + 尾窗
@@ -228,13 +228,13 @@ fn 跑段版(
     let mut 结果们 = 结果们.into_inner().unwrap_or_else(|e| e.into_inner());
     结果们.sort_by_key(|(i, _)| *i);
     if 结果们.len() != 段数 {
-        码::记日志(码::段版缺段, format!("段版：只收到 {}/{} 段结果（回退单管道）", 结果们.len(), 段数));
+        日志::记("Warn-Data-003", format!("段版：只收到 {}/{} 段结果（回退单管道）", 结果们.len(), 段数));
         return false;
     }
     let mut 有败 = false;
     for (idx, 果) in &结果们 {
         match 果 {
-            Ok(产) => 码::记日志(码::段版确认行, format!(
+            Ok(产) => 日志::记("Info-Data-007", format!(
                     "段版：段{} S={} 产出 {} 帧 · 对齐 起点={} 相位={} 首帧={} ✓",
                     idx + 1,
                     界[*idx],
@@ -244,7 +244,7 @@ fn 跑段版(
                     产.对齐.首帧
                 ), ),
             Err(e) => {
-                码::记日志(码::段版段失败, format!("段版：段{} 失败——{}（回退单管道）", idx + 1, e));
+                日志::记("Warn-Data-002", format!("段版：段{} 失败——{}（回退单管道）", idx + 1, e));
                 有败 = true;
             }
         }
@@ -276,7 +276,7 @@ fn 跑段版(
     *已分析 = 掩2;
     *hud = hud2;
     *签名 = 签名2;
-    码::记日志(码::段版拼接行, format!(
+    日志::记("Info-Data-008", format!(
             "段版：{} 段拼接 · {} 帧（采样 {}）· 每段 {} 线程 / NCC 池 {} · 用时 {:.1}s",
             段数,
             总产出,
@@ -287,7 +287,7 @@ fn 跑段版(
         ), );
 
     let n = 段数 as f64;
-    码::记日志(码::段版细分行, format!(
+    日志::记("Info-Data-009", format!(
             "段版细分（每段均值 · {} 段并行）：读帧(等解码+管道) {:.2}s · 本地计算 {:.2}s · 收尾(对齐+重放+切片) {:.2}s",
             段数,
             读帧和 / n,
@@ -312,7 +312,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             g.stage = crate::domain::log_text::阶段_探测视频.into();
             g.result = None;
         }
-        码::记日志(码::分析开始, format!("{video}"));
+        日志::记("Info-Data-001", format!("{video}"));
         let t0 = Instant::now();
         let 探测 = decode::probe_帧数率(&ffmpeg, &video);
 
@@ -327,7 +327,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         let total = 探测.map(|(n, _)| n);
         if let Some(n) = total {
 
-            码::记日志(码::分析帧数, crate::domain::log_text::拼装日志_探测帧数(n, t0.elapsed().as_secs_f64() * 1000.0), );
+            日志::记("Info-Data-002", crate::domain::log_text::拼装日志_探测帧数(n, t0.elapsed().as_secs_f64() * 1000.0), );
         }
         if let Ok(mut g) = 共享状态.lock() {
             g.总帧 = total.unwrap_or(0);
@@ -339,12 +339,12 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             let 位深 = decode::probe_source_video(&ffmpeg, &video).位深;
             if 位深 > 8 {
                 cfg.gpu段数 = 0;
-                码::记日志(码::GPU混合高位深, "");
+                日志::记("Info-Data-010", "");
             }
         }
 
         let 硬件方案 = hw::解析方案(cfg.冻结解码, cfg.冻结计算, &ffmpeg, &video);
-        码::记日志(码::分析硬件, crate::domain::log_text::拼装日志_分析硬件(
+        日志::记("Info-Data-003", crate::domain::log_text::拼装日志_分析硬件(
                 硬件方案.实际解码.取短名(),
                 硬件方案.实际计算.取短名(),
                 硬件方案.备注.as_deref().unwrap_or(""),
@@ -353,7 +353,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         let 混合启用 = cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_some();
         let 有效跳过去块滤波 = cfg.跳过去块滤波 && !混合启用;
         if cfg.gpu段数 > 0 && cfg.ffmpeg_mui.is_none() {
-            码::记日志(码::GPU混合缺MUI, "");
+            日志::记("Warn-Data-004", "");
         }
 
         let (mut 参数1, mut 参数2): (Vec<String>, Vec<String>) =
@@ -381,7 +381,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         } else {
             format!("CPU 线程：{线程文案}")
         };
-        码::记日志(码::分析CPU线程, 线程说明);
+        日志::记("Info-Data-004", 线程说明);
 
         let 跳帧 = decode::跳帧参 {
             窗口: cfg.skip,
@@ -403,7 +403,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 cfg.跳帧子步长.max(1)
             )
         };
-        码::记日志(码::分析跳帧策略, 跳帧说明);
+        日志::记("Info-Data-005", 跳帧说明);
 
         let ncc档 = crate::domain::hud::计算硬件::表
             .get(cfg.ncc硬件)
@@ -411,7 +411,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             .unwrap_or(crate::domain::hud::计算硬件::Cpu);
         if !ncc档.判断是否就绪() {
 
-            码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_NCC硬件(ncc档.取短名(), false));
+            日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_NCC硬件(ncc档.取短名(), false));
         }
 
         if 有效跳过去块滤波 {
@@ -419,9 +419,9 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             参数1.insert(1, "all".into());
             参数2.insert(0, "-skip_loop_filter".into());
             参数2.insert(1, "all".into());
-            码::记日志(码::启用跳过去块滤波, "", );
+            日志::记("Warn-Data-001", "", );
         } else if 混合启用 && cfg.跳过去块滤波 {
-            码::记日志(码::GPU混合像素基线, "");
+            日志::记("Info-Data-011", "");
         }
 
         if let Ok(mut g) = 共享状态.lock() {
@@ -437,13 +437,13 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
 
         let 合并链用 = cfg.合并链 && !并行 && 硬件方案.实际解码 == hw::解码硬件::CPU;
         if cfg.合并链 && !合并链用 && !并行 {
-            码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_合并链退两遍(
+            日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_合并链退两遍(
                     if 并行 { "混合档占着" } else { "CUDA 档与合并链不兼容" },
                 ));
         }
 
         if cfg.分片段数 > 1 && !合并链用 {
-            码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_段版未启用(
+            日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_段版未启用(
                     cfg.分片段数,
                     "合并链未生效（段版只在 CPU 解码路径可用）",
                 ));
@@ -455,7 +455,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 match hud::Detector::载入检测器(ncc档) {
                     Ok(d) => Some(d),
                     Err(e) => {
-                        码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_模板失败退回顾(e.to_string()));
+                        日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_模板失败退回顾(e.to_string()));
                         None
                     }
                 }
@@ -477,7 +477,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 } else {
                     "总帧数未知（探测失败）"
                 };
-                码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_段版未启用(cfg.分片段数, 因));
+                日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_段版未启用(cfg.分片段数, 因));
             }
 
             if let Ok(mut g) = 共享状态.lock() {
@@ -507,19 +507,19 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                         &mut 签名,
                     );
                     if !段版成 {
-                        码::记日志(码::段版回退单片, "");
+                        日志::记("Warn-Data-011", "");
                     }
                 }
             }
             if 段版成 {
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时("段版合并链", t.elapsed().as_secs_f32()));
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时("段版合并链", t.elapsed().as_secs_f32()));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
                 let 实算 = 已分析.iter().filter(|b| **b).count();
                 if cfg.skip > 0 {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
                 }
                 if cfg.use_hud {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_HUD完成(hud.len()));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_HUD完成(hud.len()));
                 }
             } else {
 
@@ -539,25 +539,25 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                     &mut 产物,
                 );
                 if 池线程 >= 2 {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_合并细分池(
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_合并细分池(
                             产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次,
                             池线程, 产物.池等秒, 产物.池尾秒,
                         ));
                 } else {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_合并细分(产物.差秒, 产物.拆秒, 产物.ncc秒, 产物.ncc次));
                 }
                 diffs = 产物.diff;
                 已分析 = 产物.掩码;
                 hud = 产物.hud;
                 签名 = 产物.签名;
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时("合并链", t.elapsed().as_secs_f32()));
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时("合并链", t.elapsed().as_secs_f32()));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
                 let 实算 = 已分析.iter().filter(|b| **b).count();
                 if cfg.skip > 0 {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
                 }
                 if cfg.use_hud {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_HUD完成(hud.len()));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_HUD完成(hud.len()));
             }
             }
         } else if 并行 && !cfg.流水线 {
@@ -583,7 +583,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                         None,
                         None,
                     );
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(crate::domain::log_text::阶段名_帧差, t.elapsed().as_secs_f32()));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(crate::domain::log_text::阶段名_帧差, t.elapsed().as_secs_f32()));
                 });
                 let hud线程 = if cfg.use_hud {
                     Some(s.spawn(|| {
@@ -602,14 +602,14 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                                     &参数2,
                                     跳帧.继承未分析(),
                                 );
-                                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(
+                                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(
                                         crate::domain::log_text::阶段名_HUD,
                                         t.elapsed().as_secs_f32(),
                                     ));
-                                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_HUD完成(hud.len()));
+                                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_HUD完成(hud.len()));
                             }
                             Err(e) => {
-                                码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_模板失败退回顾(e.to_string()));
+                                日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_模板失败退回顾(e.to_string()));
                             }
                         }
                     }))
@@ -625,16 +625,16 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 g.并行中 = false;
                 g.progress = 0.99;
             }
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
             let 实算 = 已分析.iter().filter(|b| **b).count();
             if cfg.skip > 0 {
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
 
-                码::记日志(码::混合档掩码失效, "");
+                日志::记("Warn-Data-012", "");
             }
 
             if cfg.use_hud && !hud.is_empty() && hud.len() != diffs.len() {
-                码::记日志(码::HUD帧数不符, crate::domain::log_text::拼装日志_HUD帧数不符(hud.len(), diffs.len()));
+                日志::记("Warn-Data-008", crate::domain::log_text::拼装日志_HUD帧数不符(hud.len(), diffs.len()));
                 hud.clear();
             }
         } else if !cfg.流水线 {
@@ -652,11 +652,11 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 None,
                 None,
             );
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(crate::domain::log_text::阶段名_帧差, t.elapsed().as_secs_f32()));
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(crate::domain::log_text::阶段名_帧差, t.elapsed().as_secs_f32()));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
             let 实算 = 已分析.iter().filter(|b| **b).count();
             if cfg.skip > 0 {
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实算));
             }
         }
 
@@ -668,7 +668,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             } else {
                 "两遍并行占着"
             };
-            码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_流水线未生效(因));
+            日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_流水线未生效(因));
         }
         if 流水线 {
             let 总起 = Instant::now();
@@ -679,7 +679,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 g.并行进度 = [0.0; 4];
                 g.stage = crate::domain::log_text::阶段_并行分析.into();
             }
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_流水线启动(cfg.工作池));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_流水线启动(cfg.工作池));
 
             let 半 = (cfg.cpu线程 / 2).max(2);
             let 参数1p = 限线程(&参数1, 半);
@@ -699,7 +699,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                         &mut diffs, 跳帧, &mut 已分析, &参数1p, &帧差滤镜, Some(&闸),
                         Some(&共享掩码),
                     );
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(
                         crate::domain::log_text::阶段名_帧差, t.elapsed().as_secs_f32()));
                 });
                 s.spawn(|| {
@@ -713,10 +713,10 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                     );
                     if n == 0 {
 
-                        码::记日志(码::工作池退回, "");
+                        日志::记("Warn-Data-013", "");
                         hud.clear();
                     }
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(
                         crate::domain::log_text::阶段名_HUD, t.elapsed().as_secs_f32()));
                 });
                 帧差线程.join().ok();
@@ -726,19 +726,19 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             if let Ok(mut g) = 共享状态.lock() {
                 g.并行中 = false;
             }
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(
                 "两遍合计", 总起.elapsed().as_secs_f32()));
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_帧差完成(diffs.len()));
             let 实 = 已分析.iter().filter(|b| **b).count();
             if cfg.skip > 0 {
-                码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实));
+                日志::记("Info-Data-022", crate::domain::log_text::拼装日志_跳帧统计(cfg.skip, diffs.len(), 实));
             }
 
             if !hud.is_empty() && hud.len() != diffs.len() {
-                码::记日志(码::HUD帧数不符, crate::domain::log_text::拼装日志_HUD帧数不符(hud.len(), diffs.len()));
+                日志::记("Warn-Data-008", crate::domain::log_text::拼装日志_HUD帧数不符(hud.len(), diffs.len()));
                 hud.clear();
             }
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_HUD完成(hud.len()));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_HUD完成(hud.len()));
         }
 
         let frames = diffs.len();
@@ -759,12 +759,12 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                     &已分析, &参数2, 跳帧.继承未分析(), None, None,
                 );
                 if n > 0 {
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_工作池(cfg.工作池, 实算));
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_工作池(cfg.工作池, 实算));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(
                         crate::domain::log_text::阶段名_HUD, t.elapsed().as_secs_f32()));
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_HUD完成(hud.len()));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_HUD完成(hud.len()));
                 } else {
-                    码::记日志(码::工作池退回, "");
+                    日志::记("Warn-Data-013", "");
                 }
             }
             if cfg.工作池 < 2 || hud.is_empty() {
@@ -782,21 +782,21 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                         &参数2,
                         跳帧.继承未分析(),
                     );
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_单遍耗时(
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_单遍耗时(
                             crate::domain::log_text::阶段名_HUD,
                             t.elapsed().as_secs_f32(),
                         ));
-                    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_HUD完成(hud.len()));
+                    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_HUD完成(hud.len()));
                 }
                 Err(e) => {
-                    码::记日志(码::分析链降级, crate::domain::log_text::拼装日志_模板失败退回顾(e.to_string()));
+                    日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_模板失败退回顾(e.to_string()));
                 }
               }
             }
         }
 
         if !diffs.is_empty() && 签名.len() != diffs.len() * decode::签名字节 {
-            码::记日志(码::微型签名不可用, "");
+            日志::记("Warn-Data-006", "");
         }
         let mut states = classify::classify(&diffs, &hud, &签名, &cfg);
         let segments = classify::build_segments(&mut states, &diffs, &hud, &签名, &cfg);
@@ -811,7 +811,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 .map(|(k, v)| format!("{k}×{v}"))
                 .collect::<Vec<_>>()
                 .join(" ");
-            码::记日志(码::分析进度快照, format!("段类型统计：{汇}"));
+            日志::记("Info-Data-022", format!("段类型统计：{汇}"));
         }
         let scores: Vec<f32> = if hud.len() == frames {
             hud.iter().map(|h| h.btn_pause).collect()
@@ -827,7 +827,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         }
         let 响度 = decode::音频响度(&ffmpeg, &video, fps, frames);
         if !响度.is_empty() {
-            码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_响度(响度.len()));
+            日志::记("Info-Data-022", crate::domain::log_text::拼装日志_响度(响度.len()));
         }
 
         let mut g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
@@ -852,8 +852,8 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         drop(g);
         let 指标 = crate::domain::log_text::指标行(frames, (elapsed_ms / 1000.0) as f32, fps, 地板);
 
-        码::静默记日志(
-            码::分析完成,
+        日志::静默(
+            "Info-Data-012",
             format!("{frames} 帧 / {:.0} ms · {指标}", elapsed_ms),
         );
 
@@ -863,7 +863,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             thread::spawn(move || {
                 if let Some((f, 新测)) = decode::确保解码地板(&ff, &vid, frames, fps) {
                     if 新测 {
-                        码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_地板已测(f));
+                        日志::记("Info-Data-022", crate::domain::log_text::拼装日志_地板已测(f));
                     }
                 }
             });

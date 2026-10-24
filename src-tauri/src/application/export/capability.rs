@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::domain::analysis::Shared;
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -56,7 +56,7 @@ pub(super) fn 选编码器(ffmpeg: &str, 期望名: &'static str) -> (String, &'
             continue;
         }
         if let Some(n) = 链.iter().copied().find(|n| 判断编码器是否可用(&c, n)) {
-            码::记日志(码::导出引擎切换, format!("所选编码器（{期望名}）当前引擎没有 —— 已切换引擎：{c}"));
+            日志::记("Warn-Export-005", format!("所选编码器（{期望名}）当前引擎没有 —— 已切换引擎：{c}"));
             return (c, n);
         }
     }
@@ -210,7 +210,7 @@ pub(super) fn 直通导出(
             p.to_string_lossy().into_owned(),
         ]);
         let 实际帧 = 跑_数帧(ffmpeg, &a, 共享状态, 期望帧)?;
-        码::记日志(码::导出进度快照, format!(
+        日志::记("Info-Export-013", format!(
                 "抽片段 {}/{}：起 {:.4}s（帧 {s}）· 期望 {期望帧} 帧 · 实际 {实际帧} 帧",
                 i + 1,
                 参.区间.len(),

@@ -2,7 +2,7 @@
 
 use crate::domain::collect::codec::{喵加密, 编码URL参数};
 use crate::domain::collect::model::{上报回执, 采集错误};
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 
 pub fn 读取上报地址() -> String {
     std::env::var("ZT_COLLECT_URL").unwrap_or_else(|_| {
@@ -33,8 +33,8 @@ pub(crate) fn 上报(地址: &str, 邮箱: &str) -> Result<上报回执, 采集�
     let 起 = std::time::Instant::now();
     let 明文 = 拼装待上传内容(邮箱);
     let 密 = 喵加密(明文.as_bytes());
-    码::记日志(
-        码::采集加密,
+    日志::记(
+        "Info-Core-043",
         format!(
             "明文 {} 字节 → 密文 {} 字符（不落明文）",
             明文.len(),
@@ -42,8 +42,8 @@ pub(crate) fn 上报(地址: &str, 邮箱: &str) -> Result<上报回执, 采集�
         ),
     );
     let 体 = format!("v={}&blob={}", 读取程序版本(), 编码URL参数(&密));
-    码::记日志(
-        码::采集请求,
+    日志::记(
+        "Info-Core-044",
         format!(
             "POST {地址} · 请求体 {} 字符 · 连接超时 8s / 总超时 20s",
             体.chars().count()
@@ -81,8 +81,8 @@ pub(crate) fn 上报(地址: &str, 邮箱: &str) -> Result<上报回执, 采集�
         .map_err(|e| 采集错误::网络(地址, format!("读响应：{e}")))?
         .trim()
         .to_string();
-    码::记日志(
-        码::采集响应,
+    日志::记(
+        "Info-Core-045",
         format!(
             "HTTP {状态码} · 响应 {} 字节 · 耗时 {} ms",
             文.len(),

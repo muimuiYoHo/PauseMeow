@@ -24,8 +24,8 @@ withDefaults(
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 5px 14px;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-5);
   border: var(--bw-thin) solid transparent;
   border-radius: var(--r-sm);
   font-family: inherit;

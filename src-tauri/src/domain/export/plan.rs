@@ -1,7 +1,7 @@
 //! 区间规划喵 吸附关键帧 切段 快进锚定
 
 use crate::domain::analysis::{FRAME_AUTO_DEL, FRAME_MANUAL_DEL};
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 use std::process::Command;
 
 pub(crate) fn 关键帧时刻(ffmpeg: &str, 视频: &str) -> Vec<f32> {
@@ -215,7 +215,7 @@ pub(crate) fn 快进锚定_带门槛(
     最少秒: f64,
 ) -> Option<(f64, usize)> {
     let 未果 = |原因: &str| {
-        码::记日志(码::快进锚定未果, crate::domain::log_text::拼装日志_v2锚定未果(路, 原因));
+        日志::记("Warn-Export-003", crate::domain::log_text::拼装日志_v2锚定未果(路, 原因));
         None::<(f64, usize)>
     };
     if fps <= 0.0 || 表.len() < V2指纹帧数 * 2 {
@@ -280,7 +280,7 @@ pub(crate) fn 快进锚定_带门槛(
     if f0 == 0 {
         return None;
     }
-    码::记日志(码::快进锚定成功, crate::domain::log_text::拼装日志_v2锚定成功(路, t0, f0));
+    日志::记("Info-Export-008", crate::domain::log_text::拼装日志_v2锚定成功(路, t0, f0));
     Some((t0, f0))
 }
 

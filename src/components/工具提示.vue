@@ -26,7 +26,7 @@ defineProps<{
   bottom: calc(100% + 6px);
   left: 50%;
   z-index: 20;
-  padding: 4px 8px;
+  padding: var(--sp-2) var(--sp-4);
   border: var(--bw-thin) solid var(--c-border);
   border-radius: var(--r-sm);
   background-color: var(--c-panel-bg);

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- App manifest embedded by tauri-build (see gui/src-tauri/build.rs).
+     MUST stay pure ASCII: tauri-winres writes this into an .rc file and
+     rc.exe parses it as ANSI; non-ASCII content fails with a misleading
+     "file not found" error. Chinese explanations live in build.rs docs. -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity version="0.5.0.0" processorArchitecture="*" name="PauseMeow" type="win32"/>
+
+  <!-- Only ONE application node is allowed per assembly namespace (we once
+       wrote two; the second one was silently ignored), so dpiAwareness and
+       activeCodePage must share the same node. -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <!-- Per-Monitor v2: when dragged to a screen with a different DPI the
+           window and icons rescale for the target screen instead of being
+           rendered for the primary screen and stretched by the OS (which
+           looks blurry). Falls back pm -> system. -->
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+      <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
+      <!-- UTF-8 code page: logs and paths contain Chinese; without this
+           some Win32 text APIs decode them as ANSI mojibake. -->
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+
+  <!-- Declare support up to Windows 10/11. Without this block GetVersionEx
+       reports 6.2 and some APIs take compatibility branches. -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Vista -->
+      <supportedOS Id="{e2011457-1546-43c5-a5fe-008deee3d3f0}"/>
+      <!-- 7 -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+      <!-- 8 -->
+      <supportedOS Id="{4a2f28e3-53b9-4441-ba9c-d69d4a4a6e38}"/>
+      <!-- 8.1 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <!-- 10 / 11 -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+
+  <!-- Common controls v6 dependency (merged from the tauri-build default
+       manifest, which our override replaces wholesale). -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
+</assembly>

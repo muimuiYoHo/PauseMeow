@@ -10,7 +10,7 @@ mod ffmpeg;
 mod grab;
 
 use gui_shell::application;
-use gui_shell::domain::log_codes as 码;
+use gui_shell::domain::log_codes as 日志;
 use gui_shell::infrastructure::{log, notify, paths};
 use gui_shell::infrastructure::hw;
 
@@ -109,8 +109,8 @@ fn main() {
     let 当前目录 = std::env::current_dir()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "?".to_owned());
-    码::记日志(
-        码::启动环境快照,
+    日志::记(
+        "Info-Core-018",
         format!(
             "PauseMeow（暂停喵）无头入口 · 版本 {编译版本} · pid {} · 程序 {程序路径} · 工作目录 {当前目录} · 参数 {args:?} · 调试开关 {}",
             std::process::id(),
@@ -124,10 +124,10 @@ fn main() {
     );
     let 命令模式 = 判断命令行模式(&args);
     if 开发模式 {
-        码::记日志(码::命令行模式, 命令模式);
+        日志::记("Info-Core-020", 命令模式);
     } else {
-        码::记日志(
-            码::命令行模式,
+        日志::记(
+            "Info-Core-020",
             format!("{命令模式}（生产端隐藏调试命令，须 ZT_DEV=1）"),
         );
     }
@@ -141,21 +141,21 @@ fn main() {
             .is_ok();
     let _ = std::fs::remove_file(&探针路径);
     if 日志可写 {
-        码::记日志(码::日志目录排查, 日志目录路径.display().to_string());
+        日志::记("Info-Core-019", 日志目录路径.display().to_string());
     } else {
-        码::记日志(
-            码::日志目录异常,
+        日志::记(
+            "Warn-Core-007",
             format!("{} 不可写 —— 日志可能写不进去", 日志目录路径.display()),
         );
     }
 
     if !开发模式 {
-        码::记日志(码::用法提示, "调试命令须 ZT_DEV=1 才可用（release 默认隐藏）");
+        日志::记("Info-Core-003", "调试命令须 ZT_DEV=1 才可用（release 默认隐藏）");
         std::process::exit(2);
     }
     if 跑无头模式(&args).is_none() {
-        码::记日志(
-            码::用法提示,
+        日志::记(
+            "Info-Core-003",
             "未识别的无头命令：--bench <视频> [--matrix] / --hudbench <视频> / --grab <视频> <帧号> / --export <视频> / --ffcheck / --ffget / --ffget-mui / --hw / --collect-test [邮] / --notify-test",
         );
         std::process::exit(2);
@@ -182,7 +182,7 @@ fn 跑无头模式(args: &[String]) -> Option<()> {
 
     if args.iter().any(|a| a == "--notify-test") {
         notify::发送系统通知(
-            码::分析完成,
+            "Info-Data-012",
             "600 帧 / 1028 ms · 1.0s · 19.5× 实时（自检）",
         );
         return Some(());
@@ -196,10 +196,10 @@ fn 跑无头模式(args: &[String]) -> Option<()> {
                 return Some(());
             }
             run_bench(p);
-            码::记日志(码::启动计时, format!("启动→run_bench返回: {:.3}s", 计算启动以来秒数()));
+            日志::记("Info-Core-002", format!("启动→run_bench返回: {:.3}s", 计算启动以来秒数()));
             return Some(());
         }
-        码::记日志(码::用法提示, "--bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N");
+        日志::记("Info-Core-003", "--bench <视频路径> [--matrix] [--skip N] [--rule 0|1] [--k N] [--dhw N] [--chw N] [--pool N] [--cthreads N");
         std::process::exit(2);
     }
 
@@ -210,7 +210,7 @@ fn 跑无头模式(args: &[String]) -> Option<()> {
             run_grab(p, f);
             return Some(());
         }
-        码::记日志(码::用法提示, "--grab <视频路径> <帧号>");
+        日志::记("Info-Core-003", "--grab <视频路径> <帧号>");
         std::process::exit(2);
     }
 
@@ -225,7 +225,7 @@ fn 跑无头模式(args: &[String]) -> Option<()> {
             run_hudbench(p);
             return Some(());
         }
-        码::记日志(码::用法提示, "--hudbench <视频路径> [--帧数 N]");
+        日志::记("Info-Core-003", "--hudbench <视频路径> [--帧数 N]");
         std::process::exit(2);
     }
 
@@ -236,7 +236,7 @@ fn 跑无头模式(args: &[String]) -> Option<()> {
 
     if let Some(i) = args.iter().position(|a| a == "--export") {
         let Some(p) = args.get(i + 1) else {
-            码::记日志(码::用法提示, "--export <视频> [选项]");
+            日志::记("Info-Core-003", "--export <视频> [选项]");
             std::process::exit(2);
         };
         let 后 = &args[i + 2..];

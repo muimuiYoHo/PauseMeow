@@ -29,11 +29,11 @@ defineProps<{
 .页签组 {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--sp-1);
   border-bottom: var(--bw-thin) solid var(--c-line);
 }
 .页签 {
-  padding: 6px 12px;
+  padding: var(--sp-3) var(--sp-5);
   border: none;
   border-radius: var(--r-sm);
   background: transparent;

@@ -8,7 +8,7 @@
 // release 不起控制台窗口（Tauri 惯例，别删）
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use gui_shell::domain::log_codes as 码;
+use gui_shell::domain::log_codes as 日志;
 use gui_shell::infrastructure::{log, paths};
 
 fn main() {
@@ -17,8 +17,8 @@ fn main() {
     let 程序路径 = std::env::current_exe()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|_| "?".to_owned());
-    码::记日志(
-        码::启动环境快照,
+    日志::记(
+        "Info-Core-018",
         format!(
             "PauseMeow（暂停喵）版本 {} · pid {} · 程序 {程序路径} · 参数 {:?}",
             env!("CARGO_PKG_VERSION"),
@@ -26,12 +26,12 @@ fn main() {
             std::env::args().collect::<Vec<_>>(),
         ),
     );
-    码::记日志(码::命令行模式, "GUI");
-    码::记日志(码::窗口参数, "1451x907（min 960x640）transparent 无边框 mui");
+    日志::记("Info-Core-020", "GUI");
+    日志::记("Info-Core-021", "1451x907（min 960x640）transparent 无边框 mui");
 
     gui_shell::运行();
 
-    码::记日志(码::程序退出, "GUI 壳退出");
+    日志::记("Info-Core-033", "GUI 壳退出");
 }
 
 /// 便携目录三件事：建骨架 → 设 WebView2 数据目录 → 接日志落盘。
@@ -41,7 +41,7 @@ fn main() {
 fn 初始化便携目录() {
     // 建骨架失败不静默也不中断：记 Error 日志，窗口照常出（T0-01b 再升级为类型化错误）
     if let Err((目录, e)) = paths::建目录骨架() {
-        码::记日志(码::目录骨架失败, format!("{目录:?}：{e}"));
+        日志::记("Error-Core-004", format!("{目录:?}：{e}"));
     }
     std::env::set_var(
         "WEBVIEW2_USER_DATA_FOLDER",

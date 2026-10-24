@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::domain::analysis::Shared;
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -39,11 +39,11 @@ pub(super) fn dlss_视频遍(
     let 超分dlaa = matches!(参.超分(), 超分倍数::DLAA);
     let 帧生成工具 = crate::infrastructure::dlss::确保帧生成工具()?;
     if 插帧倍 >= 2 && crate::infrastructure::dlss::确保帧生成引擎(crate::infrastructure::dlss::帧生成引擎名)? {
-        码::记日志(码::帧生成引擎就位, "");
+        日志::记("Info-Export-006", "");
     }
     let (超分工具, 超分参, 超分标签): (std::path::PathBuf, Vec<String>, &'static str) = if 超分dlaa {
         if crate::infrastructure::dlss::确保帧生成引擎(crate::infrastructure::dlss::DLAA引擎名)? {
-            码::记日志(码::DLAA引擎就位, "");
+            日志::记("Info-Export-007", "");
         }
         (
             帧生成工具.clone(),
@@ -59,7 +59,7 @@ pub(super) fn dlss_视频遍(
         )
     } else {
         if crate::infrastructure::dlss::确保引擎()? {
-            码::记日志(码::超分引擎已复制, "");
+            日志::记("Info-Core-015", "");
         }
         (
             crate::infrastructure::dlss::确保工具()?,

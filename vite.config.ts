@@ -20,7 +20,16 @@ export default defineConfig(async () => ({
         }
       : undefined,
     watch: {
-      ignored: ["**/src-tauri/**"],
+      // 必须忽略 target/：调试版 exe 会把便携目录建在 target/debug/喵干活的依赖/，
+      // 其中 WebView2 缓存有被浏览器进程锁住的 .tmp 文件；
+      // vite 的 fs watcher 扫到会抛 EBUSY 直接崩掉 dev server（曾经踩过）。
+      ignored: [
+        "**/src-tauri/**",
+        "**/target/**",
+        "**/喵干活的依赖/**",
+        "**/node_modules/**",
+        "**/dist/**",
+      ],
     },
   },
 }));

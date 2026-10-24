@@ -19,8 +19,8 @@ defineProps<{
 .面板头 {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
+  gap: var(--sp-5);
+  padding: var(--sp-4) var(--sp-6);
   border-bottom: var(--bw-thin) solid var(--c-line);
   flex-shrink: 0;
   user-select: none;
@@ -35,7 +35,7 @@ defineProps<{
 .操作区 {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: var(--sp-4);
   margin-left: auto;
 }
 </style>

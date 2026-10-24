@@ -1,6 +1,6 @@
 //! 日志落盘喵 本模块只管写 不拼业务文案
 
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -149,7 +149,7 @@ fn 写入会话横幅() {
     let (年, 月, 日, 时, 分, 秒) = 时间::读取本地时间();
     let 日志行 = format!(
         "[{年:02}-{月:02}-{日:02} {时:02}:{分:02}:{秒:02}][{}] —— 会话开始（pid {}）——",
-        码::会话开始,
+        "Info-Core-001",
         std::process::id()
     );
     追加落盘(&日志行, &当前日志文件名(年, 月, 日, 时));
@@ -169,7 +169,7 @@ pub fn 安装崩溃钩子() {
         msg += "--- backtrace ---
 ";
         msg += &std::backtrace::Backtrace::force_capture().to_string();
-        码::记日志(码::程序崩溃, format!("{msg}"));
+        日志::记("Error-Core-003", format!("{msg}"));
 
         let 路径 = std::env::temp_dir().join("pause-meow-panic.log");
         let _ = std::fs::write(&路径, &msg);
@@ -270,7 +270,7 @@ mod tests {
     #[test]
     fn 落盘_带码与未分类都追加() {
         let 目录 = 准备测试日志目录();
-        记日志(码::分析开始, "测试_落盘_带码");
+        记日志("Info-Data-001", "测试_落盘_带码");
         记日志("", "测试_落盘_未分类");
         let 内容 = 读取当前小时日志(目录);
         assert!(内容.contains("[Info-Data-001] 测试_落盘_带码"), "带码行没落盘：{内容}");
@@ -313,8 +313,8 @@ mod tests {
                 收集锁.push(显示文本.to_owned());
             }
         });
-        静默记日志(码::设备信息, "测试_静默不上界面");
-        记日志(码::打开插件窗, "测试_显示上界面");
+        静默记日志("Info-Core-007", "测试_静默不上界面");
+        记日志("Info-UI-007", "测试_显示上界面");
         let 已收文本 = 收集
             .lock()
             .map(|收集锁| 收集锁.join("\n"))

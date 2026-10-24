@@ -90,9 +90,9 @@ async function 跑自检(): Promise<void> {
 .自检面板 {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--sp-4);
   align-items: flex-start;
-  padding: 16px;
+  padding: var(--sp-6);
 }
 .版本 {
   color: var(--c-text-primary);
@@ -102,8 +102,8 @@ async function 跑自检(): Promise<void> {
 .自检 {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-5);
   border: var(--bw-thin) solid var(--c-group-border);
   border-radius: var(--r-sm);
   background-color: var(--c-group-bg);

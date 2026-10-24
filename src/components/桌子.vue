@@ -31,7 +31,7 @@ defineProps<{
   line-height: var(--lh-body);
 }
 .头格 {
-  padding: 6px 12px;
+  padding: var(--sp-3) var(--sp-5);
   border-bottom: var(--bw-thin) solid var(--c-group-border);
   background-color: var(--c-group-bg);
   color: var(--c-group-label);
@@ -42,7 +42,7 @@ defineProps<{
   user-select: none;
 }
 .格 {
-  padding: 6px 12px;
+  padding: var(--sp-3) var(--sp-5);
   border-bottom: var(--bw-thin) solid var(--c-group-line);
   color: var(--c-text-primary);
 }

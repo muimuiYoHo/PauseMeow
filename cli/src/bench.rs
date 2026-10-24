@@ -3,7 +3,7 @@
 use crate::{命令行参数, 计算启动以来秒数, 退出错误};
 use gui_shell::application::engine;
 use gui_shell::domain::analysis;
-use gui_shell::domain::log_codes as 码;
+use gui_shell::domain::log_codes as 日志;
 use gui_shell::domain::{classify, decode, hud};
 use gui_shell::infrastructure::hw;
 use std::io::Write;
@@ -15,11 +15,11 @@ pub(crate) fn run_bench(path: &str) -> () {
     let ff = match decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            码::记日志(码::未找到ffmpeg, "");
+            日志::记("Error-Core-001", "");
             std::process::exit(1);
         }
     };
-    码::记日志(码::启动计时, format!("启动→ffmpeg定位: {:.3}s", 计算启动以来秒数()));
+    日志::记("Info-Core-002", format!("启动→ffmpeg定位: {:.3}s", 计算启动以来秒数()));
     println!("ffmpeg  = {}", ff);
     println!("video   = {}", path);
 
@@ -69,7 +69,7 @@ pub(crate) fn run_bench(path: &str) -> () {
 
     let t0 = Instant::now();
     engine::spawn_real(共享状态.clone(), path.to_string(), ff, 30.0, cfg.clone());
-    码::记日志(码::启动计时, format!("启动→引擎线程派出: {:.3}s", 计算启动以来秒数()));
+    日志::记("Info-Core-002", format!("启动→引擎线程派出: {:.3}s", 计算启动以来秒数()));
 
     loop {
         std::thread::sleep(std::time::Duration::from_millis(400));
@@ -82,11 +82,11 @@ pub(crate) fn run_bench(path: &str) -> () {
             break;
         }
         if t0.elapsed().as_secs() > 1800 {
-            码::记日志(码::关闭窗口超时, "超时");
+            日志::记("Warn-Core-001", "超时");
             break;
         }
     }
-    码::记日志(码::启动计时, format!("启动→轮询发现完成: {:.3}s", 计算启动以来秒数()));
+    日志::记("Info-Core-002", format!("启动→轮询发现完成: {:.3}s", 计算启动以来秒数()));
 
     let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
     let Some(r) = &g.result else { return; };
@@ -162,7 +162,7 @@ pub(crate) fn run_bench(path: &str) -> () {
     }
 
     drop(g);
-    码::记日志(码::启动计时, format!("启动→CSV落盘: {:.3}s", 计算启动以来秒数()));
+    日志::记("Info-Core-002", format!("启动→CSV落盘: {:.3}s", 计算启动以来秒数()));
 }
 
 pub(crate) fn run_matrix(path: &str) -> () {
@@ -170,7 +170,7 @@ pub(crate) fn run_matrix(path: &str) -> () {
     let ff = match decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            码::记日志(码::未找到ffmpeg, "");
+            日志::记("Error-Core-001", "");
             std::process::exit(1);
         }
     };
@@ -274,7 +274,7 @@ pub(crate) fn 跑一次分析(
             break;
         }
         if t0.elapsed().as_secs() > 3600 {
-            码::记日志(码::关闭窗口超时, format!("超时: {名}"));
+            日志::记("Warn-Core-001", format!("超时: {名}"));
             break;
         }
     }
@@ -412,7 +412,7 @@ pub(crate) fn run_hudbench(path: &str) -> () {
     let ff = match decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            码::记日志(码::未找到ffmpeg, "");
+            日志::记("Error-Core-001", "");
             std::process::exit(1);
         }
     };
@@ -433,7 +433,7 @@ pub(crate) fn run_hudbench(path: &str) -> () {
     let 帧 = decode::取hud帧(&ff, path, n, &[]);
     let 解码秒 = t0.elapsed().as_secs_f64();
     if 帧.is_empty() {
-        码::记日志(码::未取到帧, "");
+        日志::记("Error-Core-002", "");
         return;
     }
     let 实帧 = 帧.len();

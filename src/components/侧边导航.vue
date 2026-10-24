@@ -26,16 +26,16 @@ const 当前页 = 取当前页();
 .侧导航 {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: var(--sp-1);
   width: 180px;
   flex-shrink: 0;
-  padding: 8px 4px;
+  padding: var(--sp-4) var(--sp-2);
   user-select: none;
 }
 .导航项 {
   display: block;
   width: 100%;
-  padding: 8px 12px;
+  padding: var(--sp-4) var(--sp-5);
   border: none;
   border-radius: var(--r-sm);
   background: transparent;

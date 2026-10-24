@@ -1,8 +1,18 @@
-/* 形状 1 次引用 · windows 风格喵 经典 Win32 观感更方正（面板降到小容器级圆角） */
+/* 形状 1 次引用 · windows 风格喵 经典 Win32 观感更方正（面板降到小容器级圆角）
+   间距不随风格变化：与 style-mui 的 --sp-* 完全一致。 */
 
 [data-style="windows"] {
   --r-sm: var(--raw-radius-1);
   --r-md: var(--raw-radius-1);
   --r-lg: var(--raw-radius-2);
   --bw-thin: var(--raw-border-hairline);
+
+  --sp-1: var(--raw-space-1);
+  --sp-2: var(--raw-space-2);
+  --sp-3: var(--raw-space-3);
+  --sp-4: var(--raw-space-4);
+  --sp-5: var(--raw-space-5);
+  --sp-6: var(--raw-space-6);
+  --sp-7: var(--raw-space-7);
+  --sp-8: var(--raw-space-8);
 }

@@ -4,7 +4,7 @@ mod hud_scan;
 mod segment;
 mod signature;
 
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 
 use crate::domain::analysis::{PreviewFrame, Shared, PROC_H, PROC_W, PX};
 use crate::domain::hud::{Detector, HudState};
@@ -703,12 +703,12 @@ pub fn scan_small(
     let mut child = match spawn(ffmpeg, video, 滤镜, 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            码::记日志(码::解码管道失败, e);
+            日志::记("Error-Data-002", e);
             return;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        码::记日志(码::解码管道无输出, "");
+        日志::记("Error-Data-001", "");
         return;
     };
     let mut r = BufReader::with_capacity(1 << 20, stdout);
@@ -917,12 +917,12 @@ pub fn scan_合并(
     let mut child = match spawn(ffmpeg, video, &合并vf, 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            码::记日志(码::解码管道失败, e);
+            日志::记("Error-Data-002", e);
             return;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        码::记日志(码::解码管道无输出, "");
+        日志::记("Error-Data-001", "");
         return;
     };
     let mut r = BufReader::with_capacity(1 << 20, stdout);
@@ -989,7 +989,7 @@ pub fn scan_合并(
                     let det = match Detector::载入检测器(ncc档) {
                         Ok(d) => d,
                         Err(e) => {
-                            码::记日志(码::NCC工作池失败, format!("NCC 工作池载入失败（该 worker 退出）：{e}"));
+                            日志::记("Warn-Data-010", format!("NCC 工作池载入失败（该 worker 退出）：{e}"));
                             return;
                         }
                     };
@@ -1172,9 +1172,9 @@ pub fn scan_合并(
         g.帧哈希表 = 帧哈希;
     }
     if 表长 > 0 {
-        码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_帧哈希表(表长));
+        日志::记("Info-Data-022", crate::domain::log_text::拼装日志_帧哈希表(表长));
     }
-    码::记日志(码::分析进度快照, crate::domain::log_text::拼装日志_耗时分解("合并链", 读秒, 算秒, 读计数));
+    日志::记("Info-Data-022", crate::domain::log_text::拼装日志_耗时分解("合并链", 读秒, 算秒, 读计数));
     out.diff = 差;
     out.掩码 = 掩码;
     out.hud = hud;

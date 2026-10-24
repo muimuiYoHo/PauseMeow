@@ -23,7 +23,7 @@ withDefaults(
 .复选框 {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: var(--sp-3);
   cursor: pointer;
   user-select: none;
 }

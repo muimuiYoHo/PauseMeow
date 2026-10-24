@@ -35,5 +35,6 @@
   --c-hover-strong: var(--raw-浅-hover-strong);
   --c-accent: var(--raw-浅-accent);
   --c-on-accent: var(--raw-on-accent);
+  --c-mask: var(--raw-浅-mask); /* 模态遮罩（对话框/弹层） */
   --c-scrim-base: var(--raw-浅-scrim); /* 是否启用由 style 轴决定（style-mui/style-windows） */
 }

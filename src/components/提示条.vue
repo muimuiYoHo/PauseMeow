@@ -22,8 +22,8 @@ withDefaults(
 .提示条 {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: var(--sp-4);
+  padding: var(--sp-4) var(--sp-5);
   border: var(--bw-thin) solid var(--c-border);
   border-radius: var(--r-md);
   background-color: var(--c-panel-bg);

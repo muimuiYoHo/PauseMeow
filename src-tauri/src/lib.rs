@@ -49,14 +49,14 @@ pub fn 运行() {
         .expect("Tauri 应用运行失败（窗口/WebView 初始化不可恢复）");
 }
 
-/// 外观托管装配喵 读 配置/外观设置.json 恢复三轴；缺文件 → 默认，损坏 → 记日志回退默认不阻塞启动
+/// 外观托管装配喵 读 配置/外观.json 恢复三轴；缺文件 → 默认，损坏 → 记日志回退默认不阻塞启动
 /// （外观.md §1 规则 4「启动恢复」；恢复不了的降级必须有日志，不静默）。
 fn 装配外观托管() -> commands::外观托管 {
     let 存储 = application::appearance::外观存储::新(infrastructure::paths::配置目录());
     let 设置 = match 存储.读取() {
         Ok(设置) => 设置,
         Err(错误) => {
-            domain::log_codes::记日志(domain::log_codes::外观配置读取失败, format!("{错误}"));
+            domain::log_codes::记("Warn-Core-010", format!("{错误}"));
             application::appearance::外观设置::默认
         }
     };
@@ -73,10 +73,10 @@ fn 装配插件托管() -> commands::插件托管 {
         infrastructure::paths::配置目录(),
     ));
     for (名字, 原因) in &结果.清单拒绝们 {
-        domain::log_codes::记日志(domain::log_codes::内置清单被拒, format!("{名字}：{原因}"));
+        domain::log_codes::记("Warn-Plugin-003", format!("{名字}：{原因}"));
     }
     if let Some(原因) = &结果.启用警告 {
-        domain::log_codes::记日志(domain::log_codes::插件启用读取失败, 原因);
+        domain::log_codes::记("Warn-Plugin-004", 原因);
     }
     commands::插件托管 {
         宿主: std::sync::Mutex::new(结果.宿主),

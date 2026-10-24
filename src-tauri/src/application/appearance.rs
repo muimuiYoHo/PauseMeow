@@ -3,7 +3,7 @@
 //! 三轴语义见 docs/工程规范/外观.md §1，默认 light + mui + none（透明）：
 //! - mui 风格强制生效效果=透明（背景全由前端 scrim 画）；windows 风格用 acrylic/mica；
 //! - 「效果」持久化字段存的是 windows 风格下的选择：切到 mui 不覆盖（记住原选择），切回恢复；
-//! - 配置落 配置/外观设置.json，schema = wire schema（theme/style/effect，camelCase 值为小写英文）。
+//! - 配置落 配置/外观.json，schema = wire schema（theme/style/effect，camelCase 值为小写英文）。
 //! 本模块不依赖 tauri；错误类型化（编码.md §2），调用方（commands/lib.rs）映射 wire code 与日志。
 
 use serde::{Deserialize, Serialize};
@@ -233,7 +233,7 @@ impl std::error::Error for 外观错误 {
     }
 }
 
-/// 外观配置存储喵 配置/外观设置.json（外观.md §1 规则 4：启动恢复，切换立即生效）。
+/// 外观配置存储喵 配置/外观.json（外观.md §1 规则 4：启动恢复，切换立即生效）。
 pub struct 外观存储 {
     文件路径: PathBuf,
 }
@@ -241,7 +241,7 @@ pub struct 外观存储 {
 impl 外观存储 {
     pub fn 新(配置目录: PathBuf) -> Self {
         Self {
-            文件路径: 配置目录.join("外观设置.json"),
+            文件路径: 配置目录.join("外观.json"),
         }
     }
 

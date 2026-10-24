@@ -46,6 +46,11 @@ const 页面组件 = computed(() => 页面映射[当前页.value]);
   display: flex;
   flex-direction: column;
   height: 100vh;
+  /* 壳层底色：mui 风格下 scrim 由 body 铺，这里用不透明窗底色承托内容；
+     windows 风格下 body 的 scrim 被置 transparent，由系统材质画底，这里同样用窗底色。
+     两者都需要——否则窗口在未加载完/材质不可用时是透的。 */
+  background-color: var(--c-window-bg);
+  color: var(--c-text-primary);
 }
 .主体 {
   display: flex;

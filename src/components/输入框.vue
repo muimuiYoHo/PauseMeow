@@ -29,7 +29,7 @@ withDefaults(
 <style scoped>
 .输入框 {
   min-width: 0;
-  padding: 5px 10px;
+  padding: var(--sp-2) var(--sp-4);
   border: var(--bw-thin) solid var(--c-border);
   border-radius: var(--r-sm);
   background-color: var(--c-control-bg);

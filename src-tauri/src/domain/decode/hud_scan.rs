@@ -41,12 +41,12 @@ pub fn scan_hud(
     let mut child = match spawn(ffmpeg, video, &vf, 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            码::记日志(码::解码管道失败, e);
+            日志::记("Error-Data-002", e);
             return;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        码::记日志(码::解码管道无输出, "");
+        日志::记("Error-Data-001", "");
         return;
     };
     let mut r = BufReader::with_capacity(1 << 20, stdout);
@@ -104,12 +104,12 @@ pub fn scan_hud_池(
     let mut child = match spawn(ffmpeg, video, &vf_hud(), 解码参数) {
         Ok(c) => c,
         Err(e) => {
-            码::记日志(码::解码管道失败, e);
+            日志::记("Error-Data-002", e);
             return 0;
         }
     };
     let Some(stdout) = child.stdout.take() else {
-        码::记日志(码::解码管道无输出, "");
+        日志::记("Error-Data-001", "");
         return 0;
     };
 

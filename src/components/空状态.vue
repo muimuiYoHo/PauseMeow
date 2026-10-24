@@ -25,8 +25,8 @@ defineProps<{
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 24px;
+  gap: var(--sp-4);
+  padding: var(--sp-7);
   user-select: none;
 }
 .菱形 {
@@ -49,6 +49,6 @@ defineProps<{
   line-height: var(--lh-caption);
 }
 .操作 {
-  margin-top: 8px;
+  margin-top: var(--sp-4);
 }
 </style>

@@ -1,7 +1,7 @@
 <template>
   <!-- 对话框喵 Teleport 到 body 的模态：遮罩 + 面板；Esc/遮罩空白点击/关闭按钮发 关闭 事件，
-       开关状态由使用方持有（组件不做业务判断）；遮罩用 --c-scrim（windows 风格下为透明，
-       系统材质作底，面板自身不透明仍可读）。 -->
+       开关状态由使用方持有（组件不做业务判断）；遮罩用 --c-mask（与窗口底 scrim 分开，
+       任何风格下都能压暗背景），面板自身不透明保可读。 -->
   <Teleport to="body">
     <div v-if="打开" class="遮罩" @click.self="关闭">
       <section class="对话框" role="dialog" aria-modal="true" :aria-label="标题">
@@ -68,7 +68,7 @@ onUnmounted(() => {
   z-index: 100;
   display: grid;
   place-items: center;
-  background-color: var(--c-scrim);
+  background-color: var(--c-mask);
 }
 .对话框 {
   display: flex;
@@ -82,8 +82,8 @@ onUnmounted(() => {
 .头 {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 10px 12px 10px 16px;
+  gap: var(--sp-5);
+  padding: var(--sp-4) var(--sp-5) var(--sp-4) var(--sp-6);
   border-bottom: var(--bw-thin) solid var(--c-line);
 }
 .标题 {
@@ -94,7 +94,7 @@ onUnmounted(() => {
   font-weight: var(--fw-semibold);
 }
 .体 {
-  padding: 16px;
+  padding: var(--sp-6);
   color: var(--c-text-primary);
   font-size: var(--fs-body);
   line-height: var(--lh-body);
@@ -102,8 +102,8 @@ onUnmounted(() => {
 .底 {
   display: flex;
   justify-content: flex-end;
-  gap: 8px;
-  padding: 12px 16px;
+  gap: var(--sp-4);
+  padding: var(--sp-5) var(--sp-6);
   border-top: var(--bw-thin) solid var(--c-line);
 }
 </style>

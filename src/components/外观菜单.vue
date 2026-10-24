@@ -152,10 +152,10 @@ function 选效果(值: 效果值): void {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-2);
   min-width: 46px;
   height: 100%;
-  padding: 0 8px;
+  padding: 0 var(--sp-4);
   border: none;
   background: transparent;
   color: var(--c-text-secondary);
@@ -174,9 +174,9 @@ function 选效果(值: 效果值): void {
   z-index: 10;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: var(--sp-2);
   min-width: 200px;
-  padding: 12px;
+  padding: var(--sp-5);
   border: var(--bw-thin) solid var(--c-border);
   border-radius: var(--r-md);
   background-color: var(--c-panel-bg);
@@ -187,10 +187,10 @@ function 选效果(值: 效果值): void {
 }
 .选项行 {
   display: flex;
-  gap: 4px;
+  gap: var(--sp-2);
 }
 .选项 {
-  padding: 4px 10px;
+  padding: var(--sp-2) var(--sp-4);
   border: none;
   border-radius: var(--r-sm);
   background: transparent;

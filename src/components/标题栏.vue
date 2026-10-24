@@ -76,11 +76,13 @@ onUnmounted(() => {
   width: 100%;
   flex-shrink: 0;
   user-select: none;
+  background-color: var(--c-titlebar-bg);
+  border-bottom: var(--bw-thin) solid var(--c-border);
 }
 .图标 {
   height: 20px;
   width: 20px;
-  margin: 0 6px;
+  margin: 0 var(--sp-3);
 }
 .标题 {
   font-size: var(--fs-caption);
@@ -104,10 +106,10 @@ onUnmounted(() => {
   display: flex;
   justify-content: center;
   align-items: center;
-  gap: 4px;
+  gap: var(--sp-2);
   min-width: 46px;
   height: 100%;
-  padding: 0 8px;
+  padding: 0 var(--sp-4);
   border: none;
   background: transparent;
   color: var(--c-text-secondary);

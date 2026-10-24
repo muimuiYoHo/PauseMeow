@@ -1,19 +1,19 @@
 //! 系统通知喵 同码同文案
 
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 
 pub fn 发送系统通知(信息码: &str, 附加文本: impl Into<String>) {
 
-    let 通知文本 = 码::拼装日志文本(信息码, 附加文本.into().as_str());
+    let 通知文本 = 日志::拼装(信息码, 附加文本.into().as_str());
     crate::infrastructure::log::记日志(信息码, &通知文本);
     if 检查通知已静音() {
 
         let 环境变量值 = std::env::var("ZT_NO_NOTIFY").unwrap_or_default();
-        码::静默记日志(码::通知被抑制, format!("通知被 ZT_NO_NOTIFY={环境变量值} 抑制（只记了日志）"), );
+        日志::静默("Info-Notify-001", format!("通知被 ZT_NO_NOTIFY={环境变量值} 抑制（只记了日志）"), );
         return;
     }
     if let Err(失败原因) = 弹出系统通知(&通知文本) {
-        码::静默记日志(码::通知发送失败, format!("系统通知发送失败（{失败原因}）——不影响主流程"), );
+        日志::静默("Warn-Notify-001", format!("系统通知发送失败（{失败原因}）——不影响主流程"), );
     }
 }
 
@@ -35,7 +35,7 @@ pub fn 确保通知已注册() {
     static 注册一次: Once = Once::new();
     注册一次.call_once(|| {
         if let Err(注册失败原因) = 写入通知户口注册表() {
-            码::静默记日志(码::通知发送失败, format!("系统通知户口注册失败：{注册失败原因}"), );
+            日志::静默("Warn-Notify-001", format!("系统通知户口注册失败：{注册失败原因}"), );
         }
     });
 }

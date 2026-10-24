@@ -1,4 +1,5 @@
-/* 形状 1 次引用 · mui 风格（默认）喵 Win11 Fluent 圆角（控件 4 / 容器 8） */
+/* 形状 1 次引用 · mui 风格（默认）喵 Win11 Fluent 圆角（控件 4 / 容器 8）
+   间距不随风格变化：两套 refs 的 --sp-* 完全一致，风格只改圆角与描边。 */
 
 :root,
 [data-style="mui"] {
@@ -6,4 +7,13 @@
   --r-md: var(--raw-radius-2);
   --r-lg: var(--raw-radius-3);
   --bw-thin: var(--raw-border-hairline);
+
+  --sp-1: var(--raw-space-1);
+  --sp-2: var(--raw-space-2);
+  --sp-3: var(--raw-space-3);
+  --sp-4: var(--raw-space-4);
+  --sp-5: var(--raw-space-5);
+  --sp-6: var(--raw-space-6);
+  --sp-7: var(--raw-space-7);
+  --sp-8: var(--raw-space-8);
 }

@@ -33,5 +33,6 @@
   --c-hover-strong: var(--raw-深-hover-strong);
   --c-accent: var(--raw-深-accent);
   --c-on-accent: var(--raw-on-accent);
+  --c-mask: var(--raw-深-mask); /* 模态遮罩（对话框/弹层） */
   --c-scrim-base: var(--raw-深-scrim);
 }

@@ -14,12 +14,8 @@ path = "src/main.rs"
 
 # Tauri v2 官方构建器：生成上下文（tauri.conf/capabilities/图标资源）。
 # Windows 资源（图标/VERSIONINFO/清单）也由它经 tauri-winres 嵌入，见 build.rs。
-# serde：build.rs 解析 文本/消息码.json 并生成 $OUT_DIR/消息码.rs（信息码表唯一真源）。
-# 已是 tauri 的传递依赖（Cargo.lock 已锁），只进构建期，不进产物。
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
 
 # egui/eframe 已随原生版冻结归档（分支 archive/rust-native-0.4.0），主线不再引用；
 # rfd 对话框职责由 Tauri 壳（dialog 插件）接管。

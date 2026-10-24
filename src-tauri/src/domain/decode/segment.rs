@@ -247,7 +247,7 @@ pub fn scan_合并_段(
                     let det = match Detector::载入检测器(ncc档) {
                         Ok(d) => d,
                         Err(e) => {
-                            码::记日志(码::NCC工作池失败, format!("段内 NCC 池载入失败（该 worker 退出）：{e}"));
+                            日志::记("Warn-Data-010", format!("段内 NCC 池载入失败（该 worker 退出）：{e}"));
                             return;
                         }
                     };

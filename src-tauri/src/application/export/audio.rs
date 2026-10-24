@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::domain::analysis::Shared;
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -194,11 +194,11 @@ pub(super) fn 剪切音频(
 ) -> Result<(PathBuf, bool), String> {
     match 音频复制流剪接(共享状态, ffmpeg, 参, 目录, 暂) {
         Ok(p) => {
-            码::记日志(码::音频链快照, crate::domain::log_text::日志_音频复制流);
+            日志::记("Info-Export-009", crate::domain::log_text::日志_音频复制流);
             Ok((p, true))
         }
         Err(e) => {
-            码::记日志(码::音频链降级, crate::domain::log_text::拼装日志_音频复制流回退(e));
+            日志::记("Warn-Export-004", crate::domain::log_text::拼装日志_音频复制流回退(e));
 
             for i in 0..参.区间.len() {
                 let _ = std::fs::remove_file(目录.join(format!("{暂}.zca{i:04}.{音频中间容器}")));
@@ -302,15 +302,15 @@ pub fn 导出完整音频(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
 
         match 复制音轨(共享状态, ffmpeg, 参, &目标) {
             Ok(()) => {
-                码::记日志(码::音频链快照, crate::domain::log_text::拼装日志_完整音频复制(源编.as_deref().unwrap_or("?")));
+                日志::记("Info-Export-009", crate::domain::log_text::拼装日志_完整音频复制(源编.as_deref().unwrap_or("?")));
                 return Ok(目标);
             }
             Err(e) => {
-                码::记日志(码::音频链降级, crate::domain::log_text::拼装日志_完整音频复制回退(e));
+                日志::记("Warn-Export-004", crate::domain::log_text::拼装日志_完整音频复制回退(e));
             }
         }
     } else if let Some(c) = &源编 {
-        码::记日志(码::音频链快照, crate::domain::log_text::拼装日志_完整音频转flac(c));
+        日志::记("Info-Export-009", crate::domain::log_text::拼装日志_完整音频转flac(c));
     }
 
     let 目标 = 参.输出.with_extension("flac");
@@ -384,11 +384,11 @@ pub(super) fn 收尾完整音频(
     }
     match 导出完整音频(共享状态, ffmpeg, 参) {
         Ok(p) => {
-            码::记日志(码::音频链快照, crate::domain::log_text::拼装日志_完整音频已导出(&p.to_string_lossy()));
+            日志::记("Info-Export-009", crate::domain::log_text::拼装日志_完整音频已导出(&p.to_string_lossy()));
             Some(p)
         }
         Err(e) => {
-            码::记日志(码::音频链降级, crate::domain::log_text::拼装日志_完整音频失败(e));
+            日志::记("Warn-Export-004", crate::domain::log_text::拼装日志_完整音频失败(e));
             None
         }
     }

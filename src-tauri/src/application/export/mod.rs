@@ -11,7 +11,7 @@ use crate::domain::export::filters::*;
 use crate::domain::export::format::*;
 use crate::domain::export::plan::*;
 
-use crate::domain::log_codes as 码;
+use crate::domain::log_codes as 日志;
 
 use crate::domain::analysis::Shared;
 use std::io::{BufRead, BufReader};
@@ -382,7 +382,7 @@ fn 导出一块(
         Err(e) => {
 
             if a.iter().any(|x| x == "-hwaccel_output_format") {
-                码::记日志(码::零拷贝链回退, "");
+                日志::记("Warn-Export-001", "");
                 let mut a2 = a.clone();
                 if let Some(p) = a2.iter().position(|x| x == "-hwaccel_output_format") {
                     a2.drain(p..=p + 1);
@@ -426,7 +426,7 @@ pub fn spawn(
         if r.成功 {
             完成文案 = 完成上报(&参, &r, 用时);
         } else {
-            码::记日志(码::导出失败, &r.消息);
+            日志::记("Info-Export-004", &r.消息);
         }
         let _ = 回传.send(结果 {
             用时秒: 用时,
@@ -495,31 +495,31 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
         g.源编码 = 源.编码.clone();
         g.源码率_kbps = 源.码率_kbps;
     }
-    码::记日志(码::导出准备快照, crate::domain::log_text::拼装日志_源码参数(源.编码.as_deref(), 源.码率_kbps));
+    日志::记("Info-Export-010", crate::domain::log_text::拼装日志_源码参数(源.编码.as_deref(), 源.码率_kbps));
 
     let 期望名 = 参.解析编码器名(源.编码.as_deref());
 
     let 升 = 寻找引擎(ffmpeg, 有导出滤镜能力).unwrap_or_else(|| {
-        码::记日志(码::缺导出滤镜, "");
+        日志::记("Warn-Export-002", "");
         ffmpeg.to_owned()
     });
     if 升 != ffmpeg {
-        码::记日志(码::导出引擎切换, format!("导出链需要完整版滤镜（setpts/fps/trim）—— 已切换引擎：{升}"));
+        日志::记("Warn-Export-005", format!("导出链需要完整版滤镜（setpts/fps/trim）—— 已切换引擎：{升}"));
     }
     let (用ffmpeg, 实际名) = 选编码器(&升, 期望名);
-    码::记日志(
-        码::导出编码器,
+    日志::记(
+        "Info-Export-017",
         format!(
             "{期望名} → {实际名}（引擎：{}）",
             if 升 != ffmpeg { "已切换完整版" } else { "原引擎" }
         ),
     );
     if 实际名 != 期望名 {
-        码::记日志(码::编码器不可用, crate::domain::log_text::拼装日志_编码器不可用(期望名, 实际名));
+        日志::记("Warn-Export-006", crate::domain::log_text::拼装日志_编码器不可用(期望名, 实际名));
     }
 
     if 参.硬件().要硬解() && 实际名.ends_with("_nvenc") {
-        码::记日志(码::输入侧硬解, "");
+        日志::记("Info-Export-012", "");
     }
     let ffmpeg: &str = &用ffmpeg;
 
@@ -541,9 +541,9 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
         let (吸好, 多留, 合并) = 吸附到关键帧(&参.区间, 参.fps, &键);
         有效区间 = 吸好;
         总帧 = 有效区间.iter().map(|(s, e)| e - s).sum();
-        码::记日志(码::导出准备快照, crate::domain::log_text::拼装日志_吸附结果(原数, 有效区间.len(), 多留, 合并));
+        日志::记("Info-Export-010", crate::domain::log_text::拼装日志_吸附结果(原数, 有效区间.len(), 多留, 合并));
     } else if 走直通档 {
-        码::记日志(码::直通无引擎, "");
+        日志::记("Info-Export-014", "");
     }
 
     let 吸附后 = 选项 {
@@ -555,9 +555,9 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
     let 源有音频 = 参.要音频 && 有音频(ffmpeg, &参.视频);
     if 参.要音频 && !源有音频 {
         if 参.音频完整导出 {
-    码::记日志(码::源无音频完整导出, "");
+    日志::记("Info-Export-016", "");
 } else {
-    码::记日志(码::源无音频, "");
+    日志::记("Info-Export-015", "");
 };
     }
 
@@ -585,17 +585,17 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
                         }
                     }
                     Err(e) => {
-                        码::记日志(码::直通回退, crate::domain::log_text::拼装日志_直通失败回退(e));
+                        日志::记("Warn-Export-008", crate::domain::log_text::拼装日志_直通失败回退(e));
                     }
                 }
             } else {
-                码::记日志(码::直通回退, "");
+                日志::记("Warn-Export-008", "");
             }
         }
     }
 
     if 源.位深 > 8 {
-        码::记日志(码::高位深降位, crate::domain::log_text::拼装日志_高位深降位(源.位深));
+        日志::记("Info-Export-011", crate::domain::log_text::拼装日志_高位深降位(源.位深));
     }
 
     let 暂 = 生成暂存名(&参.输出);
@@ -664,7 +664,7 @@ pub fn 实际运行导出(共享状态: &Arc<Mutex<Shared>>, ffmpeg: &str, 参: 
             }
         }
         if 并行 {
-            码::记日志(码::导出进度快照, format!(
+            日志::记("Info-Export-013", format!(
                     "导出并行 {} 路：各组帧数 [{}]",
                     组数,
                     组们

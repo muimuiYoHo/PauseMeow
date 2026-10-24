@@ -5,7 +5,7 @@ use crate::退出错误;
 use gui_shell::application::engine;
 use gui_shell::application::export;
 use gui_shell::domain::analysis;
-use gui_shell::domain::log_codes as 码;
+use gui_shell::domain::log_codes as 日志;
 use gui_shell::domain::{classify, decode};
 use gui_shell::infrastructure::hw;
 use std::sync::{Arc, Mutex};
@@ -32,7 +32,7 @@ pub(crate) fn run_export(
     let ff = match decode::resolve_ffmpeg("") {
         Some(p) => p,
         None => {
-            码::记日志(码::未找到ffmpeg, "");
+            日志::记("Error-Core-001", "");
             std::process::exit(1);
         }
     };
@@ -249,7 +249,7 @@ pub(crate) fn run_export(
 
     if r.成功 {
         let 完成文案 = export::完成上报(&参, &r, 导始.elapsed().as_secs_f32());
-        码::记日志(码::导出完成, 完成文案);
+        日志::记("Info-Export-001", 完成文案);
     }
 
     let g = 共享状态.lock().unwrap_or_else(|e| e.into_inner());
