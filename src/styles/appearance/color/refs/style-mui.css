@@ -1,8 +1,8 @@
 /* 颜色 1 次引用 · mui 风格（默认）喵 风格轴对颜色语义的覆盖
-   mui = 窗口透明、无系统材质，背景全部由前端画（外观.md §1）：
-   body 铺 scrim（shell.css），组件面板用不透明底色。 */
+   mui = Fluent 观感，窗口是系统标题栏 + 不透明（tauri.conf decorations:true），
+   body 直接铺 --c-window-bg，不再有前端 scrim 画底那套。 */
 
 :root,
 [data-style="mui"] {
-  --c-scrim: var(--c-scrim-base); /* 启用前端 scrim */
+  --c-scrim: transparent; /* 不透明窗口：scrim 不参与背景（保留语义位，避免引用处报空） */
 }

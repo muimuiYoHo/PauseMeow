@@ -16,4 +16,7 @@
   --sp-6: var(--raw-space-6);
   --sp-7: var(--raw-space-7);
   --sp-8: var(--raw-space-8);
+
+  --标题栏高: var(--raw-titlebar-height);
+  --按钮宽: var(--raw-window-button-width);
 }

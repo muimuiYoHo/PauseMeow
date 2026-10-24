@@ -1,6 +1,16 @@
 <template>
-  <!-- 关闭图标喵 12x12 线条（骨架取自喵番同名图标） -->
-  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-    <path d="M1 1L11 11M11 1L1 11" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+  <!-- 关闭图标喵 10x10 交叉 -->
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" class="图标" aria-hidden="true">
+    <path d="M0 0l10 10M10 0L0 10" stroke="currentColor" stroke-width="1" fill="none" />
   </svg>
 </template>
+
+<script setup lang="ts"></script>
+
+<style scoped>
+.图标 {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+</style>

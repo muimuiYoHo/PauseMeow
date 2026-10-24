@@ -1,6 +1,16 @@
 <template>
-  <!-- 最大化图标喵 12x12 线条（骨架取自喵番同名图标） -->
-  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-    <rect x="1.5" y="1.5" width="9" height="9" fill="none" stroke="currentColor" stroke-width="1.2" />
+  <!-- 最大化图标喵 10x10 方框 -->
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" class="图标" aria-hidden="true">
+    <rect x="0.5" y="0.5" width="9" height="9" stroke="currentColor" stroke-width="1" fill="none" />
   </svg>
 </template>
+
+<script setup lang="ts"></script>
+
+<style scoped>
+.图标 {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+</style>

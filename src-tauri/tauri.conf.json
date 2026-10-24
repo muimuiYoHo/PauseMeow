@@ -18,16 +18,20 @@
         "height": 907,
         "minWidth": 960,
         "minHeight": 640,
-        "transparent": true,
+        "resizable": true,
+        "maximizable": true,
+        "minimizable": true,
+        "closable": true,
         "decorations": false,
+        "transparent": false,
         "visible": false,
         "shadow": true,
         "center": true
       }
     ],
     "security": {
-      "csp": "default-src 'self'",
-      "devCsp": "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:1420 ws://localhost:1421"
+      "csp": "default-src 'self'; img-src 'self' data:",
+      "devCsp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://localhost:1420 ws://localhost:1421"
     },
     "withGlobalTauri": false
   },

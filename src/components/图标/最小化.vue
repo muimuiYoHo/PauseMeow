@@ -1,6 +1,16 @@
 <template>
-  <!-- 最小化图标喵 12x12 线条（骨架取自喵番同名图标） -->
-  <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-    <rect y="5.5" width="12" height="1" fill="currentColor" />
+  <!-- 最小化图标喵 10x10 线条 -->
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" class="图标" aria-hidden="true">
+    <path d="M0 5h10" stroke="currentColor" stroke-width="1" fill="none" />
   </svg>
 </template>
+
+<script setup lang="ts"></script>
+
+<style scoped>
+.图标 {
+  display: block;
+  width: 10px;
+  height: 10px;
+}
+</style>

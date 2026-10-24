@@ -38,8 +38,12 @@ pub fn 运行() {
         .setup(|应用| {
             use tauri::Manager;
             if let Some(窗口) = 应用.get_webview_window("main") {
-                // 透明窗先铺全透明底色，等前端 scrim 接管（mui 风格，无系统材质）
-                let _ = 窗口.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                // 「自绘标题栏 + 系统三个按钮」：压平非客户区让系统标题栏背景看不见，
+                // 只留系统画的最小化/最大化/关闭（保住 Snap Layouts 与悬停动画，见 platform/window_frame.rs）。
+                // 失败不阻塞启动：退回普通系统标题栏，记 Warn。
+                if let Err(错误) = platform::标题栏::应用自绘标题栏(&窗口, false) {
+                    domain::log_codes::记("Warn-UI-001", format!("应用自绘标题栏失败：{错误}"));
+                }
                 let _ = 窗口.show();
                 let _ = 窗口.set_focus();
             }

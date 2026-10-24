@@ -18,7 +18,7 @@ export function 应用外观(状态: 外观状态): void {
   根.dataset.effect = 状态.effect;
 
   应用窗口效果(状态.effect).catch((错误: unknown) => {
-    // 材质应用失败（如旧系统不支持 acrylic）不阻塞外观切换：mui scrim / 不透明底仍可读；
+    // 材质应用失败（如旧系统不支持 acrylic）不阻塞外观切换：body 仍有不透明窗底色，可读性不受影响；
     // P0 无前端日志通道（log.append 未接），先落 console 供开发期排查。
     console.warn("窗口材质应用失败", 错误);
   });

@@ -21,4 +21,8 @@
   --raw-space-6: 16px;
   --raw-space-7: 24px;
   --raw-space-8: 32px;
+
+  /* 窗口标题栏几何（自绘标题栏与 Rust 侧 platform/window_frame.rs 共享同一组数值） */
+  --raw-titlebar-height: 32px;
+  --raw-window-button-width: 46px;
 }

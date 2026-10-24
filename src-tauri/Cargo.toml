@@ -54,6 +54,8 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Registry",
     # 窗口材质（platform/acrylic.rs）：DWM 背景材质 + 找本进程窗口
     "Win32_Graphics_Dwm",
+    # 标题栏按钮矩形换算（platform/window_frame.rs）：GetDpiForWindow
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_System_LibraryLoader",
     # 设备信息采集（infrastructure/device.rs）：GlobalMemoryStatusEx
