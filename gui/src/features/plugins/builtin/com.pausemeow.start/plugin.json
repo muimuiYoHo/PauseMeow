@@ -1,0 +1,13 @@
+{
+  "id": "com.pausemeow.start",
+  "name": "开始",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "kind": "page",
+  "entry": "index.ts",
+  "slots": ["page:start"],
+  "commands": [],
+  "events": [],
+  "capabilities": [],
+  "dependencies": []
+}

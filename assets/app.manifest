@@ -1,24 +1,30 @@
 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- App manifest embedded by tauri-build (see gui/src-tauri/build.rs).
+     MUST stay pure ASCII: tauri-winres writes this into an .rc file and
+     rc.exe parses it as ANSI; non-ASCII content fails with a misleading
+     "file not found" error. Chinese explanations live in build.rs docs. -->
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="0.1.0.0" processorArchitecture="*" name="zanting-miao" type="win32"/>
+  <assemblyIdentity version="0.5.0.0" processorArchitecture="*" name="PauseMeow" type="win32"/>
 
-  <!-- 同一命名空间下只能有**一个** application 节点（曾写成两个，
-       第二个会整体被忽略）—— 所以 dpiAwareness 与 activeCodePage 必须合并进同一段。 -->
+  <!-- Only ONE application node is allowed per assembly namespace (we once
+       wrote two; the second one was silently ignored), so dpiAwareness and
+       activeCodePage must share the same node. -->
   <application xmlns="urn:schemas-microsoft-com:asm.v3">
     <windowsSettings>
-      <!-- Per-Monitor v2：拖到不同 DPI 的屏幕上时，窗口与图标都按目标屏缩放，
-           而不是先按主屏渲染再被系统拉伸（后者会让界面发虚）。
-           依次降级 pm → system。 -->
+      <!-- Per-Monitor v2: when dragged to a screen with a different DPI the
+           window and icons rescale for the target screen instead of being
+           rendered for the primary screen and stretched by the OS (which
+           looks blurry). Falls back pm -> system. -->
       <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
       <dpiAware xmlns="http://schemas.microsoft.com/SMI/2005/WindowsSettings">true/pm</dpiAware>
-      <!-- UTF-8 代码页：日志与路径里会出现中文，不声明的话
-           部分 Win32 文本 API 会按 ANSI 解码成乱码。 -->
+      <!-- UTF-8 code page: logs and paths contain Chinese; without this
+           some Win32 text APIs decode them as ANSI mojibake. -->
       <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
     </windowsSettings>
   </application>
 
-  <!-- 声明支持到 Windows 10/11。缺这一段时 GetVersionEx 会报 6.2，
-       一些 API 会走兼容性分支。 -->
+  <!-- Declare support up to Windows 10/11. Without this block GetVersionEx
+       reports 6.2 and some APIs take compatibility branches. -->
   <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
     <application>
       <!-- Vista -->
@@ -33,4 +39,19 @@
       <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
     </application>
   </compatibility>
+
+  <!-- Common controls v6 dependency (merged from the tauri-build default
+       manifest, which our override replaces wholesale). -->
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity
+        type="win32"
+        name="Microsoft.Windows.Common-Controls"
+        version="6.0.0.0"
+        processorArchitecture="*"
+        publicKeyToken="6595b64144ccf1df"
+        language="*"
+      />
+    </dependentAssembly>
+  </dependency>
 </assembly>

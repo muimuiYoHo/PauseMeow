@@ -61,7 +61,7 @@ mod tests {
         let n = 序号.fetch_add(1, Ordering::Relaxed);
         let mut 目录 = std::env::temp_dir();
         目录.push(format!(
-            "zanting_collect_svc_{}_{}_{}",
+            "pausemeow_collect_svc_{}_{}_{}",
             std::process::id(),
             n,
             标记
@@ -96,7 +96,7 @@ mod tests {
     #[test]
     fn 保存到不存在目录_返回配置写入错误() {
         let 目录 =
-            std::env::temp_dir().join(format!("zanting_collect_svc_写失败_{}", std::process::id()));
+            std::env::temp_dir().join(format!("pausemeow_collect_svc_写失败_{}", std::process::id()));
         let 服务 = 信息采集服务::使用(
             目录.join("没有这个目录").join("信息采集.ini"),
             "不是合法的 URL".into(),

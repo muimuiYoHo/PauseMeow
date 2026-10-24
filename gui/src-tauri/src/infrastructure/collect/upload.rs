@@ -60,7 +60,7 @@ pub(crate) fn 上报(地址: &str, 邮箱: &str) -> Result<上报回执, 采集�
         .set("Content-Type", "application/x-www-form-urlencoded")
         .set(
             "User-Agent",
-            concat!("ZantingMiao/", env!("CARGO_PKG_VERSION")),
+            concat!("PauseMeow/", env!("CARGO_PKG_VERSION")),
         )
         .send_string(&体)
     {

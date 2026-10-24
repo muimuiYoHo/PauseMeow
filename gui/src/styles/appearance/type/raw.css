@@ -1,0 +1,21 @@
+/* 字体原始层喵 字体族/字号/行高/字重原始值（该轴无 hex；本文件是文字数值唯一来源）
+   组件禁止裸字号/裸字重（编码.md 禁止项 6），一律消费 refs/type-base 的语义变量。 */
+
+:root {
+  --raw-font-ui: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+
+  --raw-size-1: 12px; /* 辅助文字 */
+  --raw-size-2: 13px; /* 正文 */
+  --raw-size-3: 14px; /* 强调正文 */
+  --raw-size-4: 16px; /* 小标题 */
+  --raw-size-5: 20px; /* 页标题 */
+
+  --raw-line-1: 16px; /* 与 size-1 配套行高 */
+  --raw-line-2: 20px;
+  --raw-line-3: 22px;
+  --raw-line-4: 24px;
+  --raw-line-5: 28px;
+
+  --raw-weight-regular: 400;
+  --raw-weight-semibold: 600;
+}

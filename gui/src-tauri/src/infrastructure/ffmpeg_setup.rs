@@ -152,7 +152,7 @@ fn 核查能力(exe: &str) -> Option<能力> {
 
 static 缓存: Mutex<Vec<(String, Option<能力>)>> = Mutex::new(Vec::new());
 
-const 能力缓存名: &str = "zanting-miao.cap.ini";
+const 能力缓存名: &str = "pause-meow.cap.ini";
 
 pub fn 收集旁路文件候选(名: &str) -> Vec<PathBuf> {
     let mut v = vec![依赖目录().join(名), exe旁().join(名)];
@@ -297,7 +297,7 @@ const 键MUI: &str = "ffmpeg_mui_path";
 
 const 键MUI旧: &str = "gpu_ffmpeg_path";
 
-const 配置名: &str = "zanting-miao.ini";
+const 配置名: &str = "pause-meow.ini";
 
 fn 配置候选们() -> Vec<PathBuf> {
     let mut v = vec![依赖目录().join(配置名), exe旁().join(配置名)];
@@ -312,7 +312,7 @@ fn 配置写入目标们() -> Vec<PathBuf> {
 }
 
 fn 备用配置路径() -> Option<PathBuf> {
-    std::env::var("APPDATA").ok().map(|p| PathBuf::from(p).join("MeowZanting").join(配置名))
+    std::env::var("APPDATA").ok().map(|p| PathBuf::from(p).join("PauseMeow").join(配置名))
 }
 
 pub fn 记住的自定义() -> String {
@@ -457,7 +457,7 @@ pub fn 清理残留() {
 
 pub fn 迁移旧位文件() {
     let 新 = 依赖目录();
-    for 名 in [配置名, 能力缓存名, "zanting-miao.probe.ini"] {
+    for 名 in [配置名, 能力缓存名, "pause-meow.probe.ini"] {
         let 旧p = exe旁().join(名);
         let 新p = 新.join(名);
         if !旧p.is_file() || 新p.exists() {
@@ -1449,7 +1449,7 @@ mod tests {
     fn 解压并校验_往返与拒错() {
         use flate2::write::GzEncoder;
         use std::io::Write as _;
-        let 原始 = b"zanting-miao gzip roundtrip 1234567890".repeat(100);
+        let 原始 = b"pause-meow gzip roundtrip 1234567890".repeat(100);
         let mut 编码 = GzEncoder::new(Vec::new(), flate2::Compression::new(9));
         编码.write_all(&原始).unwrap();
         let gz = 编码.finish().unwrap();
@@ -1596,7 +1596,7 @@ pub fn 核查_摘要(版本行: &str, 可用: bool, 滤镜: bool, 灰度: bool, 
     )
 }
 
-pub const 下载_UA: &str = "zanting-miao/0.1 (ffmpeg bootstrap)";
+pub const 下载_UA: &str = concat!("PauseMeow/", env!("CARGO_PKG_VERSION"), " (ffmpeg bootstrap)");
 
 pub const 下载_流太短: &str = "响应过短，不是可识别的文件";
 

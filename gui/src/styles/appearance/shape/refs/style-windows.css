@@ -1,0 +1,8 @@
+/* 形状 1 次引用 · windows 风格喵 经典 Win32 观感更方正（面板降到小容器级圆角） */
+
+[data-style="windows"] {
+  --r-sm: var(--raw-radius-1);
+  --r-md: var(--raw-radius-1);
+  --r-lg: var(--raw-radius-2);
+  --bw-thin: var(--raw-border-hairline);
+}

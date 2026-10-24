@@ -856,7 +856,7 @@ fn 绝对路径(p: &Path) -> PathBuf {
 fn 生成暂存名(p: &Path) -> String {
     p.file_stem()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "zanting".into())
+        .unwrap_or_else(|| "pausemeow".into())
 }
 
 #[cfg(test)]

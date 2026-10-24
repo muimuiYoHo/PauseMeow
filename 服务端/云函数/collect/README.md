@@ -70,7 +70,7 @@ tcb fn deploy collect --force
 
 # 验证
 tcb fn detail collect | grep -E "Environment|Timeout|Runtime"
-./target/release/zanting-miao.exe --collect-test you@example.com
+./target/release/pause-meow-cli.exe --collect-test you@example.com
 # → ✓ 1228 字符 → … 回复：{"ok":true,"id":2,"via":"db"}
 ```
 
@@ -114,5 +114,5 @@ node -e "const m=require('./index.js'); console.log(m.喵解密('喵M喵uMu喵Mu
 客户端指到本机临时服务：
 
 ```bash
-ZT_COLLECT_URL=http://127.0.0.1:8123/collect zanting-miao.exe --collect-test a@b.c
+ZT_COLLECT_URL=http://127.0.0.1:8123/collect pause-meow-cli.exe --collect-test a@b.c
 ```

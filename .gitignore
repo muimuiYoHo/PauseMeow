@@ -34,3 +34,6 @@ cloudbaserc.json
 
 # 打包产物（zip 太大，不进仓库；用 tag 记录对应代码）
 dist_beta*/
+
+# Tauri 构建时生成的能力 schema（每次构建重生成，不入库）
+gui/src-tauri/gen/

@@ -29,6 +29,6 @@
 2. `tcb fn deploy collect --force`
 3. 控制台给 HTTP 服务加路由 `/collect`（CLI 加不了系统域名路由）
 4. 客户端自检：release 需 `ZT_DEV=1`，然后
-   `zanting-miao.exe --collect-test you@example.com`
+   `pause-meow-cli.exe --collect-test you@example.com`
 
 > 客户端始终可用 `ZT_COLLECT_URL` 指向自己的服务端，不修改默认值也能测。

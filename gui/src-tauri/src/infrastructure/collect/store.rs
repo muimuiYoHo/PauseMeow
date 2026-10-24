@@ -60,7 +60,7 @@ mod tests {
         let n = 序号.fetch_add(1, Ordering::Relaxed);
         let mut p = std::env::temp_dir();
         p.push(format!(
-            "zanting_collect_{}_{}_{}",
+            "pausemeow_collect_{}_{}_{}",
             std::process::id(),
             n,
             标记

@@ -1,0 +1,37 @@
+/* 颜色 1 次引用 · 深色主题喵 raw → 语义 --c-*
+   与 theme-light 同名异值；本文件在 theme-light 之后 import，同特异性下后到者胜。 */
+
+[data-theme="dark"] {
+  /* palette 24 语义（括号内为 0.4.0 palette「配色」字段名） */
+  --c-window-bg: var(--raw-深-窗口背景); /* 窗口背景 */
+  --c-page-bg: var(--raw-深-页面底); /* 页面底 */
+  --c-panel-bg: var(--raw-深-面板底); /* 面板底 */
+  --c-titlebar-bg: var(--raw-深-标题栏底); /* 标题栏底 */
+  --c-control-bg: var(--raw-深-控件底); /* 控件底 */
+  --c-alt-bg: var(--raw-深-交替底); /* 交替底 */
+  --c-surface-hover: var(--raw-深-悬停底); /* 悬停底（不透明） */
+  --c-selected-bg: var(--raw-深-选中底); /* 选中底 */
+  --c-divider: var(--raw-深-分割条); /* 分割条 */
+  --c-line: var(--raw-深-分内线); /* 分内线 */
+  --c-border: var(--raw-深-描边); /* 描边 */
+  --c-group-bg: var(--raw-深-分组底); /* 分组底 */
+  --c-group-border: var(--raw-深-分组边); /* 分组边 */
+  --c-preview-bg: var(--raw-深-预览底); /* 预览底 */
+  --c-text-primary: var(--raw-深-文本主色); /* 文本主色 */
+  --c-text-secondary: var(--raw-深-文本次色); /* 文本次色 */
+  --c-group-label: var(--raw-深-组名); /* 组名 */
+  --c-numeric: var(--raw-深-数值); /* 数值 */
+  --c-diamond: var(--raw-深-菱形); /* 菱形 */
+  --c-row-hover: var(--raw-深-行悬停); /* 行悬停 */
+  --c-group-line: var(--raw-深-组线); /* 组线 */
+  --c-teal: var(--raw-深-主题青); /* 主题青（HUD 遗产位） */
+  --c-select-blue: var(--raw-深-选中蓝); /* 选中蓝 */
+  --c-danger: var(--raw-深-危险红); /* 危险红 = danger */
+
+  /* 壳/组件语义（对齐 T0-03 临时 token 名） */
+  --c-hover: var(--raw-深-hover);
+  --c-hover-strong: var(--raw-深-hover-strong);
+  --c-accent: var(--raw-深-accent);
+  --c-on-accent: var(--raw-on-accent);
+  --c-scrim-base: var(--raw-深-scrim);
+}

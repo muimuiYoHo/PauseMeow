@@ -10,3 +10,75 @@ pub mod commands;
 pub mod domain;
 pub mod infrastructure;
 pub mod platform;
+
+/// Tauri 壳组合根（窗口、插件注册都在这里，业务进不来）。
+///
+/// - 插件只挂 dialog/notification 两个官方插件（安全.md §2；opener 按需后补）；
+///   fs 插件**不挂**——前端不直读文件，读写走受控命令。
+/// - 命令注册表只收 commands 层的薄壳函数；T0-06 已接 app.info/ping（wire 名经
+///   #[tauri::command(rename)] 对齐迁移计划 §3.1，前端 contracts.ts 同名）；
+///   T0-04 接 appearance.get/set（外观三轴，含 appearance.changed 事件）；
+///   T0-07 接 plugin.list/plugin.setEnabled（插件宿主，仅内置）。
+/// - 窗口在 tauri.conf 里 visible:false + transparent；外观三轴由前端 data-* 驱动
+///   （mui=透明前端画 scrim；windows 材质走窗口 setEffects，见 platform/window.ts）。
+pub fn 运行() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .manage(装配外观托管())
+        .manage(装配插件托管())
+        .invoke_handler(tauri::generate_handler![
+            commands::查应用信息,
+            commands::连通测试,
+            commands::查外观设置,
+            commands::设外观设置,
+            commands::查插件清单,
+            commands::设插件启用,
+        ])
+        .setup(|应用| {
+            use tauri::Manager;
+            if let Some(窗口) = 应用.get_webview_window("main") {
+                // 透明窗先铺全透明底色，等前端 scrim 接管（mui 风格，无系统材质）
+                let _ = 窗口.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+                let _ = 窗口.show();
+                let _ = 窗口.set_focus();
+            }
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("Tauri 应用运行失败（窗口/WebView 初始化不可恢复）");
+}
+
+/// 外观托管装配喵 读 配置/外观设置.json 恢复三轴；缺文件 → 默认，损坏 → 记日志回退默认不阻塞启动
+/// （外观.md §1 规则 4「启动恢复」；恢复不了的降级必须有日志，不静默）。
+fn 装配外观托管() -> commands::外观托管 {
+    let 存储 = application::appearance::外观存储::新(infrastructure::paths::配置目录());
+    let 设置 = match 存储.读取() {
+        Ok(设置) => 设置,
+        Err(错误) => {
+            domain::log_codes::记日志(domain::log_codes::外观配置读取失败, format!("{错误}"));
+            application::appearance::外观设置::默认
+        }
+    };
+    commands::外观托管 {
+        设置: std::sync::Mutex::new(设置),
+        存储,
+    }
+}
+
+/// 插件托管装配喵 解析内置清单（编译期嵌入）+ 读 配置/插件.ini（T0-07）。
+/// 清单被拒 / ini 读失败 → 逐条 Warn 日志，不阻塞启动（插件.md §4.3：失败禁用 + 日志，宿主继续）。
+fn 装配插件托管() -> commands::插件托管 {
+    let 结果 = application::plugin_host::插件宿主::装配(application::plugin_host::插件启用存储::新(
+        infrastructure::paths::配置目录(),
+    ));
+    for (名字, 原因) in &结果.清单拒绝们 {
+        domain::log_codes::记日志(domain::log_codes::内置清单被拒, format!("{名字}：{原因}"));
+    }
+    if let Some(原因) = &结果.启用警告 {
+        domain::log_codes::记日志(domain::log_codes::插件启用读取失败, 原因);
+    }
+    commands::插件托管 {
+        宿主: std::sync::Mutex::new(结果.宿主),
+    }
+}

@@ -12,9 +12,27 @@ path = "src/lib.rs"
 name = "pause-meow"
 path = "src/main.rs"
 
+# Tauri v2 官方构建器：生成上下文（tauri.conf/capabilities/图标资源）。
+# Windows 资源（图标/VERSIONINFO/清单）也由它经 tauri-winres 嵌入，见 build.rs。
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
 # egui/eframe 已随原生版冻结归档（分支 archive/rust-native-0.4.0），主线不再引用；
 # rfd 对话框职责由 Tauri 壳（dialog 插件）接管。
 [dependencies]
+# Tauri 壳本体。只允许官方插件（建筑.md §6：dialog/notification），窗口能力走 capabilities 最小集。
+tauri = { version = "2", features = [] }
+# IPC 契约序列化（T0-06）：命令错误/应答按 §3 wire 形状（camelCase）给前端，必须 Serialize。
+# 本就是 tauri 的传递依赖（Cargo.lock 已锁 1.0.229，无新增编译负担；MIT/Apache-2.0）；
+# tauri 2.12 已不再导出 serde（checked src/lib.rs），只能直连。
+serde = { version = "1", features = ["derive"] }
+# 配置文件读写（T0-04 外观设置.json）。本就是 tauri 的传递依赖（Cargo.lock 已锁，无新增编译负担）；
+# 原只在 dev-dependencies（T0-06 契约测试），外观持久化起 application 层运行时也需要。
+serde_json = "1"
+# 文件/消息对话框（前端不直读文件，fs 权限不开；安全.md §2）
+tauri-plugin-dialog = "2"
+# 系统通知（toast）
+tauri-plugin-notification = "2"
 # 只为了解 HUD 状态图标的 PNG（纯 Rust，体积约 100 KB，不牵连 image 全家桶）
 png = "0.17"
 # 下载定制 ffmpeg（TLS 走 rustls，绝不牵连 openssl / schannel）

@@ -1,0 +1,26 @@
+/* 壳布局喵 html/body/#app 基础与透明窗口约定；颜色/字体一律消费 appearance 语义 var
+   （三层引用见 styles/appearance/index.css；本文件禁止出现任何原始值）。 */
+
+html {
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  width: 100vw;
+  height: 100vh;
+  /* mui 风格 = 前端 scrim 画底；windows 风格下 --c-scrim 被 refs 置 transparent，系统材质画底 */
+  background-color: var(--c-scrim);
+  font-family: var(--font-ui);
+  font-size: var(--fs-body);
+  line-height: var(--lh-body);
+  color: var(--c-text-primary);
+}
+
+#app {
+  height: 100%;
+}
+
+button {
+  font-family: inherit;
+}

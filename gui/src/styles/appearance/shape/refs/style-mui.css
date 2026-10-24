@@ -1,0 +1,9 @@
+/* 形状 1 次引用 · mui 风格（默认）喵 Win11 Fluent 圆角（控件 4 / 容器 8） */
+
+:root,
+[data-style="mui"] {
+  --r-sm: var(--raw-radius-1);
+  --r-md: var(--raw-radius-2);
+  --r-lg: var(--raw-radius-3);
+  --bw-thin: var(--raw-border-hairline);
+}

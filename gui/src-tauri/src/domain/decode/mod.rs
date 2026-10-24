@@ -30,7 +30,7 @@ pub fn resolve_ffmpeg(explicit: &str) -> Option<String> {
 }
 
 #[allow(non_upper_case_globals)]
-const probe缓存名: &str = "zanting-miao.probe.ini";
+const probe缓存名: &str = "pause-meow.probe.ini";
 
 fn probe指纹(video: &str) -> Option<(String, u64, u64)> {
     let 路径 = std::fs::canonicalize(video).ok()?;
@@ -109,7 +109,7 @@ fn probe缓存_写(video: &str, frames: usize, fps: f32) {
     }
 }
 
-const 地板缓存名: &str = "zanting-miao.floor.ini";
+const 地板缓存名: &str = "pause-meow.floor.ini";
 
 pub fn 读解码地板(video: &str) -> Option<f64> {
     let (路径, 大小, mtime) = probe指纹(video)?;

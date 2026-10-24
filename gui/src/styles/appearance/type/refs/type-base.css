@@ -1,0 +1,21 @@
+/* 字体 1 次引用 · 基础喵 raw → 语义变量（--fs-* / --lh-* / --fw-* / --font-ui）
+   type 轴不分主题/风格（与 data-* 无关），单文件 type-base。 */
+
+:root {
+  --font-ui: var(--raw-font-ui);
+
+  --fs-caption: var(--raw-size-1);
+  --fs-body: var(--raw-size-2);
+  --fs-body-lg: var(--raw-size-3);
+  --fs-subtitle: var(--raw-size-4);
+  --fs-title: var(--raw-size-5);
+
+  --lh-caption: var(--raw-line-1);
+  --lh-body: var(--raw-line-2);
+  --lh-body-lg: var(--raw-line-3);
+  --lh-subtitle: var(--raw-line-4);
+  --lh-title: var(--raw-line-5);
+
+  --fw-regular: var(--raw-weight-regular);
+  --fw-semibold: var(--raw-weight-semibold);
+}

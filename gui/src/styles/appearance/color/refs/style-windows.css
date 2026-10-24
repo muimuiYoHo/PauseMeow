@@ -1,0 +1,7 @@
+/* 颜色 1 次引用 · windows 风格喵 风格轴对颜色语义的覆盖
+   windows = 系统材质（acrylic/mica）画窗口底，前端不再铺 scrim；
+   内容面板仍用不透明底色保证可读性。本文件在 style-mui 之后 import，覆盖生效。 */
+
+[data-style="windows"] {
+  --c-scrim: transparent; /* 关前端 scrim，交给系统材质 */
+}

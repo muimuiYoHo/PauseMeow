@@ -1,0 +1,90 @@
+{
+  "app": {
+    "shell": {
+      "appearanceEntry": "外观",
+      "appearanceEntryTip": "外观设置入口（T0-04 接管）",
+      "navStart": "开始",
+      "navWork": "工作",
+      "navExport": "导出",
+      "navSettings": "设置",
+      "navPlugins": "插件",
+      "navLogs": "日志",
+      "versionLabel": "版本",
+      "versionError": "版本获取失败（IPC 未就绪）"
+    },
+    "titlebar": {
+      "minimize": "最小化",
+      "maximize": "最大化",
+      "restore": "还原"
+    },
+    "selfcheck": {
+      "pingTitle": "IPC 自检",
+      "pingRun": "执行 ping 自检",
+      "pingRunning": "自检中…",
+      "pingOk": "往返正常",
+      "pingFail": "自检失败"
+    },
+    "appearance": {
+      "theme": "主题",
+      "themeLight": "浅色",
+      "themeDark": "深色",
+      "style": "风格",
+      "styleMui": "mui",
+      "styleWindows": "Windows",
+      "effect": "窗口外观",
+      "effectNone": "透明",
+      "effectAcrylic": "亚克力",
+      "effectMica": "云母",
+      "effectFixedTip": "mui 风格固定透明（切到 Windows 风格可选材质）",
+      "changeFail": "外观设置失败"
+    },
+    "ui": {
+      "dialogClose": "关闭"
+    },
+    "empty": {
+      "title": "功能占位",
+      "hint": "该页为占位页，业务在后续阶段接入（P0 无业务实现）"
+    }
+  },
+  "start": {
+    "page": {
+      "title": "开始"
+    }
+  },
+  "work": {
+    "page": {
+      "title": "工作"
+    }
+  },
+  "export": {
+    "page": {
+      "title": "导出"
+    }
+  },
+  "settings": {
+    "page": {
+      "title": "设置"
+    }
+  },
+  "plugins": {
+    "page": {
+      "title": "插件"
+    },
+    "slot": {
+      "disabledTitle": "页面不可用",
+      "disabledHint": "提供此页面的插件已被禁用；重新启用后恢复",
+      "missingTitle": "页面未提供",
+      "missingHint": "没有已启用的插件提供此页面（插件清单未通过校验或未登记）"
+    },
+    "boundary": {
+      "title": "插件页面出错",
+      "hint": "插件渲染异常已被隔离，宿主不受影响",
+      "retry": "重试"
+    }
+  },
+  "logs": {
+    "page": {
+      "title": "日志"
+    }
+  }
+}
