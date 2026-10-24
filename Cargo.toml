@@ -1,5 +1,5 @@
 [workspace]
-members = ["gui/src-tauri", "cli"]
+members = ["src-tauri", "cli"]
 resolver = "2"
 
 # target 仍在 PauseMeow/target（workspace 根默认）。

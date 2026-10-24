@@ -36,4 +36,4 @@ cloudbaserc.json
 dist_beta*/
 
 # Tauri 构建时生成的能力 schema（每次构建重生成，不入库）
-gui/src-tauri/gen/
+src-tauri/gen/
