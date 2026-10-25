@@ -1,34 +1,39 @@
 <template>
-  <!-- 标题栏喵 三个窗口按钮自绘（系统 Snap Layouts 在 Tauri 上拿不到，
-       原因与实测证据见 src-tauri/src/platform/window_frame.rs 的模块文档）。
-       最小化/最大化/还原的动画仍是系统的：底层走 ShowWindow。 -->
-  <header class="标题栏">
-    <AppIcon class="图标" />
-    <span class="标题">PauseMeow</span>
-    <div class="拖拽区"></div>
-    <div class="按钮组">
-      <button type="button" class="窗口按钮" :title="文案('app.titlebar.minimize')" :aria-label="文案('app.titlebar.minimize')" @click="最小化">
-        <IconMinimize />
-      </button>
-      <button type="button" class="窗口按钮" :title="已最大化 ? 文案('app.titlebar.restore') : 文案('app.titlebar.maximize')" :aria-label="已最大化 ? 文案('app.titlebar.restore') : 文案('app.titlebar.maximize')" @click="切换最大化">
-        <IconRestore v-if="已最大化" />
-        <IconMaximize v-else />
-      </button>
-      <button type="button" class="窗口按钮 关闭" :title="文案('app.titlebar.close')" aria-label="关闭" @click="关闭">
-        <IconClose />
-      </button>
-    </div>
-  </header>
+    <header class="标题栏">
+        <div class="拖拽区"></div>
+        <button class="侧边栏开关">
+            <img v-if="侧边栏已展开" :src="图标库.收回侧边栏">
+            <img v-else :src="图标库.展开侧边栏">
+        </button>
+        
+        <div class="功能菜单区">
+            <span>应用</span>
+            <span>编辑</span>
+        </div>
+        <div class="窗口行为控件">
+            <button type="button" class="窗口按钮" :title="文案('app.titlebar.minimize')" :aria-label="文案('app.titlebar.minimize')" @click="最小化">
+                <IconMinimize />
+            </button>
+            <button type="button" class="窗口按钮" :title="已最大化 ? 文案('app.titlebar.restore') : 文案('app.titlebar.maximize')" :aria-label="已最大化 ? 文案('app.titlebar.restore') : 文案('app.titlebar.maximize')" @click="切换最大化">
+                <IconRestore v-if="已最大化" />
+                <IconMaximize v-else />
+            </button>
+            <button type="button" class="窗口按钮 关闭" :title="文案('app.titlebar.close')" aria-label="关闭" @click="关闭">
+                <IconClose />
+            </button>
+        </div>
+    </header>
 </template>
 
 <script setup lang="ts">
+import 图标库 from '../assets/图标/图标引入';
 import { onMounted, onUnmounted, ref } from "vue";
-import AppIcon from "./应用图标.vue";
 import IconMinimize from "./图标/最小化.vue";
 import IconMaximize from "./图标/最大化.vue";
 import IconRestore from "./图标/还原.vue";
 import IconClose from "./图标/关闭.vue";
 import 文案 from "../app/i18n";
+const { 侧边栏已展开 = false } = defineProps<{ 侧边栏已展开?: boolean }>();
 import {
   最小化 as 最小化窗口,
   切换最大化 as 切换最大化窗口,
@@ -58,19 +63,28 @@ onUnmounted(() => {
 
 <style scoped>
 .标题栏 {
+  position: fixed;
+  top: 0;
+  left: 0;
   display: flex;
   align-items: center;
-  flex-shrink: 0;
-  height: var(--标题栏高);
-  padding-left: var(--sp-4);
-  /* 不铺底色：整窗透明，配色由页面手动填（要恢复就写 background-color: var(--c-titlebar-bg);） */
-  background-color: transparent;
+  height: 5%;
+  /* width: calc(100% - var(--标题栏左边界)); */
+  width: 100%;
+  padding-left: var(--标题栏左边界);
+  background-color: var(--标题栏-背景);
+  backdrop-filter: var(--Mui背景);
   user-select: none;
 }
-
+.侧边栏开关 {
+    border: none;
+    img {
+        display: block;
+    }
+}
 .图标 {
-  width: 16px;
-  height: 16px;
+  height: 70%;
+  align-self: 1;
   margin-right: var(--sp-3);
 }
 
@@ -82,16 +96,28 @@ onUnmounted(() => {
 
 /* 空白区负责拖动窗口；-webkit-app-region 由 Tauri 转成系统拖拽 */
 .拖拽区 {
-  flex: 1;
-  height: 100%;
-  -webkit-app-region: drag;
-  app-region: drag;
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    -webkit-app-region: drag;
+    app-region: drag;
+    z-index: -1;
 }
 
-.按钮组 {
+.窗口行为控件 {
   display: flex;
   height: 100%;
   flex-shrink: 0;
+  margin-left: auto;
+  button {
+    height: 100%;border: rgb(0, 255, 153) 1px solid;
+    aspect-ratio: 1;
+    &:hover {
+        background-color: var(--标题栏-窗口控件-悬停);
+    }
+  }
 }
 
 /* 按钮宽高与 platform/window_frame.rs 的 按钮宽/标题栏高 对齐（46 x 32 逻辑像素） */
@@ -111,16 +137,12 @@ onUnmounted(() => {
   app-region: no-drag;
 }
 
-.窗口按钮:hover {
-  background-color: var(--c-hover);
-}
-
 .窗口按钮:active {
-  background-color: var(--c-hover-strong);
+  background-color: var(--点击);
 }
 
 .窗口按钮.关闭:hover {
-  background-color: var(--c-danger);
-  color: var(--c-on-accent);
+  background-color: var(--标题栏-窗口控件-悬停-关闭);
+  color: var(--标题栏-窗口控件图标-悬停-关闭);
 }
 </style>

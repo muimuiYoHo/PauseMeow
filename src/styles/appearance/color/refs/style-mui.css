@@ -1,8 +1,0 @@
-/* 颜色 1 次引用 · mui 风格（默认）喵 风格轴对颜色语义的覆盖
-   mui = Fluent 观感，窗口是系统标题栏 + 不透明（tauri.conf decorations:true），
-   body 直接铺 --c-window-bg，不再有前端 scrim 画底那套。 */
-
-:root,
-[data-style="mui"] {
-  --c-scrim: transparent; /* 透明窗口：外壳不铺底，页面/面板按需填色；保留语义位避免引用处报空 */
-}

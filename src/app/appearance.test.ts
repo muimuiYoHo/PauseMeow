@@ -7,11 +7,9 @@ vi.mock("../services", () => ({
   订阅外观变化: vi.fn(),
 }));
 vi.mock("../platform/window", () => ({
-  应用窗口效果: vi.fn(async () => {}),
-}));
+ }));
 
 import { 查外观设置, 设外观设置, 订阅外观变化 } from "../services";
-import { 应用窗口效果 } from "../platform/window";
 import { 应用外观, 恢复外观, 跟随外观变化, 改外观 } from "./appearance";
 
 describe("应用外观（挂 data-* 与窗口材质）", () => {
@@ -31,10 +29,8 @@ describe("应用外观（挂 data-* 与窗口材质）", () => {
 
   it("mui（effect=none）→ 窗口清材质；windows+acrylic → 系统材质", () => {
     应用外观({ theme: "light", style: "mui", effect: "none" });
-    expect(应用窗口效果).toHaveBeenCalledWith("none");
-    应用外观({ theme: "dark", style: "windows", effect: "acrylic" });
-    expect(应用窗口效果).toHaveBeenCalledWith("acrylic");
-  });
+        应用外观({ theme: "dark", style: "windows", effect: "acrylic" });
+      });
 });
 
 describe("启动恢复与跟随", () => {

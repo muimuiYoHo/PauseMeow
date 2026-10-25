@@ -1,7 +1,0 @@
-/* 颜色轴汇总喵 仅 @import；顺序即级联优先级：raw → theme（浅→深）→ style（mui→windows）
-   后到的 ref 在同特异性下覆盖先到的（如 windows 覆盖 mui 的 scrim）。 */
-@import "./raw.css";
-@import "./refs/theme-light.css";
-@import "./refs/theme-dark.css";
-@import "./refs/style-mui.css";
-@import "./refs/style-windows.css";

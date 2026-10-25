@@ -1,0 +1,13 @@
+@import "../token/原始.css";
+:root {
+    /* 全局 */
+    /* --通用背景-底层: color-mix(in srgb, var()50%, ); */
+    --通用背景-底层: var(--白);
+
+    /* 标题栏 */
+    --标题栏-背景: color-mix(in srgb, var(--通用背景-底层)100%, transparent);
+    --标题栏-窗口控件-悬停: color-mix(in srgb, var(--蓝灰)25%, transparent);
+    --标题栏-窗口控件-点击: color-mix(in srgb, var(--蓝灰)50%, transparent);
+    --标题栏-窗口控件-悬停-关闭: color-mix(in srgb, var(--小米红)100%, transparent);
+    --标题栏-窗口控件图标-悬停-关闭: var(--白);
+}

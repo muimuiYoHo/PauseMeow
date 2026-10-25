@@ -186,10 +186,15 @@ impl 外观设置 {
         效果: 效果轴::Acrylic,
     };
 
-    /// 生效效果：mui 强制透明（前端画 scrim）；windows 用记忆值（acrylic/mica）。
+    /// 生效效果：mui 固定 Acrylic（系统常驻模糊）；windows 用记忆值（none/acrylic/mica）。
+    ///
+    /// mui 为什么是 Acrylic 而不是透明：透明窗口下 WebView 背后的内容不进 DOM 合成器，
+    /// CSS `backdrop-filter` 在窗口级等于模糊空气，磨砂必须由系统合成器给。
+    /// 而「常驻模糊」（ACCENT_ENABLE_BLURBEHIND）不随窗口焦点消失 —— 于是 mui 的
+    /// 半透明泡泡感重新成立：模糊来自系统，着色来自前端半透明层。
     pub fn 生效效果(&self) -> 效果轴 {
         match self.风格 {
-            风格轴::Mui => 效果轴::透明,
+            风格轴::Mui => 效果轴::Acrylic,
             风格轴::Windows => self.效果,
         }
     }
@@ -286,21 +291,25 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn 默认值_是_light_mui_生效透明() {
+    fn 默认值_是_light_mui_生效丙烯() {
         let 设置 = 外观设置::默认;
         assert_eq!(设置.主题, 主题轴::浅色);
         assert_eq!(设置.风格, 风格轴::Mui);
-        assert_eq!(设置.生效效果(), 效果轴::透明, "mui 风格强制透明（外观.md §1）");
+        assert_eq!(
+            设置.生效效果(),
+            效果轴::Acrylic,
+            "mui 固定常驻模糊（CSS 磨砂在透明窗口上无效，只能靠系统合成器）"
+        );
     }
 
     #[test]
-    fn 生效效果_windows_用记忆值_mui_恒透明() {
+    fn 生效效果_windows_用记忆值_mui_恒丙烯() {
         let mut 设置 = 外观设置::默认;
         设置.风格 = 风格轴::Windows;
         设置.效果 = 效果轴::Mica;
         assert_eq!(设置.生效效果(), 效果轴::Mica);
         设置.风格 = 风格轴::Mui;
-        assert_eq!(设置.生效效果(), 效果轴::透明, "切 mui 后记忆值不生效");
+        assert_eq!(设置.生效效果(), 效果轴::Acrylic, "切 mui 后记忆值不生效，mui 恒常驻模糊");
         assert_eq!(设置.效果, 效果轴::Mica, "切到 mui 记住原选择（外观.md §1 规则 2）");
     }
 
@@ -351,10 +360,10 @@ mod tests {
         });
         assert_eq!(新.主题, 主题轴::深色);
         assert_eq!(新.风格, 风格轴::Mui);
-        // mui 下写 acrylic：记忆生效（切回 windows 时恢复），当前生效仍是透明
+        // mui 下写 acrylic：记忆生效（切回 windows 时恢复），当前生效仍是 mui 的常驻模糊
         let 新2 = 新.应用修改(&外观修改 { 主题: None, 风格: None, 效果: Some(效果轴::Acrylic) });
         assert_eq!(新2.效果, 效果轴::Acrylic);
-        assert_eq!(新2.生效效果(), 效果轴::透明);
+        assert_eq!(新2.生效效果(), 效果轴::Acrylic);
     }
 
     /// 存储往返：临时目录里写 → 读回一致（副作用测试用唯一子目录，不污染仓库）。

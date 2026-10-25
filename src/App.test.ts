@@ -9,13 +9,12 @@ vi.mock("./platform/window", () => ({
   关闭: vi.fn(async () => {}),
   查已最大化: vi.fn(async () => false),
   订阅最大化变化: vi.fn(async () => () => {}),
-  应用窗口效果: vi.fn(async () => {}),
 }));
 import App from "./App.vue";
 
 describe("App 壳", () => {
   it("能挂载并渲染根容器", () => {
     const 包装 = mount(App);
-    expect(包装.find(".壳").exists()).toBe(true);
+    expect(包装.find(".应用舞台").exists()).toBe(true);
   });
 });

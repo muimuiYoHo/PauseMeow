@@ -84,6 +84,158 @@ unsafe fn 设沉浸式深色(hwnd: windows::Win32::Foundation::HWND, 深色: boo
     .map_err(|e| format!("DWMWA_USE_IMMERSIVE_DARK_MODE 失败：{e}"))
 }
 
+// ============================ 窗口材质（模糊） ============================
+//
+// 背景：透明窗口下，WebView 背后的桌面内容**不进 DOM 合成器**，所以 CSS `backdrop-filter`
+// 在窗口级永远等于「模糊空气」——mui 风格想靠前端做磨砂是不可能的。模糊只能由系统合成器给。
+//
+// 实测（Windows 11 Build 26300，本机逐项截图对比）：
+//
+// | 做法                                   | 聚焦        | 失焦          |
+// |----------------------------------------|-------------|---------------|
+// | 什么都不做（纯透明）                     | 清晰见桌面   | 清晰见桌面     |
+// | Tauri setEffects(Acrylic)              | 模糊好看     | **退化成实色** |
+// | DwmSetWindowAttribute(SYSTEMBACKDROP,2/3) | 模糊        | **退化成实色** |
+// | SetWindowCompositionAttribute(state=3) | 模糊         | **仍然模糊**   |
+//
+// 结论：系统背景（Mica/Acrylic，含 Tauri 的 setEffects 封装）是**仅活动窗口**的，
+// 失焦即回退实色，这是 DWM 的设计而非 bug；要「无视焦点」的模糊只能用 Windows 10 时代的
+// 未公开 API `SetWindowCompositionAttribute` 的 ACCENT_ENABLE_BLURBEHIND（state=3）。
+// 它没有着色（不像丙烯自带 tint），所以正好：模糊由系统给，上色由前端半透明层给 ——
+// 这也让「手动填颜色」这件事成立。
+
+/// 窗口材质（外观.md 效果轴的窗口侧落点）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum 材质 {
+    /// 不模糊：清掉所有合成器效果，窗口纯透明。
+    无,
+    /// 常驻模糊（无视窗口焦点状态）：系统合成器模糊背后的桌面/窗口。
+    /// 不带着色，配色交给前端半透明层。
+    常驻模糊,
+    /// 系统云母/丙烯背景（`DWMWA_SYSTEMBACKDROP_TYPE`）。**仅活动窗口可见**，失焦回退实色。
+    系统背景,
+}
+
+/// 把材质落到窗口上。可重复调用（切换效果时直接再调一次）。
+pub fn 应用材质(窗口: &WebviewWindow, 材质值: 材质) -> Result<(), String> {
+    let hwnd = 窗口.hwnd().map_err(|e| format!("取窗口句柄失败：{e}"))?;
+    unsafe {
+        match 材质值 {
+            材质::无 => {
+                设合成器模糊(hwnd, false)?;
+                设系统背景类型(hwnd, 0)?;
+            }
+            材质::常驻模糊 => {
+                设合成器模糊(hwnd, true)?;
+                设系统背景类型(hwnd, 0)?;
+            }
+            材质::系统背景 => {
+                设合成器模糊(hwnd, false)?;
+                // 2 = DWMSBT_MAINWINDOW（云母）
+                设系统背景类型(hwnd, 2)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 合成器强调策略结构（与 Win32 `ACCENT_POLICY` 二进制兼容）。
+#[repr(C)]
+struct 强调策略 {
+    状态: i32,
+    标志: i32,
+    颜色: u32,
+    动画: i32,
+}
+
+/// `WINDOWCOMPOSITIONATTRIBDATA`。
+#[repr(C)]
+struct 窗口合成数据 {
+    属性: i32,
+    数据: *mut core::ffi::c_void,
+    大小: i32,
+}
+
+/// `SetWindowCompositionAttribute` 的函数指针类型。
+type 合成函数 = unsafe extern "system" fn(
+    windows::Win32::Foundation::HWND,
+    *mut 窗口合成数据,
+) -> i32;
+
+/// 运行时解析 `SetWindowCompositionAttribute`。
+///
+/// 为什么不用静态链接：它是未公开 API，user32 的导入库里没有这个符号（实测链接期 LNK2019），
+/// 只能 GetModuleHandle + GetProcAddress 拿地址。解析一次后缓存；解析失败返回 None（降级不崩）。
+fn 合成函数指针() -> Option<合成函数> {
+    static 缓存: std::sync::OnceLock<Option<合成函数>> = std::sync::OnceLock::new();
+    *缓存.get_or_init(|| unsafe {
+        use windows::core::s;
+        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+
+        let 模块 = GetModuleHandleW(windows::core::w!("user32.dll")).ok()?;
+        let 地址 = GetProcAddress(模块, s!("SetWindowCompositionAttribute"))?;
+        Some(core::mem::transmute::<_, 合成函数>(地址))
+    })
+}
+
+/// 合成器模糊开关：`ACCENT_ENABLE_BLURBEHIND`（3）= 只模糊不着色；state=0 清除。
+///
+/// 这条路的模糊**不随窗口焦点消失**（本机实测：聚焦/失焦两态截图像素统计一致），
+/// 与 DWM 系统背景（Mica/Acrylic）相反 —— 后者是仅活动窗口，失焦回退实色。
+unsafe fn 设合成器模糊(
+    hwnd: windows::Win32::Foundation::HWND,
+    开启: bool,
+) -> Result<(), String> {
+    // WCA_ACCENT_POLICY
+    const 属性_强调策略: i32 = 19;
+    // ACCENT_DISABLED / ACCENT_ENABLE_BLURBEHIND
+    const 状态_关闭: i32 = 0;
+    const 状态_模糊: i32 = 3;
+
+    let 调用 = 合成函数指针()
+        .ok_or_else(|| "SetWindowCompositionAttribute 不可用（系统不支持）".to_owned())?;
+
+    let mut 策略 = 强调策略 {
+        状态: if 开启 { 状态_模糊 } else { 状态_关闭 },
+        标志: 0,
+        颜色: 0,
+        动画: 0,
+    };
+    let mut 数据 = 窗口合成数据 {
+        属性: 属性_强调策略,
+        数据: &mut 策略 as *mut 强调策略 as *mut core::ffi::c_void,
+        大小: core::mem::size_of::<强调策略>() as i32,
+    };
+
+    let 结果 = unsafe { 调用(hwnd, &mut 数据) };
+    if 结果 == 0 {
+        return Err("SetWindowCompositionAttribute 调用失败（合成器模糊）".to_owned());
+    }
+    Ok(())
+}
+
+/// 系统背景类型：0=关，2=云母(DWMSBT_MAINWINDOW)，3=丙烯(DWMSBT_TRANSIENTWINDOW)。
+/// 仅 Win11 22H2+ 支持；旧系统返回错误，由调用方降级。
+unsafe fn 设系统背景类型(
+    hwnd: windows::Win32::Foundation::HWND,
+    类型: i32,
+) -> Result<(), String> {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
+
+    // DWMWA_SYSTEMBACKDROP_TYPE 在部分 windows crate 版本里没有导出，用字面量 38。
+    let 属性 = DWMWINDOWATTRIBUTE(38);
+    let 值 = 类型;
+    unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            属性,
+            &值 as *const i32 as *const core::ffi::c_void,
+            core::mem::size_of::<i32>() as u32,
+        )
+    }
+    .map_err(|e| format!("DWMWA_SYSTEMBACKDROP_TYPE 失败：{e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

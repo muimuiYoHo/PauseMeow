@@ -1,8 +1,8 @@
 // 前端入口喵 先恢复外观（IPC 读回持久化三轴，避免首帧闪默认外观）再挂载 #app
 import { createApp } from "vue";
 import App from "./App.vue";
-import "./styles/appearance/index.css";
-import "./styles/shell.css";
+import "./styles/外观管理/index.css";
+import "./styles/全局.css";
 import { 恢复外观, 跟随外观变化 } from "./app/appearance";
 
 async function 启动(): Promise<void> {

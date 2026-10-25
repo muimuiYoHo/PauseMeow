@@ -3,7 +3,7 @@
 // 标题栏与三个窗口按钮都自绘（为什么拿不到 Snap Layouts 见
 // src-tauri/src/platform/window_frame.rs 的模块文档，有实测证据链）。
 // 这里只做窗口控制与状态同步：最小化/最大化/关闭都是系统动画对应的原生调用。
-import { Effect, getCurrentWindow } from "@tauri-apps/api/window";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { type UnlistenFn } from "@tauri-apps/api/event";
 
 const 窗口 = getCurrentWindow();
@@ -37,17 +37,4 @@ export async function 订阅最大化变化(回调: (已最大化: boolean) => v
   return 窗口.onResized(async () => {
     回调(await 窗口.isMaximized());
   });
-}
-
-/** 窗口材质效果喵 外观效果轴的窗口侧落点（外观.md §1；能力 core:window:allow-set-effects）
- * - none：清掉材质；
- * - acrylic/mica：仅 windows 风格使用。
- * 失败由调用方降级处理（旧系统可能不支持 acrylic）。 */
-export async function 应用窗口效果(效果: "none" | "acrylic" | "mica"): Promise<void> {
-  if (效果 === "none") {
-    await 窗口.clearEffects();
-    return;
-  }
-  const 原生效果: Effect = 效果 === "acrylic" ? Effect.Acrylic : Effect.Mica;
-  await 窗口.setEffects({ effects: [原生效果] });
 }

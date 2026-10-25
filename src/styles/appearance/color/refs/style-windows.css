@@ -1,7 +1,0 @@
-/* 颜色 1 次引用 · windows 风格喵 风格轴对颜色语义的覆盖
-   windows = 经典 Win32 观感 + 可选 acrylic/mica 材质（由窗口 setEffects 绘制，不是 CSS）；
-   body 仍用不透明 --c-window-bg 兜底，材质不可用时不影响可读性。 */
-
-[data-style="windows"] {
-  --c-scrim: transparent; /* 透明窗口：外壳不铺底，页面/面板按需填色 */
-}

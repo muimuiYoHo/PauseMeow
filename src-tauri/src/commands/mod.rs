@@ -10,7 +10,7 @@
 
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 
 use crate::application::{appearance, plugin_host};
 
@@ -157,6 +157,17 @@ pub fn 设外观设置(
         新
     };
     let 状态 = 生成外观状态(&新设置);
+    // 材质落到本窗口：切换效果要立即生效（不依赖前端再调 API，桌面端材质归 Rust 管）。
+    if let Some(窗口) = 应用.get_webview_window("main") {
+        let 材质 = match 新设置.生效效果() {
+            appearance::效果轴::透明 => crate::platform::标题栏::材质::无,
+            appearance::效果轴::Acrylic => crate::platform::标题栏::材质::常驻模糊,
+            appearance::效果轴::Mica => crate::platform::标题栏::材质::系统背景,
+        };
+        if let Err(错误) = crate::platform::标题栏::应用材质(&窗口, 材质) {
+            let _ = crate::domain::log_codes::记("Warn-UI-001", format!("应用窗口材质失败：{错误}"));
+        }
+    }
     // 事件发给其它监听方（多窗口/设置页）；本窗口已直接应用返回值。emit 失败不阻塞本次设置。
     let _ = 应用.emit(
         "appearance.changed",
@@ -276,14 +287,14 @@ mod tests {
 
     #[test]
     fn 外观状态_序列化_字段名与前端契约一致且_effect为生效值() {
-        // mui 风格：effect 生效值强制 none（归一规则在 application 层，这里验证 wire 形状）
+        // mui 风格：effect 生效值恒为 acrylic（常驻模糊；归一规则在 application 层，这里验证 wire 形状）
         let 设置 = appearance::外观设置::默认;
-        assert_eq!(设置.生效效果(), appearance::效果轴::透明);
+        assert_eq!(设置.生效效果(), appearance::效果轴::Acrylic);
         let 状态 = 生成外观状态(&设置);
         let 值 = serde_json::to_value(&状态).unwrap();
         assert_eq!(
             值,
-            json!({ "theme": "light", "style": "mui", "effect": "none" })
+            json!({ "theme": "light", "style": "mui", "effect": "acrylic" })
         );
         let mut 字段: Vec<&str> = 值.as_object().unwrap().keys().map(String::as_str).collect();
         字段.sort_unstable();

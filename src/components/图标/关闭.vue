@@ -9,8 +9,8 @@
 
 <style scoped>
 .图标 {
-  display: block;
-  width: 10px;
-  height: 10px;
+  display: block;background-color: antiquewhite;
+  width: 12px;
+  aspect-ratio: 1;
 }
 </style>

@@ -8,7 +8,6 @@ import {
   type 外观修改,
   type 外观状态,
 } from "../services";
-import { 应用窗口效果 } from "../platform/window";
 
 /** 把三轴写到 <html> data-* 并应用窗口材质；幂等（同值重写不触发变化，changed 事件重放无副作用）。 */
 export function 应用外观(状态: 外观状态): void {
@@ -17,11 +16,8 @@ export function 应用外观(状态: 外观状态): void {
   根.dataset.style = 状态.style;
   根.dataset.effect = 状态.effect;
 
-  应用窗口效果(状态.effect).catch((错误: unknown) => {
-    // 材质应用失败（如旧系统不支持 acrylic）不阻塞外观切换：body 仍有不透明窗底色，可读性不受影响；
-    // P0 无前端日志通道（log.append 未接），先落 console 供开发期排查。
-    console.warn("窗口材质应用失败", 错误);
-  });
+  // 窗口材质由 Rust 侧落（设外观设置命令内部应用，启动时也应用一次）：
+  // 从前端调 setEffects 会走 DWM 系统背景，那条路失焦就退化成实色，已弃用。
 }
 
 /** 启动恢复：读持久化外观并立即应用（main.ts 在 mount 前 await）。 */
