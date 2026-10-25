@@ -16,7 +16,7 @@ import TitleBar from "./components/标题栏.vue";
   display: flex;
   flex-direction: column;
   height: 100vh;
-  width: 100vw;
+  width: 100vw;background-color: var(--标题栏-背景);
 }
 
 .内容 {

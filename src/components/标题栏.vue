@@ -10,6 +10,7 @@
             <span>应用</span>
             <span>编辑</span>
         </div>
+        <AppearanceSettings />
         <div class="窗口行为控件">
             <button type="button" class="窗口按钮" :title="文案('app.titlebar.minimize')" :aria-label="文案('app.titlebar.minimize')" @click="最小化">
                 <IconMinimize />
@@ -27,6 +28,8 @@
 
 <script setup lang="ts">
 import 图标库 from '../assets/图标/图标引入';
+// 文件名中文、模板标签必须 ASCII（vue-tsc 认不出汉字组件名）
+import AppearanceSettings from "./外观设置.vue";
 import { onMounted, onUnmounted, ref } from "vue";
 import IconMinimize from "./图标/最小化.vue";
 import IconMaximize from "./图标/最大化.vue";
@@ -69,7 +72,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   height: 5%;
-  /* width: calc(100% - var(--标题栏左边界)); */
   width: 100%;
   padding-left: var(--标题栏左边界);
   background-color: var(--标题栏-背景);

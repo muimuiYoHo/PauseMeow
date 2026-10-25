@@ -5,6 +5,8 @@
 pub mod acrylic;
 #[path = "window_frame.rs"]
 pub mod 标题栏;
+#[path = "system_theme.rs"]
+pub mod 系统主题;
 
 #[cfg(windows)]
 pub fn 系统build() -> u32 {

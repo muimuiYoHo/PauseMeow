@@ -12,30 +12,28 @@ import { 应用外观, 恢复外观, 跟随外观变化, 改外观 } from "./app
 import type { 外观状态 } from "../services";
 
 const 样例: 外观状态 = {
-  theme: "dark",
+  theme: "auto",
+  resolvedTheme: "dark",
   material: "mica",
-  mode: "concise",
-  keepOnBlur: false,
 };
 
 describe("应用外观（挂 data-*）", () => {
   beforeEach(() => {
     document.documentElement.dataset.theme = "";
     document.documentElement.dataset.material = "";
-    document.documentElement.dataset.mode = "";
   });
 
-  it("三样写到 html data-theme/data-material/data-mode", () => {
+  it("写生效主题而不是用户选择：auto 不能落进 DOM", () => {
     应用外观(样例);
     const 根 = document.documentElement;
+    // theme 是 auto，但 CSS 只认具体明暗，必须写 resolvedTheme
     expect(根.dataset.theme).toBe("dark");
     expect(根.dataset.material).toBe("mica");
-    expect(根.dataset.mode).toBe("concise");
   });
 
-  it("keepOnBlur 不落 data-*（它是窗口行为，不是 CSS 依据）", () => {
-    应用外观({ ...样例, keepOnBlur: true });
-    expect(document.documentElement.dataset.keepOnBlur).toBeUndefined();
+  it("不再有 data-mode（高级模式已并入材质）", () => {
+    应用外观(样例);
+    expect(document.documentElement.dataset.mode).toBeUndefined();
   });
 
   it("重复应用同值不抛错（changed 事件重放）", () => {
@@ -58,22 +56,21 @@ describe("启动恢复与跟随", () => {
     await expect(恢复外观()).rejects.toThrow("IPC 未就绪");
   });
 
-  it("跟随外观变化：把应用外观挂到 changed 订阅上", async () => {
-    const 取消 = vi.fn();
-    vi.mocked(订阅外观变化).mockResolvedValueOnce(取消);
-    const 返回 = await 跟随外观变化();
-    expect(订阅外观变化).toHaveBeenCalledTimes(1);
-    返回();
-    expect(取消).toHaveBeenCalledTimes(1);
+  it("跟随外观变化：事件到达即重应用", async () => {
+    let 回调: ((状态: 外观状态) => void) | undefined;
+    vi.mocked(订阅外观变化).mockImplementationOnce(async (处理) => {
+      回调 = 处理;
+      return () => {};
+    });
+    await 跟随外观变化();
+    回调?.(样例);
+    expect(document.documentElement.dataset.theme).toBe("dark");
   });
-});
 
-describe("改外观", () => {
-  it("set 返回值立即应用（不等 changed 事件）", async () => {
-    vi.mocked(设外观设置).mockResolvedValueOnce({ theme: "light", material: "acrylic", mode: "explore", keepOnBlur: true });
-    const 状态 = await 改外观({ theme: "dark" });
-    expect(设外观设置).toHaveBeenCalledWith({ theme: "dark" });
-    expect(状态.material).toBe("acrylic");
+  it("改外观：set → 应用 → 返回新状态", async () => {
+    vi.mocked(设外观设置).mockResolvedValueOnce({ theme: "light", resolvedTheme: "light", material: "acrylic" });
+    const 状态 = await 改外观({ theme: "light" });
+    expect(状态.resolvedTheme).toBe("light");
     expect(document.documentElement.dataset.theme).toBe("light");
   });
 });

@@ -10,6 +10,12 @@ vi.mock("./platform/window", () => ({
   查已最大化: vi.fn(async () => false),
   订阅最大化变化: vi.fn(async () => () => {}),
 }));
+vi.mock("./app/appearance", () => ({
+  恢复外观: vi.fn(async () => ({ theme: "light", resolvedTheme: "light", material: "acrylic" })),
+  改外观: vi.fn(async () => ({ theme: "light", resolvedTheme: "light", material: "acrylic" })),
+  应用外观: vi.fn(),
+  跟随外观变化: vi.fn(async () => () => {}),
+}));
 import App from "./App.vue";
 
 describe("App 壳", () => {

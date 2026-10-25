@@ -55,14 +55,14 @@ describe("命令错误映射", () => {
 
 describe("外观命令（T0-04）", () => {
   it("appearance.get 透传应答（生效三轴）", async () => {
-    const 生效 = { theme: "dark", style: "windows", effect: "mica" } as const;
+    const 生效 = { theme: "dark", resolvedTheme: "dark", material: "mica" } as const;
     vi.mocked(invoke).mockResolvedValueOnce(生效);
     await expect(查外观设置()).resolves.toEqual(生效);
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("appearance.get", undefined);
   });
 
   it("appearance.set 带修改参数；Rust 拒绝时映射为 Ipc错误", async () => {
-    const 生效 = { theme: "light", material: "acrylic", mode: "explore", keepOnBlur: true } as const;
+    const 生效 = { theme: "light", resolvedTheme: "light", material: "acrylic" } as const;
     vi.mocked(invoke).mockResolvedValueOnce(生效);
     await expect(设外观设置({ theme: "dark" })).resolves.toEqual(生效);
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("appearance.set", { theme: "dark" });
@@ -104,7 +104,7 @@ describe("事件订阅", () => {
     const 处理 = vi.fn();
     await 订阅外观变化(处理);
 
-    const 负载 = { theme: "dark", material: "mica", mode: "concise", keepOnBlur: false };
+    const 负载 = { theme: "auto", resolvedTheme: "dark", material: "mica" };
     const 处理器 = vi.mocked(listen).mock.lastCall?.[1] as (e: { payload: unknown }) => void;
     处理器({ payload: { v: 1, ...负载 } });
     处理器({ payload: { v: 2, ...负载 } });

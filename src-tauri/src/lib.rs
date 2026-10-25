@@ -47,10 +47,40 @@ pub fn 运行() {
                 // 材质：透明窗口下 CSS 磨砂无效（背后内容不进 DOM 合成器），只能交给系统合成器。
                 // 装配时外观已经从磁盘恢复，这里按持久化设置落一次材质（复用命令层同一套逻辑，
                 // 保证「启动恢复」与「用户切换」走同一条路径，不会出现两套映射）。
-                {
+                let 启动设置 = {
                     let 托管 = 应用.state::<commands::外观托管>();
-                    let 设置 = 托管.设置.lock().map(|s| *s).unwrap_or_else(|_| application::appearance::外观设置::默认);
-                    commands::应用外观材质(应用.handle(), &设置);
+                    托管.设置.lock().map(|s| *s).unwrap_or_else(|_| application::appearance::外观设置::默认)
+                };
+                commands::应用并广播外观(应用.handle(), &启动设置);
+                // 「跟随系统」主题：轮询注册表把系统明暗变化同步到窗口与前端。
+                // 为什么不挂 WM_SETTINGCHANGE：那要再挂一层窗口过程，与 tao 抢 WndProc 风险大；
+                // 2 秒轮询只读一个 DWORD，主题切换慢两秒无感。线程随进程退出，无需手工回收。
+                if 启动设置.跟随系统() {
+                    let 应用句柄 = 应用.handle().clone();
+                    std::thread::spawn(move || {
+                        use tauri::Manager;
+                        let mut 上次 = platform::系统主题::系统是深色();
+                        loop {
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                            let 当前 = platform::系统主题::系统是深色();
+                            if 当前 == 上次 {
+                                continue;
+                            }
+                            上次 = 当前;
+                            // 单语句取快照：State 的借用不能逃出语句范围
+                            let 设置 = 应用句柄
+                                .state::<commands::外观托管>()
+                                .设置
+                                .lock()
+                                .map(|守卫| *守卫)
+                                .unwrap_or_else(|_| application::appearance::外观设置::默认);
+                            // 期间用户可能已改成手动主题：那就不再替用户跟着系统走
+                            if !设置.跟随系统() {
+                                continue;
+                            }
+                            commands::应用并广播外观(&应用句柄, &设置);
+                        }
+                    });
                 }
                 let _ = 窗口.show();
                 let _ = 窗口.set_focus();

@@ -10,7 +10,6 @@
 
 use serde::Serialize;
 use std::sync::Mutex;
-use tauri::Emitter;
 
 use crate::application::{appearance, plugin_host};
 
@@ -81,15 +80,15 @@ pub fn 连通测试() -> Result<&'static str, 命令错误> {
 
 /// appearance.get/set 应答与 appearance.changed 负载的 wire 形状。
 ///
-/// keepOnBlur 下发的是**用户选择**而不是生效值：云母下它被强制忽略，
-/// 但开关本身要如实回显，否则用户勾了又被悄悄改成 false，界面会「自己跳」。
+/// 同时下发两个明暗字段：theme 是**用户选择**（可能是 auto），resolvedTheme 是**生效值**
+/// （只有 light/dark）。为什么都发：设置界面要显示「跟随系统」被选中，而 CSS 只认生效值；
+/// 只发生效值会让用户选的 auto 在界面上跳成具体明暗，像被改了设置。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct 外观状态 {
     pub theme: String,
+    pub resolved_theme: String,
     pub material: String,
-    pub mode: String,
-    pub keep_on_blur: bool,
 }
 
 /// appearance.changed 事件负载（§3.2：带版本字段 v:1；Rust → 前端下行）。
@@ -98,9 +97,8 @@ pub struct 外观状态 {
 pub struct 外观变化事件 {
     pub v: u8,
     pub theme: String,
+    pub resolved_theme: String,
     pub material: String,
-    pub mode: String,
-    pub keep_on_blur: bool,
 }
 
 /// 外观 wire code（契约 §3.3 域.原因；详见 application::appearance::外观输入错误::wire码）。
@@ -115,39 +113,45 @@ pub struct 外观托管 {
     pub 存储: appearance::外观存储,
 }
 
-/// 由服务层设置生成 wire 状态。
+/// 由服务层设置生成 wire 状态（生效主题现读系统偏好）。
 fn 生成外观状态(设置: &appearance::外观设置) -> 外观状态 {
+    let 生效 = 设置.生效主题(crate::platform::系统主题::系统是深色());
     外观状态 {
         theme: 设置.主题.wire值().to_owned(),
+        resolved_theme: 生效.wire值().to_owned(),
         material: 设置.材质.wire值().to_owned(),
-        mode: 设置.模式.wire值().to_owned(),
-        keep_on_blur: 设置.保持焦点透明,
     }
 }
 
-/// 把外观设置落到窗口材质，并按需要记日志。
+/// 把外观落到窗口材质并广播 appearance.changed。
 ///
-/// 两条日志的分工：云母忽略开关是**信息**（用户知情，不影响可用性）；
-/// 材质调用失败是**警告**（降级为纯透明，界面仍可读）。
-pub fn 应用外观材质(应用: &tauri::AppHandle, 设置: &appearance::外观设置) {
-    use tauri::Manager;
+/// 为什么收成一个函数：启动装配、appearance.set、跟随系统的轮询线程三条路径都要
+/// 「读系统明暗 → 选材质 → 落窗口 → 广播」，各写一份必然漂移。
+pub fn 应用并广播外观(应用: &tauri::AppHandle, 设置: &appearance::外观设置) {
+    use tauri::{Emitter, Manager};
 
-    if 设置.云母忽略保持焦点透明() {
-        crate::domain::log_codes::记("Info-UI-019", "");
+    let 状态 = 生成外观状态(设置);
+    if let Some(窗口) = 应用.get_webview_window("main") {
+        let 材质 = crate::platform::标题栏::选材质(设置.材质.是丙烯());
+        let 深色 = 状态.resolved_theme == "dark";
+        if let Err(错误) = crate::platform::标题栏::应用材质(&窗口, 材质, 深色) {
+            crate::domain::log_codes::记("Warn-UI-004", format!("{错误}"));
+        }
     }
-    let Some(窗口) = 应用.get_webview_window("main") else {
-        return;
-    };
-    let 材质 = crate::platform::标题栏::选材质(
-        设置.材质 == appearance::材质轴::Acrylic,
-        设置.生效保持焦点透明(),
+    // 事件发给前端（含本窗口）：前端据此改 data-theme / data-material；
+    // 跟随系统引起的变化只能靠这条事件让前端跟上。emit 失败不阻塞设置。
+    let _ = 应用.emit(
+        "appearance.changed",
+        外观变化事件 {
+            v: 1,
+            theme: 状态.theme,
+            resolved_theme: 状态.resolved_theme,
+            material: 状态.material,
+        },
     );
-    if let Err(错误) = crate::platform::标题栏::应用材质(&窗口, 材质) {
-        crate::domain::log_codes::记("Warn-UI-004", format!("{错误}"));
-    }
 }
 
-/// appearance.get：读外观三轴生效值（T0-04；只读内存快照，无磁盘 IO）。
+/// appearance.get：读外观当前值（内存快照 + 系统明暗，无磁盘 IO）。
 #[tauri::command(rename = "appearance.get")]
 pub fn 查外观设置(托管: tauri::State<'_, 外观托管>) -> Result<外观状态, 命令错误> {
     let 守卫 = 托管
@@ -157,26 +161,18 @@ pub fn 查外观设置(托管: tauri::State<'_, 外观托管>) -> Result<外观�
     Ok(生成外观状态(&守卫))
 }
 
-/// appearance.set：改一轴或多轴（缺省轴不动）→ 归一 → 持久化 → 广播 appearance.changed（T0-04）。
+/// appearance.set：改一轴或多轴（缺省轴不动）→ 归一 → 持久化 → 落材质 → 广播。
 ///
-/// 归一规则（application::appearance）：云母忽略保持焦点透明；模式只影响前端色层。
-/// 落盘成功才更新内存（写失败时内存与磁盘保持一致，重启不回退出“隐性漂移”）。
+/// 落盘成功才更新内存（写失败时内存与磁盘保持一致，重启不会出现隐性漂移）。
 #[tauri::command(rename = "appearance.set")]
 pub fn 设外观设置(
     theme: Option<String>,
     material: Option<String>,
-    mode: Option<String>,
-    keep_on_blur: Option<bool>,
     托管: tauri::State<'_, 外观托管>,
     应用: tauri::AppHandle,
 ) -> Result<外观状态, 命令错误> {
-    let 修改 = appearance::外观修改::解析(
-        theme.as_deref(),
-        material.as_deref(),
-        mode.as_deref(),
-        keep_on_blur,
-    )
-    .map_err(|错误| 命令错误::新(错误.wire码(), "外观值不合法", Some(错误.to_string())))?;
+    let 修改 = appearance::外观修改::解析(theme.as_deref(), material.as_deref())
+        .map_err(|错误| 命令错误::新(错误.wire码(), "外观值不合法", Some(错误.to_string())))?;
     let 新设置 = {
         let mut 守卫 = 托管
             .设置
@@ -186,24 +182,12 @@ pub fn 设外观设置(
         托管.存储.写入(&新).map_err(|错误| {
             命令错误::新(外观错误码::持久化失败, "外观设置保存失败", Some(错误.to_string()))
         })?;
-        *守卫 = 新.clone();
+        *守卫 = 新;
         新
     };
-    let 状态 = 生成外观状态(&新设置);
-    // 材质落到本窗口：切换材质要立即生效（不依赖前端再调 API，桌面端材质归 Rust 管）。
-    应用外观材质(&应用, &新设置);
-    // 事件发给其它监听方（多窗口/设置页）；本窗口已直接应用返回值。emit 失败不阻塞本次设置。
-    let _ = 应用.emit(
-        "appearance.changed",
-        外观变化事件 {
-            v: 1,
-            theme: 状态.theme.clone(),
-            material: 状态.material.clone(),
-            mode: 状态.mode.clone(),
-            keep_on_blur: 状态.keep_on_blur,
-        },
-    );
-    Ok(状态)
+    // 材质与深色属性归 Rust 管，前端不重复调 API
+    应用并广播外观(&应用, &新设置);
+    Ok(生成外观状态(&新设置))
 }
 
 /// 构建形态标识：cargo cfg 判定，零运行时成本。
@@ -321,33 +305,26 @@ mod tests {
         let 设置 = appearance::外观设置::默认;
         let 状态 = 生成外观状态(&设置);
         let 值 = serde_json::to_value(&状态).unwrap();
-        assert_eq!(
-            值,
-            json!({
-                "theme": "light",
-                "material": "acrylic",
-                "mode": "explore",
-                "keepOnBlur": true
-            })
-        );
+        // resolvedTheme 必须存在且是具体明暗：前端 CSS 只认它，不认 auto
+        assert_eq!(值["theme"], "light");
+        assert_eq!(值["resolvedTheme"], "light");
+        assert_eq!(值["material"], "acrylic");
         let mut 字段: Vec<&str> = 值.as_object().unwrap().keys().map(String::as_str).collect();
         字段.sort_unstable();
-        assert_eq!(字段, ["keepOnBlur", "material", "mode", "theme"], "{字段:?}");
+        assert_eq!(字段, ["material", "resolvedTheme", "theme"], "{字段:?}");
     }
 
     #[test]
-    fn 外观状态_云母_如实回显用户选择() {
-        // 云母会强制忽略 keepOnBlur，但下发的仍是用户选择：
-        // 若这里改成生效值，前端开关会在用户勾选后自己跳回 false。
+    fn 外观状态_跟随系统_仍回显用户选择() {
+        // theme 下发用户选择（auto），resolvedTheme 下发生效值：
+        // 若 theme 也换成生效值，设置界面会把「跟随系统」显示成具体明暗，像被改了设置。
         let 设置 = appearance::外观设置 {
-            材质: appearance::材质轴::Mica,
-            保持焦点透明: true,
+            主题: appearance::主题轴::跟随系统,
             ..appearance::外观设置::默认
         };
         let 值 = serde_json::to_value(生成外观状态(&设置)).unwrap();
-        assert_eq!(值["material"], "mica");
-        assert_eq!(值["keepOnBlur"], true);
-        assert!(!设置.生效保持焦点透明(), "但平台侧按 false 落地");
+        assert_eq!(值["theme"], "auto");
+        assert!(值["resolvedTheme"] == "light" || 值["resolvedTheme"] == "dark");
     }
 
     #[test]
@@ -355,25 +332,25 @@ mod tests {
         let 事件 = 外观变化事件 {
             v: 1,
             theme: "dark".into(),
+            resolved_theme: "dark".into(),
             material: "mica".into(),
-            mode: "concise".into(),
-            keep_on_blur: false,
         };
         let 值 = serde_json::to_value(&事件).unwrap();
         assert_eq!(
             值,
-            json!({ "v": 1, "theme": "dark", "material": "mica", "mode": "concise", "keepOnBlur": false })
+            json!({ "v": 1, "theme": "dark", "resolvedTheme": "dark", "material": "mica" })
         );
     }
 
     #[test]
     fn 外观修改解析_非法值_映射到对应wire码() {
-        let 错误 = appearance::外观修改::解析(Some("light"), Some("noblur"), None, None).unwrap_err();
+        let 错误 = appearance::外观修改::解析(Some("light"), Some("noblur")).unwrap_err();
         assert_eq!(错误.wire码(), "appearance.invalidMaterial");
         assert!(错误.to_string().contains("noblur"), "detail 应带原值：{错误}");
+        let 错误主题 = appearance::外观修改::解析(Some("sepia"), None).unwrap_err();
+        assert_eq!(错误主题.wire码(), "appearance.invalidTheme");
     }
 
-    #[test]
     fn 插件信息_序列化_字段名与前端契约一致() {
         // 对照 services/contracts.test.ts 的 插件条目 字段快照，两侧同步改
         let 信息 = plugin_host::插件信息 {

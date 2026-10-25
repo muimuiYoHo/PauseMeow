@@ -68,12 +68,12 @@ export function 连通测试(): Promise<连通应答> {
   return 调用命令(命令.ping);
 }
 
-/** appearance.get：读外观三轴生效值（effect 恒为生效值，mui 风格下为 none）。 */
+/** appearance.get：读外观当前值（theme 是用户选择，resolvedTheme 是生效明暗）。 */
 export function 查外观设置(): Promise<外观状态> {
   return 调用命令(命令.appearanceGet);
 }
 
-/** appearance.set：改一轴或多轴；Rust 归一（mui 强制透明）、持久化并广播 appearance.changed。 */
+/** appearance.set：改一轴或多轴；Rust 持久化、落材质并广播 appearance.changed。 */
 export function 设外观设置(修改: 外观修改): Promise<外观状态> {
   return 调用命令(命令.appearanceSet, 修改);
 }
@@ -101,14 +101,16 @@ export async function 订阅事件<K extends 事件名>(
   });
 }
 
-/** appearance.changed 订阅：外观被任意方修改（含其它窗口）时收到归一后的生效状态。 */
+/** appearance.changed 订阅：外观被任意方修改（含跟随系统引起的自动变化）时收到当前状态。
+ *
+ * 负载里 theme 是用户选择、resolvedTheme 是生效明暗，两者都要透传：
+ * 前端用 theme 渲染设置界面、用 resolvedTheme 选 CSS。 */
 export async function 订阅外观变化(处理: (状态: 外观状态) => void): Promise<UnlistenFn> {
   return 订阅事件(事件.appearanceChanged, (负载) => {
     处理({
       theme: 负载.theme,
+      resolvedTheme: 负载.resolvedTheme,
       material: 负载.material,
-      mode: 负载.mode,
-      keepOnBlur: 负载.keepOnBlur,
     });
   });
 }

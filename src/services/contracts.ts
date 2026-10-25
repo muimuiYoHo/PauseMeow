@@ -77,21 +77,19 @@ export type 连通应答 = "pong";
 
 /** 外观轴取值（与 Rust application::appearance 枚举的 serde 值一致）。
  *
- * 为什么没有「不模糊」：模糊只能由系统合成器给（CSS backdrop-filter 在透明窗口上等于模糊空气），
- * 所以材质只能在 acrylic / mica 之间选；keepOnBlur 决定 acrylic 走哪条系统实现。 */
-export type 主题值 = "light" | "dark";
+ * 为什么材质没有「不模糊」：模糊只能由系统合成器给（CSS backdrop-filter 在透明窗口上等于模糊空气），
+ * 所以只能在 acrylic / mica 之间选。材质在界面上显示为「探索 / 简洁」。 */
+export type 主题值 = "light" | "dark" | "auto";
 export type 材质值 = "acrylic" | "mica";
-export type 模式值 = "explore" | "concise";
 
 /** 外观状态（appearance.get 应答 / appearance.changed 负载）。
  *
- * keepOnBlur 是**用户选择**不是生效值：云母下它被强制忽略，但字段如实回显，
- * 否则前端开关会在用户勾选后自己跳回 false。 */
+ * theme 是**用户选择**（可能是 auto），resolvedTheme 是**生效值**（只有 light/dark）。
+ * CSS 只认 resolvedTheme；设置界面只认 theme —— 否则选了「跟随系统」会被显示成具体明暗。 */
 export interface 外观状态 {
   theme: 主题值;
+  resolvedTheme: "light" | "dark";
   material: 材质值;
-  mode: 模式值;
-  keepOnBlur: boolean;
 }
 
 /** appearance.set 入参：改一轴或多轴，缺省轴保持不变。
@@ -99,8 +97,6 @@ export interface 外观状态 {
 export type 外观修改 = {
   theme?: 主题值;
   material?: 材质值;
-  mode?: 模式值;
-  keepOnBlur?: boolean;
 };
 
 /** 插件条目（plugin.list / plugin.setEnabled 应答元素；Rust application::plugin_host::插件信息，serde camelCase）。 */

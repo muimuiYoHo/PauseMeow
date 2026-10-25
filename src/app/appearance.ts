@@ -11,13 +11,12 @@ import {
 
 /** 把外观状态写到 <html> data-*；幂等（同值重写不触发变化，changed 事件重放无副作用）。
  *
- * 只挂三样：主题、材质、模式 —— 三者都是 CSS 选择器的依据。
- * keepOnBlur 不落 data-*：它是窗口行为（Rust 侧材质实现二选一），CSS 不关心。 */
+ * 只挂两样：生效主题、材质 —— 两者都是 CSS 选择器的依据。
+ * 注意写的是 resolvedTheme（light/dark），不是 theme：auto 必须解析成具体明暗后 CSS 才有意义。 */
 export function 应用外观(状态: 外观状态): void {
   const 根 = document.documentElement;
-  根.dataset.theme = 状态.theme;
+  根.dataset.theme = 状态.resolvedTheme;
   根.dataset.material = 状态.material;
-  根.dataset.mode = 状态.mode;
 
   // 窗口材质由 Rust 侧落（appearance.set 命令内部应用，启动时也应用一次）：
   // 从前端调 setEffects 会走 DWM 系统背景，那条路失焦就退化成实色，已弃用。
