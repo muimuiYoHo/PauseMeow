@@ -104,6 +104,11 @@ export async function 订阅事件<K extends 事件名>(
 /** appearance.changed 订阅：外观被任意方修改（含其它窗口）时收到归一后的生效状态。 */
 export async function 订阅外观变化(处理: (状态: 外观状态) => void): Promise<UnlistenFn> {
   return 订阅事件(事件.appearanceChanged, (负载) => {
-    处理({ theme: 负载.theme, style: 负载.style, effect: 负载.effect });
+    处理({
+      theme: 负载.theme,
+      material: 负载.material,
+      mode: 负载.mode,
+      keepOnBlur: 负载.keepOnBlur,
+    });
   });
 }

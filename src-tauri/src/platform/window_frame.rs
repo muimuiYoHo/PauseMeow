@@ -98,40 +98,54 @@ unsafe fn 设沉浸式深色(hwnd: windows::Win32::Foundation::HWND, 深色: boo
 // | DwmSetWindowAttribute(SYSTEMBACKDROP,2/3) | 模糊        | **退化成实色** |
 // | SetWindowCompositionAttribute(state=3) | 模糊         | **仍然模糊**   |
 //
-// 结论：系统背景（Mica/Acrylic，含 Tauri 的 setEffects 封装）是**仅活动窗口**的，
+// 补充实测（用浅灰窗口压在青绿壁纸上对照）：Mica 取的是**壁纸**（采样区明显偏青），
 // 失焦即回退实色，这是 DWM 的设计而非 bug；要「无视焦点」的模糊只能用 Windows 10 时代的
 // 未公开 API `SetWindowCompositionAttribute` 的 ACCENT_ENABLE_BLURBEHIND（state=3）。
-// 它没有着色（不像丙烯自带 tint），所以正好：模糊由系统给，上色由前端半透明层给 ——
+// 它没有着色（不像丙烯自带 tint），所以正好：模糊由系统给，上色由前端简洁层给 ——
 // 这也让「手动填颜色」这件事成立。
 
-/// 窗口材质（外观.md 效果轴的窗口侧落点）。
+/// 窗口材质（外观 material + keepOnBlur 的窗口侧落点）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum 材质 {
-    /// 不模糊：清掉所有合成器效果，窗口纯透明。
-    无,
-    /// 常驻模糊（无视窗口焦点状态）：系统合成器模糊背后的桌面/窗口。
-    /// 不带着色，配色交给前端半透明层。
+    /// 常驻模糊：`ACCENT_ENABLE_BLURBEHIND`，**失焦不退化**，不带着色（上色交给前端色层）。
     常驻模糊,
-    /// 系统云母/丙烯背景（`DWMWA_SYSTEMBACKDROP_TYPE`）。**仅活动窗口可见**，失焦回退实色。
-    系统背景,
+    /// 系统丙烯：`DWMWA_SYSTEMBACKDROP_TYPE=3`，DWM 优化过、带自带 tint，但**失焦退化为实色**。
+    系统丙烯,
+    /// 系统云母：`DWMWA_SYSTEMBACKDROP_TYPE=2`，取壁纸、最省，**失焦退化为实色**（无解，见模块文档）。
+    系统云母,
 }
 
-/// 把材质落到窗口上。可重复调用（切换效果时直接再调一次）。
+/// 外观两轴 → 平台材质。
+///
+/// 为什么映射放在平台层：调用方有两个（启动装配与 appearance.set 命令），
+/// 映射规则若各写一份必然漂移；而它只依赖两个 bool，不反向依赖 application 层。
+pub fn 选材质(丙烯: bool, 保持焦点透明: bool) -> 材质 {
+    match (丙烯, 保持焦点透明) {
+        // 云母永远拿不到「保持焦点透明」： DWM 失焦回退实色，重新应用也恢复不了
+        (false, _) => 材质::系统云母,
+        (true, true) => 材质::常驻模糊,
+        (true, false) => 材质::系统丙烯,
+    }
+}
+
+/// 把材质落到窗口上。可重复调用（切换材质时直接再调一次）。
+///
+/// 三个变体都先清掉另一种机制，避免「上次的云母 + 这次的合成器模糊」叠加成奇怪效果。
 pub fn 应用材质(窗口: &WebviewWindow, 材质值: 材质) -> Result<(), String> {
     let hwnd = 窗口.hwnd().map_err(|e| format!("取窗口句柄失败：{e}"))?;
     unsafe {
         match 材质值 {
-            材质::无 => {
-                设合成器模糊(hwnd, false)?;
-                设系统背景类型(hwnd, 0)?;
-            }
             材质::常驻模糊 => {
-                设合成器模糊(hwnd, true)?;
+                // 顺序要紧：先关系统背景再开合成器模糊，否则 DWM 背景会盖在模糊之上
                 设系统背景类型(hwnd, 0)?;
+                设合成器模糊(hwnd, true)?;
             }
-            材质::系统背景 => {
+            材质::系统丙烯 => {
                 设合成器模糊(hwnd, false)?;
-                // 2 = DWMSBT_MAINWINDOW（云母）
+                设系统背景类型(hwnd, 3)?;
+            }
+            材质::系统云母 => {
+                设合成器模糊(hwnd, false)?;
                 设系统背景类型(hwnd, 2)?;
             }
         }
@@ -244,6 +258,15 @@ mod tests {
     #[test]
     fn 按钮区宽_等于三倍按钮宽() {
         assert_eq!(按钮区宽, 按钮宽 * 3.0);
+    }
+
+    /// 材质映射：这是「material + keepOnBlur → 平台材质」的唯一真源，两根轴的所有组合都要钉死
+    #[test]
+    fn 选材质_四象限映射() {
+        assert_eq!(选材质(true, true), 材质::常驻模糊, "acrylic + 保持焦点 = 合成器模糊");
+        assert_eq!(选材质(true, false), 材质::系统丙烯, "acrylic + 不保持 = DWM 丙烯");
+        assert_eq!(选材质(false, true), 材质::系统云母, "云母无视 keepOnBlur");
+        assert_eq!(选材质(false, false), 材质::系统云母);
     }
 
     /// 标题栏高是前后端共享常量

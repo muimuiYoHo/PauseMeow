@@ -20,7 +20,7 @@ pub mod platform;
 ///   T0-04 接 appearance.get/set（外观三轴，含 appearance.changed 事件）；
 ///   T0-07 接 plugin.list/plugin.setEnabled（插件宿主，仅内置）。
 /// - 窗口在 tauri.conf 里 visible:false + transparent；外观三轴由前端 data-* 驱动
-///   （mui=透明前端画 scrim；windows 材质走窗口 setEffects，见 platform/window.ts）。
+///   窗口材质由 Rust 在启动装配与 appearance.set 里落地（platform/window_frame.rs），
 pub fn 运行() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -45,14 +45,12 @@ pub fn 运行() {
                     domain::log_codes::记("Warn-UI-001", format!("应用自绘标题栏失败：{错误}"));
                 }
                 // 材质：透明窗口下 CSS 磨砂无效（背后内容不进 DOM 合成器），只能交给系统合成器。
-                // 按持久化外观的生效效果应用一次；失败降级纯透明并记 Warn。
+                // 装配时外观已经从磁盘恢复，这里按持久化设置落一次材质（复用命令层同一套逻辑，
+                // 保证「启动恢复」与「用户切换」走同一条路径，不会出现两套映射）。
                 {
                     let 托管 = 应用.state::<commands::外观托管>();
-                    let 效果 = 托管.设置.lock().map(|s| s.生效效果()).unwrap_or(application::appearance::效果轴::透明);
-                    let 材质 = 按外观取材质(效果);
-                    if let Err(错误) = platform::标题栏::应用材质(&窗口, 材质) {
-                        domain::log_codes::记("Warn-UI-001", format!("应用窗口材质失败：{错误}"));
-                    }
+                    let 设置 = 托管.设置.lock().map(|s| *s).unwrap_or_else(|_| application::appearance::外观设置::默认);
+                    commands::应用外观材质(应用.handle(), &设置);
                 }
                 let _ = 窗口.show();
                 let _ = 窗口.set_focus();
@@ -61,20 +59,6 @@ pub fn 运行() {
         })
         .run(tauri::generate_context!())
         .expect("Tauri 应用运行失败（窗口/WebView 初始化不可恢复）");
-}
-
-/// 外观效果轴 → 窗口材质。
-///
-/// 映射依据实测（见 platform/window_frame.rs 材质段注释）：
-/// - 透明 → 无
-/// - Acrylic → 常驻模糊（无视焦点；不带色，配色由前端半透明层给）
-/// - Mica → 系统背景（DWM 云母，仅活动窗口可见）
-fn 按外观取材质(效果: application::appearance::效果轴) -> platform::标题栏::材质 {
-    match 效果 {
-        application::appearance::效果轴::透明 => platform::标题栏::材质::无,
-        application::appearance::效果轴::Acrylic => platform::标题栏::材质::常驻模糊,
-        application::appearance::效果轴::Mica => platform::标题栏::材质::系统背景,
-    }
 }
 
 /// 外观托管装配喵 读 配置/外观.json 恢复三轴；缺文件 → 默认，损坏 → 记日志回退默认不阻塞启动

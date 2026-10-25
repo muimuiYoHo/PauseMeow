@@ -95,18 +95,25 @@ describe("契约字段名", () => {
     `);
   });
 
-  it("外观状态字段与 Rust 外观状态 serde 形状一致（快照；effect 恒为生效值）", () => {
-    const 样例: 外观状态 = { theme: "light", style: "mui", effect: "none" };
+  it("外观状态字段与 Rust 外观状态 serde 形状一致（快照）", () => {
+    const 样例: 外观状态 = {
+      theme: "light",
+      material: "acrylic",
+      mode: "explore",
+      keepOnBlur: true,
+    };
     expect(Object.keys(样例).sort()).toMatchInlineSnapshot(`
       [
-        "effect",
-        "style",
+        "keepOnBlur",
+        "material",
+        "mode",
         "theme",
       ]
     `);
     expect(样例.theme).toBeTypeOf("string");
-    expect(样例.style).toBeTypeOf("string");
-    expect(样例.effect).toBeTypeOf("string");
+    expect(样例.material).toBeTypeOf("string");
+    expect(样例.mode).toBeTypeOf("string");
+    expect(样例.keepOnBlur).toBeTypeOf("boolean");
   });
 
   it("插件条目字段与 Rust 插件信息 serde 形状一致（快照；T0-07）", () => {
@@ -147,7 +154,7 @@ describe("契约字段名", () => {
   it("事件负载字段与 §3.2 一致（快照）", () => {
     // 每个事件的样例写全 §3.2 列出的字段（含可选 eta）
     const 样例: 事件负载表 = {
-      "appearance.changed": { v: 1, theme: "light", style: "mui", effect: "none" },
+      "appearance.changed": { v: 1, theme: "light", material: "acrylic", mode: "explore", keepOnBlur: true },
       "analysis.progress": { v: 1, projectId: "p1", stage: "decode", progress: 0.5, fps: 12.5, eta: 10 },
       "analysis.done": { v: 1, projectId: "p1", ok: true, summary: {} },
       "export.progress": { v: 1, taskId: "t1", stage: "encode", progress: 0.5, fps: 30, speed: 2, eta: 10 },
@@ -164,8 +171,9 @@ describe("契约字段名", () => {
           [
             "v",
             "theme",
-            "style",
-            "effect",
+            "material",
+            "mode",
+            "keepOnBlur",
           ],
         ],
         [

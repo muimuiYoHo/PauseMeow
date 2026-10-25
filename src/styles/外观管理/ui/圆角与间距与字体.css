@@ -1,13 +1,15 @@
+/* 形状与字体喵 与主题/模式无关，所以只写一份。
+   注意这里**不写模糊**：CSS backdrop-filter 在透明窗口上等于模糊空气（背后内容不进 DOM 合成器），
+   模糊由系统合成器提供（见 src-tauri/src/platform/window_frame.rs）。 */
 :root {
-    /* 通用 */
     --左边界: 1rem;
-    --背景模糊-大: blur(5px);
 
-    
-}
-
-:root {
     /* 标题栏 */
     --标题栏左边界: var(--左边界);
-    --Mui背景: var(--背景模糊-大);
+    /* 窗口三个按钮宽度：与 src-tauri/src/platform/window_frame.rs 的 按钮宽 对齐 */
+    --按钮宽: 46px;
+
+    /* 间距与字号 */
+    --间距-小: 0.5rem;
+    --字号-小: 0.8125rem;
 }

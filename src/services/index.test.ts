@@ -62,16 +62,16 @@ describe("外观命令（T0-04）", () => {
   });
 
   it("appearance.set 带修改参数；Rust 拒绝时映射为 Ipc错误", async () => {
-    const 生效 = { theme: "light", style: "mui", effect: "none" } as const;
+    const 生效 = { theme: "light", material: "acrylic", mode: "explore", keepOnBlur: true } as const;
     vi.mocked(invoke).mockResolvedValueOnce(生效);
     await expect(设外观设置({ theme: "dark" })).resolves.toEqual(生效);
     expect(vi.mocked(invoke)).toHaveBeenCalledWith("appearance.set", { theme: "dark" });
 
     // 非法值校验在 Rust 侧（application::appearance::解析）；这里验证拒绝形状 → Ipc错误
-    vi.mocked(invoke).mockRejectedValueOnce({ code: "appearance.invalidEffect", message: "外观值不合法" });
-    const 错误 = (await 设外观设置({ effect: "acrylic" }).catch((e: unknown) => e)) as Ipc错误;
+    vi.mocked(invoke).mockRejectedValueOnce({ code: "appearance.invalidMaterial", message: "外观值不合法" });
+    const 错误 = (await 设外观设置({ material: "acrylic" }).catch((e: unknown) => e)) as Ipc错误;
     expect(错误).toBeInstanceOf(Ipc错误);
-    expect(错误.code).toBe("appearance.invalidEffect");
+    expect(错误.code).toBe("appearance.invalidMaterial");
   });
 });
 
@@ -99,16 +99,17 @@ describe("事件订阅", () => {
     expect(取消).toHaveBeenCalledTimes(1);
   });
 
-  it("订阅外观变化：v:1 负载剥出版本字段后回传三轴（T0-04）", async () => {
+  it("订阅外观变化：v:1 负载剥出版本字段后回传外观状态", async () => {
     vi.mocked(listen).mockResolvedValueOnce(() => {});
     const 处理 = vi.fn();
     await 订阅外观变化(处理);
 
+    const 负载 = { theme: "dark", material: "mica", mode: "concise", keepOnBlur: false };
     const 处理器 = vi.mocked(listen).mock.lastCall?.[1] as (e: { payload: unknown }) => void;
-    处理器({ payload: { v: 1, theme: "dark", style: "windows", effect: "acrylic" } });
-    处理器({ payload: { v: 2, theme: "dark", style: "windows", effect: "acrylic" } });
+    处理器({ payload: { v: 1, ...负载 } });
+    处理器({ payload: { v: 2, ...负载 } });
 
     expect(处理).toHaveBeenCalledTimes(1);
-    expect(处理).toHaveBeenCalledWith({ theme: "dark", style: "windows", effect: "acrylic" });
+    expect(处理).toHaveBeenCalledWith(负载);
   });
 });

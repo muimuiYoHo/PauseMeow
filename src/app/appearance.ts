@@ -1,4 +1,4 @@
-// 外观应用喵 三轴落到 <html> data-* 并联动窗口材质（外观.md §1；迁移计划 §2.1 app/ 管外观属性挂载）
+// 外观应用喵 把外观状态落到 <html> data-*（迁移计划 §2.1：app/ 管外观属性挂载）
 // 启动恢复（main.ts 先于 mount 调用，避免首帧闪默认外观）+ 订阅 appearance.changed 跟随远端变化。
 
 import {
@@ -9,14 +9,17 @@ import {
   type 外观状态,
 } from "../services";
 
-/** 把三轴写到 <html> data-* 并应用窗口材质；幂等（同值重写不触发变化，changed 事件重放无副作用）。 */
+/** 把外观状态写到 <html> data-*；幂等（同值重写不触发变化，changed 事件重放无副作用）。
+ *
+ * 只挂三样：主题、材质、模式 —— 三者都是 CSS 选择器的依据。
+ * keepOnBlur 不落 data-*：它是窗口行为（Rust 侧材质实现二选一），CSS 不关心。 */
 export function 应用外观(状态: 外观状态): void {
   const 根 = document.documentElement;
   根.dataset.theme = 状态.theme;
-  根.dataset.style = 状态.style;
-  根.dataset.effect = 状态.effect;
+  根.dataset.material = 状态.material;
+  根.dataset.mode = 状态.mode;
 
-  // 窗口材质由 Rust 侧落（设外观设置命令内部应用，启动时也应用一次）：
+  // 窗口材质由 Rust 侧落（appearance.set 命令内部应用，启动时也应用一次）：
   // 从前端调 setEffects 会走 DWM 系统背景，那条路失焦就退化成实色，已弃用。
 }
 

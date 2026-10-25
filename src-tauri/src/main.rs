@@ -27,7 +27,8 @@ fn main() {
         ),
     );
     日志::记("Info-Core-020", "GUI");
-    日志::记("Info-Core-021", "1451x907（min 960x640）transparent 无边框 mui");
+    // 窗口形态：透明 + 无边框（标题栏自绘）；材质与配色由外观四项决定，不写死在这里
+    日志::记("Info-Core-021", "1451x907（min 960x640）transparent 无边框 自绘标题栏");
 
     gui_shell::运行();
 

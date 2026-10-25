@@ -73,7 +73,6 @@ onUnmounted(() => {
   width: 100%;
   padding-left: var(--标题栏左边界);
   background-color: var(--标题栏-背景);
-  backdrop-filter: var(--Mui背景);
   user-select: none;
 }
 .侧边栏开关 {
@@ -85,12 +84,12 @@ onUnmounted(() => {
 .图标 {
   height: 70%;
   align-self: 1;
-  margin-right: var(--sp-3);
+  margin-right: var(--间距-小);
 }
 
 .标题 {
-  font-size: var(--fs-caption);
-  color: var(--c-text-primary);
+  font-size: var(--字号-小);
+  color: var(--文字-主);
   white-space: nowrap;
 }
 
@@ -130,7 +129,7 @@ onUnmounted(() => {
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--c-text-primary);
+  color: var(--文字-主);
   cursor: default;
   transition: background-color 0.1s;
   -webkit-app-region: no-drag;
@@ -138,7 +137,7 @@ onUnmounted(() => {
 }
 
 .窗口按钮:active {
-  background-color: var(--点击);
+  background-color: var(--标题栏-窗口控件-点击);
 }
 
 .窗口按钮.关闭:hover {

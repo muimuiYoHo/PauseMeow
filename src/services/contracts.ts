@@ -75,24 +75,32 @@ export interface 应用信息 {
 /** ping 应答：固定字面量。 */
 export type 连通应答 = "pong";
 
-/** 外观三轴值（与 Rust application::appearance 枚举的 serde 值一致；外观.md §1）。 */
+/** 外观轴取值（与 Rust application::appearance 枚举的 serde 值一致）。
+ *
+ * 为什么没有「不模糊」：模糊只能由系统合成器给（CSS backdrop-filter 在透明窗口上等于模糊空气），
+ * 所以材质只能在 acrylic / mica 之间选；keepOnBlur 决定 acrylic 走哪条系统实现。 */
 export type 主题值 = "light" | "dark";
-export type 风格值 = "mui" | "windows";
-export type 效果值 = "none" | "acrylic" | "mica";
+export type 材质值 = "acrylic" | "mica";
+export type 模式值 = "explore" | "concise";
 
-/** 外观生效状态（appearance.get 应答 / appearance.changed 负载；effect 恒为生效值：mui 下强制 none）。 */
+/** 外观状态（appearance.get 应答 / appearance.changed 负载）。
+ *
+ * keepOnBlur 是**用户选择**不是生效值：云母下它被强制忽略，但字段如实回显，
+ * 否则前端开关会在用户勾选后自己跳回 false。 */
 export interface 外观状态 {
   theme: 主题值;
-  style: 风格值;
-  effect: 效果值;
+  material: 材质值;
+  mode: 模式值;
+  keepOnBlur: boolean;
 }
 
 /** appearance.set 入参：改一轴或多轴，缺省轴保持不变。
  *  用 type alias（非 interface）：invoke 参数需满足 InvokeArgs 的隐式索引签名，interface 不行。 */
 export type 外观修改 = {
   theme?: 主题值;
-  style?: 风格值;
-  effect?: 效果值;
+  material?: 材质值;
+  mode?: 模式值;
+  keepOnBlur?: boolean;
 };
 
 /** 插件条目（plugin.list / plugin.setEnabled 应答元素；Rust application::plugin_host::插件信息，serde camelCase）。 */
