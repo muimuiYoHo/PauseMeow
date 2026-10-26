@@ -3,6 +3,8 @@
 :root[data-theme="dark"] {
     /* 全局 */
     --通用背景-底层: transparent;
+    /* 单色图标 fill=black，深色主题下反成白 */
+    --图标滤镜: invert(1);
 
     /* 标题栏 */
     --标题栏-背景: transparent;

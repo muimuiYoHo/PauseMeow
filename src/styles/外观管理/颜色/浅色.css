@@ -1,20 +1,27 @@
-/* 浅色喵 只按主题分两份，不区分材质。
-   为什么不再按材质分：材质的明暗由 Rust 的 DWMWA_USE_IMMERSIVE_DARK_MODE 跟随同一个生效主题，
-   所以同一份浅色配色永远叠在浅色材质上，不会出现「浅色材质 + 深色配色」的发灰观感。 */
 :root[data-theme="light"] {
     /* 全局 */
-    --通用背景-底层: transparent;
+    --通用背景-底层: var(--白);
+    --图标滤镜: none; /* 单色图标 fill=black，浅色主题直接用 */
+    --通用UI文本: var(--淡灰);
 
     /* 标题栏 */
-    --标题栏-背景: transparent;
-    --标题栏-窗口控件-悬停: color-mix(in srgb, var(--蓝灰) 25%, transparent);
-    --标题栏-窗口控件-点击: color-mix(in srgb, var(--蓝灰) 50%, transparent);
+    --标题栏-背景: color-mix(in srgb, var(--通用背景-底层) 40%, transparent);
+    --标题栏-窗口控件-悬停: color-mix(in srgb, var(--淡灰) 25%, transparent);
+    --标题栏-窗口控件-点击: color-mix(in srgb, var(--淡灰) 50%, transparent);
     --标题栏-窗口控件-悬停-关闭: var(--小米红);
     --标题栏-窗口控件图标-悬停-关闭: var(--白);
 
-    /* 文字与浮层 */
-    --文字-主: var(--黑);
-    --面板-背景: rgba(255, 255, 255, 0.94);
-    --面板-描边: rgba(0, 0, 0, 0.12);
-    --条目-悬停: rgba(0, 0, 0, 0.06);
+
+    /* 内容区 */
+    /*为了抹茶圆角造成的▲真空需要多一层背景先填底so这个数值少一点*/
+    --内容区-背景: color-mix(in srgb, var(--通用背景-底层) 40%, transparent);
+    
+
+    /* 侧边栏 */
+    --侧边栏-背景: color-mix(in srgb, var(--通用背景-底层) 40%, transparent);
+    --新建项目边框: color-mix(in srgb, var(--黑)20%, transparent);
+    --新建项目文本: var(--黑);
+    --新建项目-背景: color-mix(in srgb, var(--通用背景-底层) 80%, transparent);
+    /* --新建项目-悬停背景: color-mix(in srgb, var(--通用背景-底层) 80%, transparent); */
+    --新建项目-悬停背景: color-mix(in srgb, var(--黑)10%, transparent);
 }

@@ -3,6 +3,11 @@
     src:url('../assets/NotoSansSC.ttf') format('truetype');
     font-display: swap;
 }
+@font-face {
+    font-family: '喵';
+    src:url('../assets/Huninn-Regular.ttf') format('truetype');
+    font-display: swap;
+}
 * {
     margin: 0;
     padding: 0;

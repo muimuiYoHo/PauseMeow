@@ -1,16 +1,14 @@
 <template>
     <header class="标题栏">
         <div class="拖拽区"></div>
-        <button class="侧边栏开关">
-            <img v-if="侧边栏已展开" :src="图标库.收回侧边栏">
-            <img v-else :src="图标库.展开侧边栏">
-        </button>
-        
         <div class="功能菜单区">
-            <span>应用</span>
-            <span>编辑</span>
+            <button class="侧边栏开关" @click="切换侧边栏">
+                <img class="图标" :src="侧栏图标" alt="" />
+            </button>
+            <div>应用</div>
+            <div>编辑</div>
+            <AppearanceSettings />
         </div>
-        <AppearanceSettings />
         <div class="窗口行为控件">
             <button type="button" class="窗口按钮" :title="文案('app.titlebar.minimize')" :aria-label="文案('app.titlebar.minimize')" @click="最小化">
                 <IconMinimize />
@@ -28,15 +26,20 @@
 
 <script setup lang="ts">
 import 图标库 from '../assets/图标/图标引入';
-// 文件名中文、模板标签必须 ASCII（vue-tsc 认不出汉字组件名）
 import AppearanceSettings from "./外观设置.vue";
-import { onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref } from "vue";
 import IconMinimize from "./图标/最小化.vue";
 import IconMaximize from "./图标/最大化.vue";
 import IconRestore from "./图标/还原.vue";
 import IconClose from "./图标/关闭.vue";
 import 文案 from "../app/i18n";
 const { 侧边栏已展开 = false } = defineProps<{ 侧边栏已展开?: boolean }>();
+const 发出 = defineEmits<{ 切换侧边栏: [] }>();
+const 切换侧边栏 = () => 发出("切换侧边栏");
+
+/** 侧栏开关图标喵 用 <img> 而非 CSS mask：mask 在 WebView2 里对 data URI 支持不稳
+ *  （实测 background-color 生效但图标始终不显示），而 <img src> 走 img-src，CSP 已允许 data:。 */
+const 侧栏图标 = computed(() => (侧边栏已展开 ? 图标库.收回侧边栏 : 图标库.展开侧边栏));
 import {
   最小化 as 最小化窗口,
   切换最大化 as 切换最大化窗口,
@@ -64,35 +67,47 @@ onUnmounted(() => {
 });
 </script>
 
-<style scoped>
+<style lang="scss">
 .标题栏 {
   position: fixed;
   top: 0;
   left: 0;
   display: flex;
   align-items: center;
-  height: 5%;
+  height: var(--标题栏高度);
   width: 100%;
   padding-left: var(--标题栏左边界);
   background-color: var(--标题栏-背景);
-  user-select: none;
+}
+.功能菜单区 {
+    display: flex;
+    height: 70%;
+    gap: var(--菜单间距);
+    color: var(--通用UI文本);
+    z-index: 2;
+    > * {
+        height: 100%;
+        transition: .3s;
+        padding: var(--菜单按钮撑大) var(--菜单按钮撑宽);
+        border-radius: var(--菜单按钮);
+        &:hover {
+            background-color: var(--标题栏-窗口控件-悬停);
+        }
+    }
 }
 .侧边栏开关 {
     border: none;
-    img {
-        display: block;
+    display: flex;
+    align-items: end;
+    aspect-ratio: 1;
+    background-color: transparent;
+    padding: var(--菜单按钮撑大);
+    .图标 {
+        height: 100%;
+        aspect-ratio: 1;
+        /* 图标是单色 SVG（fill=black）；要跟随主题色用 filter 反色 */
+        filter: var(--图标滤镜);
     }
-}
-.图标 {
-  height: 70%;
-  align-self: 1;
-  margin-right: var(--间距-小);
-}
-
-.标题 {
-  font-size: var(--字号-小);
-  color: var(--文字-主);
-  white-space: nowrap;
 }
 
 /* 空白区负责拖动窗口；-webkit-app-region 由 Tauri 转成系统拖拽 */
@@ -113,7 +128,7 @@ onUnmounted(() => {
   flex-shrink: 0;
   margin-left: auto;
   button {
-    height: 100%;border: rgb(0, 255, 153) 1px solid;
+    height: 100%;
     aspect-ratio: 1;
     &:hover {
         background-color: var(--标题栏-窗口控件-悬停);

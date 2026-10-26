@@ -2,7 +2,6 @@
 //!
 //! 业务规则不进这；其余层禁止直接调 Windows API（见 建筑.md §1）。
 
-pub mod acrylic;
 #[path = "window_frame.rs"]
 pub mod 标题栏;
 #[path = "system_theme.rs"]

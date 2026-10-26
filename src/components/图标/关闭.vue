@@ -9,7 +9,7 @@
 
 <style scoped>
 .图标 {
-  display: block;background-color: antiquewhite;
+  display: block;
   width: 12px;
   aspect-ratio: 1;
 }
