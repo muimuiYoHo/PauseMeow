@@ -100,88 +100,17 @@ unsafe fn 设沉浸式深色(hwnd: windows::Win32::Foundation::HWND, 深色: boo
 //
 // 补充实测（用浅灰窗口压在青绿壁纸上对照）：Mica 取的是**壁纸**（采样区明显偏青），
 // 失焦即回退实色，这是 DWM 的设计而非 bug；要「无视焦点」的模糊只能用 Windows 10 时代的
-// 未公开 API `SetWindowCompositionAttribute` 的 ACCENT_ENABLE_BLURBEHIND（state=3）。
-// 它没有着色（不像丙烯自带 tint），所以正好：模糊由系统给，上色由前端简洁层给 ——
-// 这也让「手动填颜色」这件事成立。
-
-/// `ACCENT_POLICY`（与 Win32 二进制兼容）。
-#[repr(C)]
-struct 强调策略 {
-    状态: i32,
-    标志: i32,
-    颜色: u32,
-    动画: i32,
-}
-
-/// `WINDOWCOMPOSITIONATTRIBDATA`。
-#[repr(C)]
-struct 窗口合成数据 {
-    属性: i32,
-    数据: *mut core::ffi::c_void,
-    大小: i32,
-}
-
-type 合成函数 = unsafe extern "system" fn(
-    windows::Win32::Foundation::HWND,
-    *mut 窗口合成数据,
-) -> i32;
-
-/// 运行时解析 `SetWindowCompositionAttribute`：未公开 API，user32 导入库里没有符号，只能动态取地址。
-fn 合成函数指针() -> Option<合成函数> {
-    static 缓存: std::sync::OnceLock<Option<合成函数>> = std::sync::OnceLock::new();
-    *缓存.get_or_init(|| unsafe {
-        use windows::core::s;
-        use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-
-        let 模块 = GetModuleHandleW(windows::core::w!("user32.dll")).ok()?;
-        let 地址 = GetProcAddress(模块, s!("SetWindowCompositionAttribute"))?;
-        Some(core::mem::transmute::<_, 合成函数>(地址))
-    })
-}
-
-/// 合成器丙烯：`ACCENT_ENABLE_ACRYLICBLURBEHIND`（4），模糊 + GradientColor 着色。
-///
-/// 为什么是 4 而不是 3（纯 BLURBEHIND）：3 忽略颜色参数，观感固定偏暗且无法补偿。
-/// 为什么带 0x28 白：这条路径没有 Win11 材质的亮度层，实测比系统丙烯暗约 25%；
-/// 加一层弱白折中提亮。亮度和饱和度在这里不可兼得 —— 补得多就被白洗。
-unsafe fn 设合成器模糊(
-    hwnd: windows::Win32::Foundation::HWND,
-    开启: bool,
-) -> Result<(), String> {
-    const 属性_强调策略: i32 = 19;
-    const 状态_关闭: i32 = 0;
-    const 状态_丙烯: i32 = 4;
-    // 白色补偿强度（约 16%）。0 = 保留材质本色（更暗更实），0x5D = 亮度完全对齐系统丙烯（更白）。
-    const 亮度补偿: u32 = 0x28FF_FFFF;
-
-    let 调用 = 合成函数指针()
-        .ok_or_else(|| "SetWindowCompositionAttribute 不可用（系统不支持）".to_owned())?;
-
-    let mut 策略 = 强调策略 {
-        状态: if 开启 { 状态_丙烯 } else { 状态_关闭 },
-        标志: 0,
-        颜色: if 开启 { 亮度补偿 } else { 0 },
-        动画: 0,
-    };
-    let mut 数据 = 窗口合成数据 {
-        属性: 属性_强调策略,
-        数据: &mut 策略 as *mut 强调策略 as *mut core::ffi::c_void,
-        大小: core::mem::size_of::<强调策略>() as i32,
-    };
-
-    let 结果 = unsafe { 调用(hwnd, &mut 数据) };
-    if 结果 == 0 {
-        return Err("SetWindowCompositionAttribute 调用失败（合成器丙烯）".to_owned());
-    }
-    Ok(())
-}
+// 现在两条材质都走 DWM 系统背景（丙烯=3 / 云母=2），失焦按系统规则退化为实色。
+// 早期曾用未公开 API SetWindowCompositionAttribute 做「失焦不退化的常驻模糊」，代价是：
+// 那条路没有 DWM 的浅/深两套配方（材质明暗无法跟随主题），也没有亮度层（偏暗），
+// 只能靠 GradientColor 人工着色 —— 结果要么偏暗要么被白洗。得不偿失，已弃用。
 
 /// 高级材质（与 application::appearance::材质轴 一一对应）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum 材质 {
-    /// 常驻模糊：`ACCENT_ENABLE_ACRYLICBLURBEHIND`，失焦不退化，带 16% 白色亮度补偿。
-    常驻模糊,
-    /// 系统云母：`DWMWA_SYSTEMBACKDROP_TYPE=2`，取壁纸、最省，失焦退化为实色（系统限制）。
+    /// 系统丙烯：`DWMWA_SYSTEMBACKDROP_TYPE=3`，取背后内容、自带浅/深配方，失焦退化实色。
+    系统丙烯,
+    /// 系统云母：`DWMWA_SYSTEMBACKDROP_TYPE=2`，取壁纸、最省，失焦退化为实色。
     系统云母,
 }
 
@@ -191,7 +120,7 @@ pub enum 材质 {
 /// 映射规则各写一份必然漂移，而它只依赖一个 bool，不反向依赖 application 层。
 pub fn 选材质(丙烯: bool) -> 材质 {
     if 丙烯 {
-        材质::常驻模糊
+        材质::系统丙烯
     } else {
         材质::系统云母
     }
@@ -204,16 +133,11 @@ pub fn 选材质(丙烯: bool) -> 材质 {
 pub fn 应用材质(窗口: &WebviewWindow, 材质值: 材质, 深色: bool) -> Result<(), String> {
     let hwnd = 窗口.hwnd().map_err(|e| format!("取窗口句柄失败：{e}"))?;
     unsafe {
-        // 先按目标材质清掉另一套机制，避免「上次的云母 + 这次的合成器模糊」叠加
+        // 两条路都走 DWM 系统背景，只差类型：丙烯=3（取背后内容）、云母=2（取壁纸）。
+        // 两者都由 DWM 按窗口深色属性切换明/暗配方，失焦按系统规则退化，不需要任何人工着色。
         match 材质值 {
-            材质::常驻模糊 => {
-                设系统背景类型(hwnd, 0)?;
-                设合成器模糊(hwnd, true)?;
-            }
-            材质::系统云母 => {
-                设合成器模糊(hwnd, false)?;
-                设系统背景类型(hwnd, 2)?;
-            }
+            材质::系统丙烯 => 设系统背景类型(hwnd, 3)?,
+            材质::系统云母 => 设系统背景类型(hwnd, 2)?,
         }
         设沉浸式深色(hwnd, 深色)?;
     }
@@ -254,7 +178,7 @@ mod tests {
     /// 材质映射是「acrylic/mica → 平台材质」的唯一真源，两个取值都钉死
     #[test]
     fn 选材质_两个取值各对应一种系统材质() {
-        assert_eq!(选材质(true), 材质::常驻模糊, "acrylic 走合成器常驻模糊");
+        assert_eq!(选材质(true), 材质::系统丙烯, "acrylic 走 DWM 系统丙烯");
         assert_eq!(选材质(false), 材质::系统云母, "mica 走 DWM 系统云母");
     }
 
