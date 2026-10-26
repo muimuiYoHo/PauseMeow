@@ -1,7 +1,6 @@
 :root[data-theme="light"] {
     /* 全局 */
     --通用背景-底层: var(--白);
-    --图标滤镜: none; /* 单色图标 fill=black，浅色主题直接用 */
     --通用UI文本: var(--淡灰);
 
     /* 标题栏 */
