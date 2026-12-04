@@ -22,12 +22,12 @@
 
 ## 2. 不可违反的硬约束（违反即打回）
 
-1. **依赖只向下**。前端：组件/页面 → api → services、platform、shared。Rust：commands → application → domain；infrastructure 与 platform 只由 application 调用。domain 禁止依赖 tauri、Vue、文件系统和 Windows API。
+1. **依赖只向下**。本应用的组件和页面直接用 services、platform、shared。`api` 只给外部，并且只转调这三处，不直接调用 Rust。Rust：commands → application → domain；infrastructure 与 platform 只由 application 调用。domain 禁止依赖 tauri、Vue、文件系统和 Windows API。
 2. **业务逻辑不进 UI**。Vue 组件、Tauri 命令、插件里不得写算法、导出策略、文件扫描或 ffmpeg 参数。命令只做校验和转发，不超过 30 行。
 3. **application / domain 不 panic**。禁止新增 unwrap、expect、panic!（启动期不可恢复必须写注释）。新增公共接口禁止 `Result<_, String>`。
 4. **文件系统收口**。路径只走 paths，读写走服务层。前端不直接读文件。业务代码禁止直接调 Windows API。
 5. **外观只有两轴**。`theme` 为 light、dark 或 auto，默认 light。`material` 为 acrylic 或 mica，默认 acrylic。一个语义名必须在浅色和深色里都有定义。旧名字在所有引用改完之前继续有效。细则见 [外观.md](外观.md) §4。插件不得自带配色。
-6. **api 不实现功能**。`src/api` 只转发到 shared、services 或 platform。没有 `agent tools` 这一层。
+6. **api 只给外部**。`src/api` 不实现功能，只转发到 shared、services 或 platform。不直接 import `@tauri-apps`，不直接 invoke。没有 `agent tools` 这一层。
 7. **新增依赖或模块前先读 [建筑.md](建筑.md) §5 和 §6**。默认不加。要加必须写清必要性、许可证、CVE 和体积。
 8. **安全红线**。密钥只放环境变量。`.dbaserc.json`、`.tcbkey`、`.env` 绝不提交。capability 最小化，CSP 严格，IPC 输入必须校验。细则见 [安全.md](安全.md)。
 9. **不再改 egui 代码**。main 上不新增 egui 或 eframe。0.4.x 紧急修复只走归档分支。
@@ -38,7 +38,7 @@
 |---|---|---|
 | src/app/ | 启动装配：外观挂载、路由、文案 | 不写业务，不直接 invoke |
 | src/components/ | 通用组件与页面壳 | 只用语义变量，不碰 Tauri |
-| src/api/ | 界面能力门面，按 v1/ 分版本 | 不实现功能。职责没说清就不要加文件 |
+| src/api/ | 给仓库外部用的稳定门面，按 v1/ 分版本 | 只转调 services、platform、shared，不直接调用 Rust |
 | src/services/ | IPC 唯一入口；contracts.ts 是契约 | 组件禁止直接 invoke |
 | src/platform/ | 窗口与系统能力 | 已实现的从 window.ts 引用；index 仍是占位 |
 | src/shared/ | 通用方法；消息码.json 是日志码唯一真源 | 不使用 app/text/Log/信息码.json |
