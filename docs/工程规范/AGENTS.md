@@ -4,7 +4,7 @@
 > 项目：Windows 桌面工具「暂停喵」，自动剪掉游戏录屏里的暂停段。
 > 当前主线：PauseMeow（Tauri v2 + Vue 3 + Vite + TypeScript，仅 Windows）。
 > Rust 原生 egui 版已冻结（分支 archive/rust-native-0.4.0，tag rust-0.4.0），不再开发。
-> 代码在 PauseMeow/。本文件在 docs/工程规范/，与其它手册同级。
+> 仓库根就是这个工程。本文件在 docs/工程规范/。规范写应该怎样长期做。现有代码可以暂时不符合；改的时候一次改完定义和全部引用。
 
 ## 1. 修改前必读（按顺序）
 
@@ -26,8 +26,8 @@
 2. **业务逻辑不进 UI**。Vue 组件、Tauri 命令、插件里不得写算法、导出策略、文件扫描或 ffmpeg 参数。命令只做校验和转发，不超过 30 行。
 3. **application / domain 不 panic**。禁止新增 unwrap、expect、panic!（启动期不可恢复必须写注释）。新增公共接口禁止 `Result<_, String>`。
 4. **文件系统收口**。路径只走 paths，读写走服务层。前端不直接读文件。业务代码禁止直接调 Windows API。
-5. **外观只有两轴**。`theme` 为 light、dark 或 auto，默认 light。`material` 为 acrylic 或 mica，默认 acrylic。颜色从 `颜色/token/原始.css` 进 `浅色.css` 或 `深色.css`，再进组件的 `var(--语义名)`。现在有两套都在用的语义名，细则见 [外观.md](外观.md) §4。只改一套或只改规范，会让另一套组件失去颜色。插件不得自带配色。
-6. **api 不实现功能**。`src/api` 只转发到 shared、services 或 platform。仓库里不再设 `agent tools`。
+5. **外观只有两轴**。`theme` 为 light、dark 或 auto，默认 light。`material` 为 acrylic 或 mica，默认 acrylic。一个语义名必须在浅色和深色里都有定义。旧名字在所有引用改完之前继续有效。细则见 [外观.md](外观.md) §4。插件不得自带配色。
+6. **api 不实现功能**。`src/api` 只转发到 shared、services 或 platform。没有 `agent tools` 这一层。
 7. **新增依赖或模块前先读 [建筑.md](建筑.md) §5 和 §6**。默认不加。要加必须写清必要性、许可证、CVE 和体积。
 8. **安全红线**。密钥只放环境变量。`.dbaserc.json`、`.tcbkey`、`.env` 绝不提交。capability 最小化，CSP 严格，IPC 输入必须校验。细则见 [安全.md](安全.md)。
 9. **不再改 egui 代码**。main 上不新增 egui 或 eframe。0.4.x 紧急修复只走归档分支。
@@ -38,7 +38,7 @@
 |---|---|---|
 | src/app/ | 启动装配：外观挂载、路由、文案 | 不写业务，不直接 invoke |
 | src/components/ | 通用组件与页面壳 | 只用语义变量，不碰 Tauri |
-| src/api/ | 界面能力门面，按 v1/ 分版本 | 不实现功能。空的占位文件见建筑.md |
+| src/api/ | 界面能力门面，按 v1/ 分版本 | 不实现功能。职责没说清就不要加文件 |
 | src/services/ | IPC 唯一入口；contracts.ts 是契约 | 组件禁止直接 invoke |
 | src/platform/ | 窗口与系统能力 | 已实现的从 window.ts 引用；index 仍是占位 |
 | src/shared/ | 通用方法；消息码.json 是日志码唯一真源 | 不使用 app/text/Log/信息码.json |
@@ -62,7 +62,7 @@
 
 ## 5. 验证命令（完成条件）
 
-在 PauseMeow/ 下执行：
+在仓库根执行：
 
 ```bash
 cargo check --release
@@ -94,7 +94,8 @@ npm run test
 ## 7. 禁止清单
 
 - 不要顺手重构无关代码，不要批量格式化，不要升级依赖。
-- 建筑.md 点名的占位文件可以保持为空。不要另起没有登记的空文件或抽象层。
+- 行为还说不清时，不要新建文件。已有空文件不是标准，不要照着再造一批。
+- 改规范或改名字之前先搜索现有引用。一次改完定义和全部引用。加载器还不读的字段，不要写进规范当成立即生效。
 - 不要把业务逻辑塞进 Tauri 命令、Vue 组件或插件。
 - 不要在 domain 里写界面文案。
 - 不要提交密钥、`.dbaserc.json`、`.tcbkey`、日志、测试视频、`target/` 或构建产物。
