@@ -1,11 +1,11 @@
 @font-face {
     font-family: '谷歌';
-    src:url('../assets/NotoSansSC.ttf') format('truetype');
+    src:url('../assets/字体/NotoSansSC-VariableFont_wght.ttf') format('truetype');
     font-display: swap;
 }
 @font-face {
     font-family: '喵';
-    src:url('../assets/Huninn-Regular.ttf') format('truetype');
+    src:url('../assets/字体/Huninn-Regular.ttf') format('truetype');
     font-display: swap;
 }
 * {
@@ -32,3 +32,19 @@ body {
     height: 100%;
     width: 100%;
 }
+.IAmUI {user-select: none;}
+.Ineed滚动条 {
+    min-height: 0;
+    flex: 1;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+.滚动条-主题 {
+  &::-webkit-scrollbar { width: var(--间距-1); }
+  &::-webkit-scrollbar-track { background: transparent; }
+  &::-webkit-scrollbar-thumb {
+    background: var(--主题色);
+    border-radius: var(--圆角-胶囊);
+  }
+}
+.滚动条-隐藏 {&::-webkit-scrollbar { width: 0; }}

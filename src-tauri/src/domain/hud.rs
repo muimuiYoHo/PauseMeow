@@ -95,6 +95,107 @@ pub struct Detector {
     buf: RefCell<Vec<f32>>,
 
     硬件: 计算硬件,
+
+    /// C++ 内核句柄（编译期可选 + 运行时可关；None 就走 Rust 实现）
+    #[cfg(has_cpp_ncc)]
+    cpp: Option<cpp_ncc::句柄>,
+}
+
+/// C++ NCC 模块的 FFI 包装。
+///
+/// 边界契约（与 `cpp/ncc.h` 一致）：
+/// - 探针顺序必须是 `Detector::load` 里的 [暂停, 继续, 1×, 2×]；
+/// - `img` 必须是 `iw * ih` 字节的灰度帧，调用方（拆帧缓冲）保证长度；
+/// - 返回 n × 探针数 的 f32，frame-major。
+#[cfg(has_cpp_ncc)]
+mod cpp_ncc {
+    #[repr(C)]
+    pub struct HmNcc {
+        _私有: [u8; 0],
+    }
+
+    extern "C" {
+        pub fn hm_ncc_new(
+            探针数: i32,
+            ax: *const i32,
+            ay: *const i32,
+            w: *const i32,
+            h: *const i32,
+            r: *const i32,
+            tpl_flat: *const f32,
+        ) -> *mut HmNcc;
+        pub fn hm_ncc_free(实例: *mut HmNcc);
+        pub fn hm_ncc_detect(
+            实例: *mut HmNcc,
+            imgs: *const *const u8,
+            n: i32,
+            iw: i32,
+            ih: i32,
+            out: *mut f32,
+        );
+    }
+
+    /// 句柄：负责 free。每个工作线程各持一份（模块内部有缓冲，不能跨线程共享）。
+    pub struct 句柄(pub *mut HmNcc);
+
+    impl Drop for 句柄 {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // 安全：句柄由 hm_ncc_new 创建，且只在这里释放一次
+                unsafe { hm_ncc_free(self.0) };
+            }
+        }
+    }
+
+    impl 句柄 {
+        /// 建实例；`ZT_NO_CPP_NCC` 置位或 CPU 不支持 AVX2/FMA 时返回 None（走 Rust 内核）。
+        pub fn 造(probes: &[super::Probe], 可用: bool) -> Option<Self> {
+            if !可用 || std::env::var("ZT_NO_CPP_NCC").is_ok() {
+                return None;
+            }
+            let n = probes.len() as i32;
+            let ax: Vec<i32> = probes.iter().map(|p| p.ax as i32).collect();
+            let ay: Vec<i32> = probes.iter().map(|p| p.ay as i32).collect();
+            let w: Vec<i32> = probes.iter().map(|p| p.tpl.w as i32).collect();
+            let h: Vec<i32> = probes.iter().map(|p| p.tpl.h as i32).collect();
+            let r: Vec<i32> = probes.iter().map(|p| p.r).collect();
+            let mut tpl: Vec<f32> = Vec::new();
+            for p in probes {
+                tpl.extend_from_slice(&p.tpl.d);
+            }
+            // 安全：数组长度均为 n / Σ像素数，模板是连续的 f32
+            let hdl = unsafe {
+                hm_ncc_new(n, ax.as_ptr(), ay.as_ptr(), w.as_ptr(), h.as_ptr(), r.as_ptr(), tpl.as_ptr())
+            };
+            if hdl.is_null() {
+                None
+            } else {
+                Some(句柄(hdl))
+            }
+        }
+
+        /// 单帧；`img.len() >= iw*ih`
+        pub fn 单帧(&self, img: &[u8], iw: usize, ih: usize) -> [f32; 4] {
+            let mut out = [0f32; 4];
+            let imgs = [img.as_ptr()];
+            // 安全：img 长度由调用方保证 ≥ iw*ih，out 长度 4 与探针数一致
+            unsafe {
+                hm_ncc_detect(
+                    self.0,
+                    imgs.as_ptr(),
+                    1,
+                    iw as i32,
+                    ih as i32,
+                    out.as_mut_ptr(),
+                )
+            };
+            out
+        }
+    }
+
+    // 池里每个 worker 自己 load() 一份 Detector，句柄不跨线程共享；
+    // 这里只是为了让 Detector 能放进需要 Send 的结构里（当前没有，但别留坑）。
+    unsafe impl Send for 句柄 {}
 }
 
 const PNG_PAUSE: &[u8] = include_bytes!("../../../assets/暂停.png");
@@ -127,15 +228,23 @@ impl Detector {
                              (pw as f32 * SCALE_PAUSE).round() as usize,
                              (ph as f32 * SCALE_PAUSE).round() as usize);
 
+        let probes = vec![
+            Probe { tpl: pause, ax: A_BTN_PAUSE.0, ay: A_BTN_PAUSE.1, r: SEARCH_R, slot: Slot::BtnPause },
+            Probe { tpl: Tpl::new(rg, rw, rh), ax: A_BTN_RUN.0, ay: A_BTN_RUN.1, r: SEARCH_R, slot: Slot::BtnRun },
+            Probe { tpl: Tpl::new(s1g, s1w, s1h), ax: A_SPD1.0, ay: A_SPD1.1, r: SEARCH_R, slot: Slot::Spd1 },
+            Probe { tpl: Tpl::new(s2g, s2w, s2h), ax: A_SPD2.0, ay: A_SPD2.1, r: SEARCH_R, slot: Slot::Spd2 },
+        ];
+
+        // C++ 内核：编进 exe 且本机有 AVX2/FMA 才用；否则 None（纯 Rust 跑，行为等价）
+        #[cfg(has_cpp_ncc)]
+        let cpp = cpp_ncc::句柄::造(&probes, fma可用());
+
         Ok(Self {
-            probes: vec![
-                Probe { tpl: pause, ax: A_BTN_PAUSE.0, ay: A_BTN_PAUSE.1, r: SEARCH_R, slot: Slot::BtnPause },
-                Probe { tpl: Tpl::new(rg, rw, rh), ax: A_BTN_RUN.0, ay: A_BTN_RUN.1, r: SEARCH_R, slot: Slot::BtnRun },
-                Probe { tpl: Tpl::new(s1g, s1w, s1h), ax: A_SPD1.0, ay: A_SPD1.1, r: SEARCH_R, slot: Slot::Spd1 },
-                Probe { tpl: Tpl::new(s2g, s2w, s2h), ax: A_SPD2.0, ay: A_SPD2.1, r: SEARCH_R, slot: Slot::Spd2 },
-            ],
+            probes,
             buf: RefCell::new(Vec::new()),
             硬件: 计算硬件::Cpu,
+            #[cfg(has_cpp_ncc)]
+            cpp,
         })
     }
 
@@ -156,6 +265,16 @@ impl Detector {
     }
 
     pub fn detect(&self, img: &[u8], iw: usize, ih: usize) -> HudState {
+        #[cfg(has_cpp_ncc)]
+        {
+            if let Some(h) = &self.cpp {
+                if img.len() >= iw * ih && iw > 0 && ih > 0 {
+                    let v = h.单帧(img, iw, ih);
+                    return HudState { btn_pause: v[0], btn_run: v[1], spd1: v[2], spd2: v[3] };
+                }
+            }
+        }
+
         let mut buf = self.buf.borrow_mut();
         buf.clear();
         buf.extend(img.iter().map(|&v| v as f32));
@@ -246,7 +365,6 @@ fn ncc_标量(img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32
 
 #[inline]
 fn ncc_simd(img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32 {
-    use wide::f32x8;
     if x < 0 || y < 0 {
         return 0.0;
     }
@@ -254,6 +372,124 @@ fn ncc_simd(img: &[f32], iw: usize, ih: usize, t: &Tpl, x: i32, y: i32) -> f32 {
     if x + t.w > iw || y + t.h > ih {
         return 0.0;
     }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // 安全：调用前已做边界检查（x/y 非负且窗口落在图内），fma可用() 保证 AVX2+FMA 就绪。
+        if fma可用() {
+            return unsafe { ncc_avx2(img, iw, ih, t, x, y) };
+        }
+    }
+    ncc_wide(img, iw, t, x, y)
+}
+
+/// AVX2 + FMA 版 NCC 内核：16 像素/轮、6 路累加断开依赖链。
+///
+/// 安全前提：`x + t.w <= iw`、`y + t.h <= ih`（由 `ncc_simd` 保证），且 `t.d.len() == t.w * t.h`。
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn ncc_avx2(img: &[f32], iw: usize, _ih: usize, t: &Tpl, x: usize, y: usize) -> f32 {
+    use std::arch::x86_64::*;
+
+    let w = t.w;
+    let 基 = img.as_ptr().add(y * iw + x);
+    let 模基 = t.d.as_ptr();
+
+    let mut 和0 = _mm256_setzero_ps();
+    let mut 和1 = _mm256_setzero_ps();
+    let mut 方0 = _mm256_setzero_ps();
+    let mut 方1 = _mm256_setzero_ps();
+    let mut 积0 = _mm256_setzero_ps();
+    let mut 积1 = _mm256_setzero_ps();
+    let mut 尾和 = 0.0f32;
+    let mut 尾方 = 0.0f32;
+    let mut 尾积 = 0.0f32;
+
+    let mut 行0 = 基;
+    let mut 模0 = 模基;
+
+    for _ in 0..t.h {
+        let mut 行 = 行0;
+        let mut 模 = 模0;
+        let mut xx = 0usize;
+        while xx + 16 <= w {
+            let a = _mm256_loadu_ps(行);
+            let b = _mm256_loadu_ps(行.add(8));
+            let ta = _mm256_loadu_ps(模);
+            let tb = _mm256_loadu_ps(模.add(8));
+            和0 = _mm256_add_ps(和0, a);
+            和1 = _mm256_add_ps(和1, b);
+            方0 = _mm256_fmadd_ps(a, a, 方0);
+            方1 = _mm256_fmadd_ps(b, b, 方1);
+            积0 = _mm256_fmadd_ps(a, ta, 积0);
+            积1 = _mm256_fmadd_ps(b, tb, 积1);
+            行 = 行.add(16);
+            模 = 模.add(16);
+            xx += 16;
+        }
+        while xx + 8 <= w {
+            let a = _mm256_loadu_ps(行);
+            let ta = _mm256_loadu_ps(模);
+            和0 = _mm256_add_ps(和0, a);
+            方0 = _mm256_fmadd_ps(a, a, 方0);
+            积0 = _mm256_fmadd_ps(a, ta, 积0);
+            行 = 行.add(8);
+            模 = 模.add(8);
+            xx += 8;
+        }
+        while xx < w {
+            let v = *行;
+            let tv = *模;
+            尾和 += v;
+            尾方 += v * v;
+            尾积 += v * tv;
+            行 = 行.add(1);
+            模 = 模.add(1);
+            xx += 1;
+        }
+        行0 = 行0.add(iw);
+        模0 = 模0.add(w);
+    }
+
+    累加 {
+        和: 横向和(_mm256_add_ps(和0, 和1)) + 尾和,
+        平方和: 横向和(_mm256_add_ps(方0, 方1)) + 尾方,
+        互积: 横向和(_mm256_add_ps(积0, 积1)) + 尾积,
+    }
+    .收尾统计((w * t.h) as f32, t)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn 横向和(v: std::arch::x86_64::__m256) -> f32 {
+    use std::arch::x86_64::*;
+    let lo = _mm256_castps256_ps128(v);
+    let hi = _mm256_extractf128_ps(v, 1);
+    let s = _mm_add_ps(lo, hi);
+    let s = _mm_hadd_ps(s, s);
+    let s = _mm_hadd_ps(s, s);
+    _mm_cvtss_f32(s)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn fma可用() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static 缓存: AtomicU8 = AtomicU8::new(0);
+    match 缓存.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let 有 = std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma");
+            缓存.store(if 有 { 1 } else { 2 }, Ordering::Relaxed);
+            有
+        }
+    }
+}
+
+#[inline]
+fn ncc_wide(img: &[f32], iw: usize, t: &Tpl, x: usize, y: usize) -> f32 {
+    use wide::f32x8;
 
     let mut v和 = f32x8::ZERO;
     let mut v平方和 = f32x8::ZERO;
@@ -577,6 +813,24 @@ mod simd_tests {
         let (img, iw, _ih, t) = 测试数据(29, 46);
         let v = ncc_simd(&img, iw, 150, &t, 5, 3);
         assert!(v > 0.99, "模板就是从画面抠的，NCC 应 >0.99，实际 {v}");
+    }
+
+    #[test]
+    fn avx2内核与标量一致() {
+        // 内核换实现必须和标量分支同值（求和顺序变，末位允许误差）
+        for (w, h) in [(105usize, 87usize), (67, 53), (29, 46), (40, 51)] {
+            let (img, iw, ih, t) = 测试数据(w, h);
+            let 标 = ncc_标量(&img, iw, ih, &t, 5, 3);
+            if !cfg!(target_arch = "x86_64") || !fma可用() {
+                continue;
+            }
+            // 安全：坐标 5,3 与模板尺寸 w/h 均落在 360×150 的测试图内（测试数据保证）
+            let 向 = unsafe { ncc_avx2(&img, iw, ih, &t, 5, 3) };
+            assert!(
+                (标 - 向).abs() < 1e-4,
+                "模板 {w}×{h} 标量 {标} vs AVX2 {向}"
+            );
+        }
     }
 
     #[test]

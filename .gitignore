@@ -11,14 +11,16 @@ rust_bench.csv
 # 崩溃日志 / 临时文件
 *.log
 *.part
-# 测试素材（视频动辄几百 MB，绝不入库）
+# 测试素材
 测试集/
 测试帧.raw
 开发工具/解码内耗时分析/run/
+业务测试集/
 
 # 信息采集测试产物
 collect_cipher.txt
 _posted.txt
+
 # 服务端依赖与本地配置（含 key，绝不入库）
 node_modules/
 服务端/**/cloudbaserc.json
@@ -31,6 +33,7 @@ cloudbaserc.json
 #开放工具
 调试.bat
 检查.bat
+windows开发.bat
 
 # 打包产物（zip 太大，不进仓库；用 tag 记录对应代码）
 dist_beta*/

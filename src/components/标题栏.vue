@@ -3,11 +3,12 @@
         <div class="拖拽区"></div>
         <div class="功能菜单区">
             <button class="侧边栏开关" @click="切换侧边栏">
-                <div class="图标" :style="侧栏图标样式"></div>
+                <div class="图标" :style="获取图标(侧边栏已展开 ? '收回侧边栏' : '展开侧边栏')"></div>
             </button>
-            <div>应用</div>
+            <!-- <div>应用</div>
             <div>编辑</div>
-            <AppearanceSettings />
+            <AppearanceSettings /> -->
+            <!-- 以后再说 -->
         </div>
         <div class="窗口行为控件">
             <button type="button" class="窗口按钮" :title="文案('app.titlebar.minimize')" :aria-label="文案('app.titlebar.minimize')" @click="最小化">
@@ -25,9 +26,8 @@
 </template>
 
 <script setup lang="ts">
-import 图标库 from '../assets/图标/图标引入';
-import AppearanceSettings from "./外观设置.vue";
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { 获取图标 } from "../shared/utils/获取图标";
+import { onMounted, onUnmounted, ref } from "vue";
 import IconMinimize from "./图标/最小化.vue";
 import IconMaximize from "./图标/最大化.vue";
 import IconRestore from "./图标/还原.vue";
@@ -36,13 +36,6 @@ import 文案 from "../app/i18n";
 const { 侧边栏已展开 = false } = defineProps<{ 侧边栏已展开?: boolean }>();
 const 发出 = defineEmits<{ 切换侧边栏: [] }>();
 const 切换侧边栏 = () => 发出("切换侧边栏");
-
-/** 侧栏开关图标喵 用 <img> 而非 CSS mask：mask 在 WebView2 里对 data URI 支持不稳
- *  （实测 background-color 生效但图标始终不显示），而 <img src> 走 img-src，CSP 已允许 data:。 */
-const 侧栏图标样式 = computed(() => {
-    const 地址 = 侧边栏已展开 ? 图标库.收回侧边栏 : 图标库.展开侧边栏;
-    return `mask-image: url("${地址}"); -webkit-mask-image: url("${地址}"); mask-repeat: no-repeat; -webkit-mask-repeat: no-repeat; mask-position: center; -webkit-mask-position: center; mask-size: contain; -webkit-mask-size: contain;`;
-});
 import {
   最小化 as 最小化窗口,
   切换最大化 as 切换最大化窗口,
@@ -76,9 +69,9 @@ onUnmounted(() => {
   left: 0;
   display: flex;
   align-items: center;
-  height: var(--标题栏高度);
+  height: var(--标题栏-高);
   width: 100%;
-  padding-left: var(--标题栏左边界);
+  padding-left: var(--标题栏-外边距);
   background-color: var(--标题栏-背景);
 }
 .功能菜单区 {
@@ -92,6 +85,8 @@ onUnmounted(() => {
         transition: .3s;
         padding: var(--菜单按钮撑大) var(--菜单按钮撑宽);
         border-radius: var(--菜单按钮);
+        -webkit-app-region: no-drag;
+        app-region: no-drag;
         &:hover {
             background-color: var(--标题栏-窗口控件-悬停);
         }
@@ -100,14 +95,18 @@ onUnmounted(() => {
 .侧边栏开关 {
     border: none;
     display: flex;
-    align-items: end;
+    align-items: center;
+    justify-content: center;
     aspect-ratio: 1;
     background-color: transparent;
     padding: var(--菜单按钮撑大);
+    -webkit-app-region: no-drag;
+    app-region: no-drag;
     .图标 {
-        height: 100%;
+        height: 90%;
         aspect-ratio: 1;
         background-color: var(--通用UI文本);
+        mask: var(--图标) center / contain no-repeat;
     }
 }
 

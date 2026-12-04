@@ -67,11 +67,12 @@ pub const 响度底dB: f32 = -65.0;
 #[allow(non_upper_case_globals)]
 pub const 响度顶dB: f32 = -8.0;
 
-pub fn 音频响度(ffmpeg: &str, video: &str, fps: f32, 帧数: usize) -> Vec<f32> {
+/// 只做 I/O：把整条音轨解成 8k 单声道 s16 样本。
+///
+/// 这步是响度链里的 0.28s 大头（实测），且与视频分析完全独立 —— 调用方应当
+/// 在分析开始前丢进线程，等帧数确定后再用 `按帧响度` 算。
+pub fn 音频样本(ffmpeg: &str, video: &str) -> Vec<i16> {
     use std::process::{Command, Stdio};
-    if 帧数 == 0 {
-        return Vec::new();
-    }
     let mut child = match Command::new(ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(["-i", video, "-vn", "-ac", "1", "-ar", "8000"])
@@ -106,11 +107,15 @@ pub fn 音频响度(ffmpeg: &str, video: &str, fps: f32, 帧数: usize) -> Vec<f
         i += 8 + sz + (sz & 1);
     }
     let Some(起) = 起 else { return Vec::new() };
-    let 样本: Vec<i16> = 数据[起..]
+    数据[起..]
         .chunks_exact(2)
         .map(|c| i16::from_le_bytes([c[0], c[1]]))
-        .collect();
-    if 样本.is_empty() {
+        .collect()
+}
+
+/// 纯计算：样本按帧切窗算 RMS→dB→0..1（约 50ms，不值得并行）
+pub fn 按帧响度(样本: &[i16], fps: f32, 帧数: usize) -> Vec<f32> {
+    if 样本.is_empty() || 帧数 == 0 {
         return Vec::new();
     }
     let fps = if fps > 0.0 { fps } else { 30.0 };
@@ -135,6 +140,18 @@ pub fn 音频响度(ffmpeg: &str, video: &str, fps: f32, 帧数: usize) -> Vec<f
         出.push(v);
     }
     出
+}
+
+/// 串行版：解音频 + 算响度（现有调用点保持行为不变）
+pub fn 音频响度(ffmpeg: &str, video: &str, fps: f32, 帧数: usize) -> Vec<f32> {
+    if 帧数 == 0 {
+        return Vec::new();
+    }
+    let 样本 = 音频样本(ffmpeg, video);
+    if 样本.is_empty() {
+        return Vec::new();
+    }
+    按帧响度(&样本, fps, 帧数)
 }
 
 #[cfg(test)]

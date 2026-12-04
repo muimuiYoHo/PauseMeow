@@ -58,6 +58,61 @@ fn main() {
     if let Err(e) = tauri_build::try_build(属性) {
         panic!("tauri-build 失败：{e:#}");
     }
+
+    编译_cpp_模块();
+}
+
+/// 可选 C++ 加速模块（NCC 内核）。
+///
+/// 三条约束决定它必须是「可选」的：
+/// 1. 静态库要和 rustc 的 MSVC ABI 对齐 → 只能用 cl.exe（mingw 的 .a 与 MSVC 链接器混链会炸）；
+/// 2. 没装 VS 的机器（CI / 别人 clone）不能因此编不过；
+/// 3. 需要能一键关掉做 A/B（运行时 `ZT_NO_CPP_NCC=1`）。
+///
+/// 所以：编成了才定义 `has_cpp_ncc`，Rust 侧据此选择内核；编不成只发 warning，纯 Rust 照跑。
+fn 编译_cpp_模块() {
+    println!("cargo::rustc-check-cfg=cfg(has_cpp_ncc)");
+    println!("cargo:rerun-if-changed=cpp/ncc.cpp");
+    println!("cargo:rerun-if-changed=cpp/ncc.h");
+    println!("cargo:rerun-if-env-changed=ZT_NO_CPP");
+
+    if std::env::var("ZT_NO_CPP").is_ok() {
+        println!("cargo:warning=ZT_NO_CPP 已设，跳过 C++ NCC 模块（纯 Rust 内核）");
+        return;
+    }
+
+    let mut b = cc::Build::new();
+    b.cpp(true)
+        .file("cpp/ncc.cpp")
+        .opt_level(3)
+        .warnings(false);
+
+    // 两套工具链都要能编：msvc 用 cl 的斜杠参数，gnu 用 gcc 的破折号参数。
+    // 注意 AVX2 必须开在两个分支上——C++ 侧不做运行期探测，靠 Rust 侧查 CPU 特性后才进来。
+    //
+    // 标准选 C++23：
+    // - MSVC 没有 `/std:c++23` 这个开关（只有 c++14/17/20/latest），`latest` 就是 C++23 档；
+    // - g++ 有 `-std=c++23`；
+    // - 实测同源文件 `c++20` 与 `latest` 反汇编 6150 行逐行相同 —— 换标准不影响代码生成。
+    let 目标 = std::env::var("TARGET").unwrap_or_default();
+    if 目标.contains("msvc") {
+        b.flag_if_supported("/std:c++latest")
+            .flag_if_supported("/EHsc")
+            // 源文件是 UTF-8（注释含中文）；不给这条 MSVC 会按 936 代码页解析
+            .flag_if_supported("/utf-8")
+            .flag_if_supported("/arch:AVX2");
+    } else {
+        b.flag_if_supported("-std=c++23")
+            .flag_if_supported("-mavx2")
+            .flag_if_supported("-mfma");
+    }
+
+    match b.try_compile("pausemeow_ncc") {
+        Ok(()) => println!("cargo:rustc-cfg=has_cpp_ncc"),
+        Err(e) => println!(
+            "cargo:warning=C++ NCC 模块未编译（{e}）——回退纯 Rust 内核，功能不受影响"
+        ),
+    }
 }
 
 /// `D:\work\自动处理暂停\暂停喵` → false

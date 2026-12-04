@@ -477,15 +477,18 @@ pub fn probe_source_audio(ffmpeg: &str, video: &str) -> Option<String> {
 }
 
 fn spawn(ffmpeg: &str, video: &str, vf: &str, 解码参数: &[String]) -> Result<Child, String> {
-    Command::new(ffmpeg)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(解码参数)
         .args(["-i", video])
         .args(["-vf", vf])
         .args(["-f", "rawvideo", "-pix_fmt", "gray", "-"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
+    if std::env::var_os("ZT_SEGDIAG").is_some() {
+        eprintln!("[SPAWN] {} {:?}", ffmpeg, cmd.get_args().collect::<Vec<_>>());
+    }
+    cmd.spawn()
         .map_err(|e| format!("启动 ffmpeg 失败（{}）：{e}", ffmpeg))
 }
 
@@ -1602,5 +1605,5 @@ mod tests {
 pub use self::hud_scan::{取hud帧, scan_hud, scan_hud_池};
 pub use self::segment::{scan_合并_段, 段扫描产物, 锚通道};
 pub use self::signature::{
-    采样哈希, 采样签名, 签名相邻差, 音频响度, 响度底dB, 响度顶dB, 签名字节,
+    采样哈希, 采样签名, 签名相邻差, 音频样本, 音频响度, 按帧响度, 响度底dB, 响度顶dB, 签名字节,
 };

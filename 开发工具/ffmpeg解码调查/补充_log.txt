@@ -1,21 +1,0 @@
-======== 补充实验 10-13 22:55:06 ========
---- 交错重测 ×2 轮（拉丁方顺序）---
-轮次 1：
-多进程 P=4 × T=8 | 墙钟 13.84s | 吞吐 2054 fps
-多进程 P=8 × T=8 | 墙钟 11.72s | 吞吐 2425 fps
-多进程 P=4 × T=16 | 墙钟 12.88s | 吞吐 2207 fps
-多进程 P=16 × T=4 | 墙钟 12.81s | 吞吐 2219 fps
-轮次 2：
-多进程 P=4 × T=8 | 墙钟 13.48s | 吞吐 2109 fps
-多进程 P=8 × T=8 | 墙钟 11.90s | 吞吐 2389 fps
-多进程 P=4 × T=16 | 墙钟 13.02s | 吞吐 2183 fps
-多进程 P=16 × T=4 | 墙钟 13.24s | 吞吐 2147 fps
---- 内存带宽峰值（numpy）---
-单线程拷贝（读+写双向）: 35.0 GB/s
-单线程只读（sum）: 2.8 GB/s
-8线程拷贝（读+写双向）: 59.9 GB/s
---- d3d11va 设备溯源 ---
-可用硬件加速器: Hardware acceleration methods: cuda vaapi dxva2 qsv d3d11va d3d12va  
-d3d11va 设备信息：Selecting decoder 'h264' because of requested hwaccel method d3d11va
-[h264 @ 00000239ca6ae200] Reinit context to 1920x1088, pix_fmt: d3d11
-======== 结束 10-13 22:58:14 ========

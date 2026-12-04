@@ -1,26 +1,38 @@
 :root[data-theme="light"] {
-    /* 全局 */
-    --通用背景-底层: var(--白);
-    --通用UI文本: var(--淡灰);
+    /* 通用 */
+    --背景-底层: var(--淡白);
+    --通用UI文本: var(--黑);
+
+    /* 控件 */
+    --控件-描边: color-mix(in srgb, var(--黑)20%, transparent);
+    --控件-背景-预选择: color-mix(in srgb, var(--淡灰) 10%, transparent);
+    --控件-背景-按下: color-mix(in srgb, var(--淡灰) 20%, transparent);
+    --控件-背景-激活: color-mix(in srgb, var(--主题色) 15%, transparent);
+    --控件-图标-预选择: var(--黑);
+
+
+    /* 文本 */
+    --文本-主要: var(--黑);
+    --文本-次要: var(--淡灰);
+    --文本-提示: color-mix(in srgb, var(--淡灰) 55%, transparent);
 
     /* 标题栏 */
-    --标题栏-背景: color-mix(in srgb, var(--通用背景-底层) 40%, transparent);
-    --标题栏-窗口控件-悬停: color-mix(in srgb, var(--淡灰) 25%, transparent);
+    --标题栏-背景: color-mix(in srgb, var(--通用背景-底层) 0%, transparent);
+    --标题栏-窗口控件-预选择: color-mix(in srgb, var(--淡灰) 25%, transparent);
     --标题栏-窗口控件-点击: color-mix(in srgb, var(--淡灰) 50%, transparent);
-    --标题栏-窗口控件-悬停-关闭: var(--小米红);
-    --标题栏-窗口控件图标-悬停-关闭: var(--白);
+    --标题栏-窗口控件-预选择-关闭: var(--小米红);
+    --标题栏-窗口控件图标-预选择-关闭: var(--白);
 
 
-    /* 内容区 */
-    /*为了抹茶圆角造成的▲真空需要多一层背景先填底so这个数值少一点*/
-    --内容区-背景: color-mix(in srgb, var(--通用背景-底层) 40%, transparent);
+
     
 
     /* 侧边栏 */
-    --侧边栏-背景: color-mix(in srgb, var(--通用背景-底层) 40%, transparent);
-    --新建项目边框: color-mix(in srgb, var(--黑)20%, transparent);
-    --新建项目文本: var(--黑);
-    --新建项目-背景: color-mix(in srgb, var(--通用背景-底层) 80%, transparent);
-    /* --新建项目-悬停背景: color-mix(in srgb, var(--通用背景-底层) 80%, transparent); */
-    --新建项目-悬停背景: color-mix(in srgb, var(--黑)10%, transparent);
+    --侧边栏-背景: color-mix(in srgb, var(--背景-底层) 60%, transparent);
+    --新建项目-背景: color-mix(in srgb, var(--白) 80%, transparent);
+    --新建项目-背景-预选择: color-mix(in srgb, var(--新建项目-背景) 95%, var(--黑));
+    --新建项目-背景-按下: color-mix(in srgb, var(--淡灰) 16%, transparent);
+    --侧边栏项目-背景-预选择: color-mix(in srgb, color-mix(in srgb, var(--淡灰)10%, var(--新建项目-背景))80%, transparent);
+    --侧边栏-导航项-背景-预选择: color-mix(in srgb, var(--淡灰)15%, transparent);
+    --项目-提示线: color-mix(in srgb, var(--淡灰) 55%, transparent);
 }

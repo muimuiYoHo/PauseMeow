@@ -1,6 +1,7 @@
 //! 日志文本喵 信息码 → 固定文案前缀的唯一查询点。
 //!
-//! 码与文案的唯一真源是 src-tauri/文本/消息码.json（include_str! 编进二进制，不依赖外部文件）；
+//! 码与文案的唯一真源是 src/shared/log/消息码.json（include_str! 编进二进制，不依赖外部文件）；
+//! 放前端共享目录是为了前后端同读一份真源，路径跨出 crate 是有意的。
 //! 调用点直接写码字面量：日志::记("Info-Data-006", ...)，不搞码常量。
 //!
 //! 为什么不要码常量：写对码是开发者的基本功，AI 更不会写错；常量只是把「写错」从运行期挪到编译期，
@@ -12,7 +13,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-const 消息码源: &str = include_str!("../../文本/消息码.json");
+const 消息码源: &str = include_str!("../../../src/shared/log/消息码.json");
 
 /// 码 → 固定文案前缀（首次查时解析一次；损坏只丢文案，不 panic）。
 fn 文案表() -> &'static HashMap<String, String> {
@@ -30,8 +31,8 @@ fn 文案表() -> &'static HashMap<String, String> {
         if let Some(条们) = 值.get("codes").and_then(|值| 值.as_array()) {
             for 条 in 条们 {
                 let (Some(码), Some(文案)) = (
-                    条.get("code").and_then(|值| 值.as_str()),
-                    条.get("text").and_then(|值| 值.as_str()),
+                    条.get("代码").and_then(|值| 值.as_str()),
+                    条.get("描述").and_then(|值| 值.as_str()),
                 ) else {
                     continue;
                 };
@@ -87,8 +88,8 @@ mod tests {
         条们
             .iter()
             .map(|条| {
-                let 码 = 条["code"].as_str().expect("code 必须是字符串").to_owned();
-                let 文案 = 条["text"].as_str().unwrap_or_default().to_owned();
+                let 码 = 条["代码"].as_str().expect("代码 必须是字符串").to_owned();
+                let 文案 = 条["描述"].as_str().unwrap_or_default().to_owned();
                 (码, 文案)
             })
             .collect()

@@ -213,11 +213,18 @@ pub struct Cfg {
 
     pub 分片段数: usize,
 
+    /// true = 段数按 CPU 线程数自动算（分片段数 被忽略）；false = 用 分片段数
+    pub 段数自动: bool,
+
+    /// 线程超订系数：每段线程 = CPU线程 × 超订 / CPU段数。实测甜点 2.0，允许 1.0~2.0（0.1 步进）
+    pub 超订: f64,
+
     pub gpu段数: usize,
 
-    pub ffmpeg_mui: Option<String>,
+    /// 显式指定 CPU 解码段数；None = 自动（总段数 − GPU 段数）
+    pub cpu段数: Option<usize>,
 
-    pub gpu中后段: bool,
+    pub ffmpeg_mui: Option<String>,
 }
 
 impl Default for Cfg {
@@ -252,9 +259,11 @@ impl Default for Cfg {
             工作池: hw::默认池(),
 
             分片段数: 4,
+            段数自动: true,
+            超订: 2.0,
             gpu段数: 1,
+            cpu段数: None,
             ffmpeg_mui: ffmpeg_setup::找一个能用的mui(),
-            gpu中后段: true,
         }
     }
 }

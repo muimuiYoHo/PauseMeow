@@ -368,15 +368,52 @@ pub(crate) fn 应用分析参数(cfg: &mut analysis::Cfg) {
         cfg.跳过去块滤波 = false;
     }
 
+    // --seg N   = 固定段数
+    // --seg auto = 按 CPU 线程数自动（每 8 线程一段，钳 2..=8）
     if let Some(i) = args.iter().position(|a| a == "--seg") {
-        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
-            cfg.分片段数 = v;
+        match args.get(i + 1).map(|s| s.as_str()) {
+            Some("auto") | Some("自动") => cfg.段数自动 = true,
+            Some(v) => {
+                if let Ok(n) = v.parse::<usize>() {
+                    cfg.分片段数 = n;
+                    cfg.段数自动 = false;
+                }
+            }
+            None => {}
         }
     }
 
     if let Some(i) = args.iter().position(|a| a == "--gpu-seg") {
         if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
             cfg.gpu段数 = v;
+        }
+    }
+
+    // --cuda-seg 是 --gpu-seg 的显式别名（都指 NVDEC 段数）
+    if let Some(i) = args.iter().position(|a| a == "--cuda-seg") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            cfg.gpu段数 = v;
+        }
+    }
+
+    // --oversub：线程超订系数 1.0~2.0（0.1 步进），每段线程 = CPU线程 × 超订 / CPU段数
+    // auto / 自动 = 2.0（总线程 = 线程数 × 2，实测甜点）；也可以写 1.0~2.0 的任意值（0.1 步进）
+    if let Some(i) = args.iter().position(|a| a == "--oversub") {
+        match args.get(i + 1).map(|s| s.as_str()) {
+            Some("auto") | Some("自动") => cfg.超订 = 2.0,
+            Some(v) => {
+                if let Ok(x) = v.parse::<f64>() {
+                    cfg.超订 = ((x * 10.0).round() / 10.0).clamp(1.0, 2.0);
+                }
+            }
+            None => {}
+        }
+    }
+
+    // --cpu-seg：显式指定 CPU 解码段数，硬解段数自动 = 总段数 − cpu段数
+    if let Some(i) = args.iter().position(|a| a == "--cpu-seg") {
+        if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<usize>().ok()) {
+            cfg.cpu段数 = Some(v);
         }
     }
 

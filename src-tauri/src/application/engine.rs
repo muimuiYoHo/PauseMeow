@@ -57,10 +57,11 @@ fn 跑段版(
     ncc档: hud::计算硬件,
     分片段数: usize,
     cpu线程: usize,
+    超订: f64,
     跳过去块滤波: bool,
     gpu段数: usize,
+    cpu段数: Option<usize>,
     ffmpeg_mui: Option<&str>,
-    gpu中后段: bool,
     diffs: &mut Vec<f32>,
     已分析: &mut Vec<bool>,
     hud: &mut Vec<HudState>,
@@ -70,28 +71,35 @@ fn 跑段版(
     let 继承 = 跳帧.继承未分析();
 
     let 段数预 = 分片段数
-        .clamp(2, 8)
+        .clamp(1, 6)
         .min((总帧 / (周期 * 8).max(1)).max(1));
-    if 段数预 < 2 {
+    if 段数预 < 1 {
         return false;
     }
 
-    let gpu段数预 = if ffmpeg_mui.is_some() { gpu段数.min(段数预) } else { 0 };
-
-    let 指定gpu段 = if gpu段数预 > 0 && gpu中后段 && 段数预 >= 3 {
-        Some(段数预 - 2)
-    } else {
-        std::env::var("ZT_GPUSEG_IDX")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-    };
+    // 显式配比：总段数 = CPU 段 + NVDEC 段（将来再加核显段就是三类相加）。
+    // NVDEC 段从「倒数第二段」往前排，最后一段始终留给 CPU —— EOF 残帧踩在软解上更好收尾。
+    // 不指定 cpu段数 时沿用旧语义：gpu段数 = NVDEC 段数，其余归 CPU。
+    let mut cuda段数预 = if ffmpeg_mui.is_some() { gpu段数.min(段数预) } else { 0 };
+    if let Some(指定cpu) = cpu段数 {
+        let c = 指定cpu.clamp(1, 段数预);
+        let 新 = 段数预.saturating_sub(c);
+        if 新 != cuda段数预 {
+            日志::记(
+                "Warn-Data-007",
+                format!("配比：总 {} 段 = CPU {c} + 硬解 {新}（原 gpu段数={cuda段数预}，按 cpu段数 重算）",
+                    段数预),
+            );
+        }
+        cuda段数预 = 新;
+    }
     let 是gpu段预 = |idx: usize| -> bool {
-        if ffmpeg_mui.is_none() {
+        if ffmpeg_mui.is_none() || cuda段数预 == 0 {
             false
-        } else if let Some(k) = 指定gpu段 {
-            idx == k
+        } else if cuda段数预 >= 段数预 {
+            true
         } else {
-            gpu段数预 > 0 && idx >= 段数预 - gpu段数预
+            idx >= 段数预.saturating_sub(1 + cuda段数预) && idx < 段数预 - 1
         }
     };
     let gpu权重 = std::env::var("ZT_GPUSEG_WEIGHT")
@@ -119,15 +127,38 @@ fn 跑段版(
         }
         界.push(b);
     }
-    if 界.len() < 2 {
+    if 界.is_empty() {
         return false;
     }
     let 段数 = 界.len();
 
-    let gpu段数实 = if ffmpeg_mui.is_some() { gpu段数.min(段数) } else { 0 };
-    let cpu段数 = 段数.saturating_sub(gpu段数实).max(1);
-    let 每段线程 = (cpu线程 * 2 / cpu段数).max(2);
+    let gpu段数实 = if ffmpeg_mui.is_none() || cuda段数预 == 0 {
+        0
+    } else if cuda段数预 >= 段数 {
+        段数
+    } else {
+        cuda段数预.min(段数.saturating_sub(1))
+    };
+    let cpu段数实 = 段数.saturating_sub(gpu段数实).max(1);
+    let 超订 = 超订.clamp(1.0, 2.0);
+    let 每段线程 = ((cpu线程 as f64 * 超订 / cpu段数实 as f64).round() as usize).max(2);
     let 每段池 = (每段线程 / 2).clamp(2, 4);
+    日志::记(
+        "Info-Data-022",
+        format!(
+            "段版配比：{} 段 · CPU {} 段 × {} 线程（共 {}，超订 {:.1}×）· 硬解 {} 段",
+            段数, cpu段数实, 每段线程, 每段线程 * cpu段数实, 超订, gpu段数实
+        ),
+    );
+    let 是cuda段 = |idx: usize| -> bool {
+        if gpu段数实 == 0 {
+            false
+        } else if gpu段数实 >= 段数 {
+            true
+        } else {
+            idx >= 段数.saturating_sub(1 + gpu段数实) && idx < 段数 - 1
+        }
+    };
     let 前缀基准 = (15 + 周期).max(16);
     let 尾窗 = 2 * 周期 + 2;
 
@@ -157,11 +188,7 @@ fn 跑段版(
 
             let 前缀 = 前缀基准.min(段起点.saturating_sub(1));
 
-            let 用gpu = if let Some(k) = 指定gpu段 {
-                idx == k && ffmpeg_mui.is_some()
-            } else {
-                gpu段数实 > 0 && idx >= 段数 - gpu段数实
-            };
+            let 用gpu = 是cuda段(idx);
             let (段ffmpeg, 段vf): (&str, &str) = if 用gpu {
                 (ffmpeg_mui.unwrap_or(ffmpeg), "canvasgrab")
             } else {
@@ -175,6 +202,11 @@ fn 跑段版(
                 解码参数前.push("-hwaccel_output_format".into());
                 解码参数前.push("cuda".into());
             } else {
+                // 只要灰度：让解码器彻底跳过色度（预测/残差/色度去块）。
+                // 实测单路 CPU −6~17%，输出逐字节相同（H.264 与 10bit HEVC 都验过 md5，
+                // 见 文档/解码链解剖.md 第八节）。将来若要彩色务必撤掉这条。
+                解码参数前.push("-flags".into());
+                解码参数前.push("+gray".into());
                 if 跳过去块滤波 {
                     解码参数前.push("-skip_loop_filter".into());
                     解码参数前.push("all".into());
@@ -314,6 +346,19 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         }
         日志::记("Info-Data-001", format!("{video}"));
         let t0 = Instant::now();
+
+        // 音频解码和视频分析完全独立：0.28s 的 I/O 提前丢进线程，
+        // 等帧数确定后再算 RMS（纯计算约 50ms，不值得并行）
+        // ZT_AUDIO_SERIAL=1 走老的串行路径（A/B 用）
+        let 音频串行 = std::env::var_os("ZT_AUDIO_SERIAL").is_some();
+        let 音频线程 = if 音频串行 {
+            None
+        } else {
+            let 音频ffmpeg = ffmpeg.clone();
+            let 音频video = video.clone();
+            Some(thread::spawn(move || decode::音频样本(&音频ffmpeg, &音频video)))
+        };
+
         let 探测 = decode::probe_帧数率(&ffmpeg, &video);
 
         let mut cfg = cfg;
@@ -424,6 +469,13 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             日志::记("Info-Data-011", "");
         }
 
+        // 只要灰度：跳过色度解码（实测单路 CPU −6~17%，输出逐字节相同）。
+        // 段版与流水线两条路都必须带，否则口径不一致。
+        for 参 in [&mut 参数1, &mut 参数2] {
+            参.insert(0, "+gray".into());
+            参.insert(0, "-flags".into());
+        }
+
         if let Ok(mut g) = 共享状态.lock() {
             g.分析解码参数 = 参数1.clone();
         }
@@ -442,9 +494,23 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 ));
         }
 
-        if cfg.分片段数 > 1 && !合并链用 {
+        // 段数：自动 = 按 CPU 线程数摊（每 8 线程一段），固定 = 用 cfg.分片段数
+        let 有效段数 = if cfg.段数自动 {
+            let n = hw::自动段数(cfg.cpu线程);
+            if n != cfg.分片段数 {
+                日志::记(
+                    "Info-Data-022",
+                    format!("段数自动：{} 线程 → {} 段（配置值 {} 已忽略）", cfg.cpu线程, n, cfg.分片段数),
+                );
+            }
+            n
+        } else {
+            cfg.分片段数
+        };
+
+        if 有效段数 > 1 && !合并链用 {
             日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_段版未启用(
-                    cfg.分片段数,
+                    有效段数,
                     "合并链未生效（段版只在 CPU 解码路径可用）",
                 ));
         }
@@ -469,7 +535,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 n => n,
             };
 
-            if cfg.分片段数 > 1 && !(cfg.use_hud && 池线程 >= 2 && total.is_some()) {
+            if 有效段数 > 1 && !(cfg.use_hud && 池线程 >= 2 && total.is_some()) {
                 let 因 = if !cfg.use_hud {
                     "HUD 判断已关（段版依赖 NCC 池化）"
                 } else if 池线程 < 2 {
@@ -477,7 +543,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                 } else {
                     "总帧数未知（探测失败）"
                 };
-                日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_段版未启用(cfg.分片段数, 因));
+                日志::记("Warn-Data-007", crate::domain::log_text::拼装日志_段版未启用(有效段数, 因));
             }
 
             if let Ok(mut g) = 共享状态.lock() {
@@ -485,7 +551,7 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
             }
 
             let mut 段版成 = false;
-            if cfg.分片段数 > 1 && cfg.use_hud && 池线程 >= 2 {
+            if 有效段数 > 1 && cfg.use_hud && 池线程 >= 2 {
                 if let Some(总) = total {
                     段版成 = 跑段版(
                         &共享状态,
@@ -495,12 +561,13 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
                         fps,
                         跳帧,
                         ncc档,
-                        cfg.分片段数,
+                        有效段数,
                         cfg.cpu线程,
+                        cfg.超订,
                         有效跳过去块滤波,
                         cfg.gpu段数,
+                        cfg.cpu段数,
                         cfg.ffmpeg_mui.as_deref(),
-                        cfg.gpu中后段,
                         &mut diffs,
                         &mut 已分析,
                         &mut hud,
@@ -825,7 +892,13 @@ pub fn spawn_real(共享状态: Arc<Mutex<Shared>>, video: String, ffmpeg: Strin
         if let Ok(mut g) = 共享状态.lock() {
             g.stage = crate::domain::log_text::阶段_响度.into();
         }
-        let 响度 = decode::音频响度(&ffmpeg, &video, fps, frames);
+        let 响度 = match 音频线程 {
+            Some(h) => {
+                let 音频 = h.join().unwrap_or_default();
+                decode::按帧响度(&音频, fps, frames)
+            }
+            None => decode::音频响度(&ffmpeg, &video, fps, frames),
+        };
         if !响度.is_empty() {
             日志::记("Info-Data-022", crate::domain::log_text::拼装日志_响度(响度.len()));
         }

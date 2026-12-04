@@ -16,6 +16,8 @@ path = "src/main.rs"
 # Windows 资源（图标/VERSIONINFO/清单）也由它经 tauri-winres 嵌入，见 build.rs。
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+# C++ 加速模块（cpp/ncc.cpp）的编译驱动；找不到 MSVC 时 try_compile 失败 → 回退纯 Rust
+cc = "1"
 
 # egui/eframe 已随原生版冻结归档（分支 archive/rust-native-0.4.0），主线不再引用；
 # rfd 对话框职责由 Tauri 壳（dialog 插件）接管。
